@@ -523,7 +523,7 @@ class FixDocs(unittest.TestCase):
     def test_the_lean_ctx_wildcard_is_a_known_limit(self):  # review-code-wcmq.4: owner rulings 1 and 2
         flat = self.flat(self.REFS, "untrusted-input.md")
         limits = flat.split("## Known limits", 1)[1]
-        for s in ("mcp__lean-ctx__*", "captures"):
+        for s in ("mcp__lean-ctx__*", "captures", "and to run commands or write files"):  # the last: the steered SOTA lane (review-code-wcmq.4)
             self.assertIn(s, limits)
         self.assertNotIn("read-only lane", flat)
         self.assertNotIn("holding Bash", plan.SERIAL_LOST[1])
@@ -725,12 +725,8 @@ class PostingDocs(unittest.TestCase):
 
     def test_skill_shape(self):
         self.assertLess(len(self.read(SKILL).splitlines()), 500)
-        # gh#48: byte ceilings pinned at the current sizes, which are below the 0.8.0 sizes; a new clause pays for itself with a trim elsewhere
-        self.assertLessEqual(os.path.getsize(SKILL), 22998)  # 22792 -> 22998 (+206, review-code-wgc6: the inspected_unmatched relay); 22347 -> 22437 (gh#74), -> 22547 (review-code-xe1y), -> 22698 (gh#82 #83 #85 #86: --rubric, co-change, strict docs), -> 22913 (review-code-cp5i.5 .8 .16); lanes.md 15067 -> 15413 (#82/#83/#85/#86) -> 15601 (same steps). Raised for #82/#83/#85/#86, trimmed again in review-code-cp5i.18 (SKILL.md 22792, lanes.md 15585)
-        # lanes.md 15585 -> 15988 (+403, review-code-wcmq.2: the serial copy of the lean-ctx and CodeGraph evidence facts; owner allows net added text 2026-12-01)
-        # 15988 -> 16019 (+31, review-code-wcmq.4: the true serial-mode isolation loss, mirroring plan.SERIAL_LOST)
-        # 16019 -> 16137 (+118, review-code-wcmq.5: the corrected evidence facts in the serial copy; owner allows net added text 2026-12-01)
-        # 16137 -> 16260 (+123, review-code-wcmq.5 probe 2026-12-01: the serial copy of the search-first, tree/-only clause; owner allows net added text)
+        # gh#48: byte ceilings pinned at the current sizes; raised as clauses grew, and the owner allows net added text (review-code-wcmq)
+        self.assertLessEqual(os.path.getsize(SKILL), 22998)
         self.assertLessEqual(os.path.getsize(os.path.join(self.REFS, "lanes.md")), 16260)
 
     def test_agents_resolve_relative_paths_against_the_named_root(self):  # gh#89

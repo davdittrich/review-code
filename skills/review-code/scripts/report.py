@@ -1444,8 +1444,9 @@ def _read_lane(text, lane, run, shard=None):
                         for f, _, _ in pin.every():
                             by.setdefault(target.shown(f), []).append(f)
                         esc = {k: v[0] for k, v in by.items() if len(v) == 1}
-                    areas += [esc[a] for a in got if isinstance(a, str) and _norm(a) not in pin.files and a in esc]
-                areas += [p for p in (next((q for q in map(_norm, _names(a, roots)) if q in pin.files), None) for a in got) if p]
+                # each form _names yields: a pinned name, else an escaped echo (esc holds pinned files only), the first hit wins
+                for a in got:
+                    areas += next(([q] for s in _names(a, roots) for q in [_norm(s) if _norm(s) in pin.files else (esc or {}).get(s)] if q), [])
                 unmatched += given - (len(areas) - before)
             if "declined" in o and lane == "spec":
                 good, bad = _declined(o, ctx, copied)

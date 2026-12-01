@@ -1184,8 +1184,8 @@ class ToolsByTrust(ShardBase):
             self.assertIs(rec["runs"], False, name)
             self.assertTrue(rec["agent"], name)
 
-    def test_a_removed_tool_is_a_usage_error_for_tool(self):
-        rc, out = self.plan("plan", "--run", self.run_dir, "--tool", "serena")
+    def test_an_unknown_tool_is_a_usage_error_for_tool(self):
+        rc, out = self.plan("plan", "--run", self.run_dir, "--tool", "nosuchtool")
         self.assertEqual((rc, out["reason"]), (1, "usage"))
 
 

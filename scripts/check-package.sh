@@ -269,7 +269,7 @@ else
 fi
 
 # Tracked files ship to every installer (plugin source is "./"): no tooling, pointer or third-party text.
-banned='^(CLAUDE|AGENTS|GEMINI)\.md$|^\.(wolf|serena|lean-ctx|codex|opencode|cursor|agents|beads)/|^\.claude/(commands|rules|skills)/|^\.claude/CLAUDE\.md$|^\.claude/settings(\.local)?\.json$|^\.planning/|(^|/)\.dolt/|\.db$|(^|/)\.beads-credential-key$|^docs/(ccr|matt|ponytail|caveman|cavecrew-reviewer|gsd-code-reviewer|code-review)\.md$'
+banned='^(CLAUDE|AGENTS|GEMINI)\.md$|^\.(wolf|lean-ctx|codex|opencode|cursor|agents|beads)/|^\.claude/(commands|rules|skills)/|^\.claude/CLAUDE\.md$|^\.claude/settings(\.local)?\.json$|^\.planning/|(^|/)\.dolt/|\.db$|(^|/)\.beads-credential-key$|^docs/(ccr|matt|ponytail|caveman|cavecrew-reviewer|gsd-code-reviewer|code-review)\.md$'
 # List the tree under test (the export, or the given directory), never the caller's repo.
 # find runs alone: a pipeline's status is its last stage, and POSIX sh has no pipefail.
 if listing=$(cd "$tree" && find . -type f ! -path './.git/*'); then

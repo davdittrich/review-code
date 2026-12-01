@@ -3878,7 +3878,7 @@ class NotRunSkips(unittest.TestCase):
 
 
 class InspectedNames(Lanes):  # review-code-wcmq.9: a lane writes the repository file it read with a note or a prefix
-    feat_files = dict(MFEAT, **{"src/odd (1).py": "x = 1\n", "tree/x.py": "y = 1\n", "x.py": "z = 1\n"})
+    feat_files = dict(MFEAT, **{"src/odd (1).py": "x = 1\n", "tree/x.py": "y = 1\n", "x.py": "z = 1\n", "src/a‮b.py": "w = 1\n"})
 
     def read(self, *names):
         out = self.lane("defects", {"inspected": list(names)})
@@ -3898,6 +3898,11 @@ class InspectedNames(Lanes):  # review-code-wcmq.9: a lane writes the repository
         out, areas = self.read("src/calc.py", "/elsewhere/src/calc.py", os.path.join(self.run_dir, "change.diff (archived b9)"),
                                "docs/none.md (search only)", "src/calc.py.bak", 3, ["x"])
         self.assertEqual((areas, out.get("inspected_unmatched")), (["src/calc.py"], 6))
+
+    def test_an_escaped_name_with_a_note_names_the_one_file_it_spells(self):  # review-code-wcmq.9
+        raw = "src/a‮b.py"
+        out, areas = self.read(report.target.shown(raw) + " (search only)")
+        self.assertEqual((areas, out.get("inspected_unmatched")), ([raw], 0))
 
     def test_the_name_as_written_wins_over_a_cut_or_a_prefix_strip(self):
         out, areas = self.read("src/odd (1).py", "tree/x.py")
