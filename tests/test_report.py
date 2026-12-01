@@ -3909,5 +3909,18 @@ class InspectedNames(Lanes):  # review-code-wcmq.9: a lane writes the repository
         self.assertEqual((sorted(areas), out.get("inspected_unmatched")), (["src/odd (1).py", "tree/x.py"], 0))
 
 
+    def test_an_entry_of_many_note_openers_builds_only_the_three_cuts_it_keeps(self):  # PR #100: one candidate per match was built, then cut to three
+        entry = " (" * 20000 + ")"
+        self.assertFalse(tracemalloc.is_tracing())  # stop() below would end an outer tracer
+        tracemalloc.start()
+        try:
+            names = report._names(entry, [])
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(names, [entry] + [" (" * k for k in (19999, 19998, 19997)])
+        self.assertLess(peak, 8 << 20)  # the old comprehension peaked near 400 MB
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -276,7 +276,8 @@ def _names(entry, roots):
     if not isinstance(entry, str):
         return []
     out = []
-    for s in [entry] + ([entry[:m.start()] for m in re.finditer(r" \(", entry)][::-1][:3] if entry.endswith(")") else []):
+    cuts = [m.start() for m in re.finditer(r" \(", entry)][-3:][::-1] if entry.endswith(")") else []  # offsets first: a prefix per match is quadratic
+    for s in [entry] + [entry[:i] for i in cuts]:
         out.append(s)
         out += [s[len(r) + 1:] for r in roots if s.startswith(r + os.sep)]
         if s.startswith("tree/"):

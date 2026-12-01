@@ -56,7 +56,10 @@ def commit(repo, files, message):
 
 def mask(text, run, tmp):
     """Run and temporary directory names are not ours to choose: mask them before a banned-word assertion reads `text`."""
-    return text.replace(run, "<run>").replace(tmp, "<tmp>")
+    for raw, tag in ((run, "<run>"), (tmp, "<tmp>")):  # a handoff writes a path with json.dumps, escaped or not
+        for form in {raw, json.dumps(raw)[1:-1], json.dumps(raw, ensure_ascii=False)[1:-1]}:
+            text = text.replace(form, tag)
+    return text
 
 
 class FeatureRepo(unittest.TestCase):

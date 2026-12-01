@@ -342,5 +342,14 @@ class DocstringPin(unittest.TestCase):
         self.assertIn("since-last", doc)
 
 
+class MaskTest(unittest.TestCase):
+    def test_mask_also_removes_the_json_escaped_form_of_a_path(self):  # PR #100: a handoff writes paths with json.dumps
+        tmp = "/tmp/five\\\u00e9"
+        run = tmp + "/run"
+        for ascii_only in (True, False):
+            got = gitfix.mask("history: %s\n" % json.dumps(run + "/history/x.txt", ensure_ascii=ascii_only), run, tmp)
+            self.assertNotIn("five", got, ascii_only)
+
+
 if __name__ == "__main__":
     unittest.main()
