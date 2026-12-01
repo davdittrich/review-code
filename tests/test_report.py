@@ -1511,7 +1511,7 @@ class SpecAxis(Base):
         self.assertEqual((out["ids"], len(out["spec_ids"]), out["dropped"]["invalid"]), ([], 1, 0))
         with open(os.path.join(out["handoff"], out["spec_ids"][0] + ".md"), encoding="utf-8") as fh:
             body = fh.read()
-        self.assertIn('spec: %s line %d\n' % (json.dumps(os.path.join(self.run_dir, "inputs", "spec.md")), inner), body)
+        self.assertIn('spec: %s line %d\n' % (json.dumps(os.path.join(self.run_dir, "inputs", "spec.md"), ensure_ascii=False), inner), body)
         self.assertIn("check: spec", body)
 
     def test_a_spec_ingest_and_a_spec_verdicts_call_scan_spec_md_once_each(self):  # review-code-le7m
@@ -2237,9 +2237,9 @@ class Shards(Lanes):
         (i,) = out["ids"]
         with open(os.path.join(out["handoff"], i + ".md"), encoding="utf-8") as fh:
             text = fh.read()
-        self.assertIn("tree: " + json.dumps(os.path.join(self.run_dir, "shards", "1", "tree")), text)
+        self.assertIn("tree: " + json.dumps(os.path.join(self.run_dir, "shards", "1", "tree"), ensure_ascii=False), text)
         with open(os.path.join(self.run_dir, "target.json"), encoding="utf-8") as fh:  # gh#52: the evidence rule searches it
-            self.assertIn("\ncheckout_difference: " + json.dumps(json.load(fh)["difference_list"]) + "\n", text)
+            self.assertIn("\ncheckout_difference: " + json.dumps(json.load(fh)["difference_list"], ensure_ascii=False) + "\n", text)
         self.verdicts({"id": i, "verdict": "confirmed", "evidence": [{"path": "src/only.py", "line": 2, "quote": "b = 2"}], "reason": "r"})
         d = self.doc()
         (f,) = d["findings"]

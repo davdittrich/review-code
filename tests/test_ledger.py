@@ -598,7 +598,7 @@ class Tree(Base):
         self.base({"a.txt": "x\n"})
         self.branch({"src/cfg.py": "y = 1\n"})
         self.build(difference=["src/cfg.py"])
-        want = "\nroot: " + json.dumps(self.repo) + "\n"
+        want = "\nroot: " + json.dumps(self.repo, ensure_ascii=False) + "\n"
         for f in ("defects", "standards", "spec-find"):
             self.assertIn(want, self.read("inputs/%s.md" % f), f)
 
