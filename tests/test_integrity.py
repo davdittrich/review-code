@@ -151,12 +151,12 @@ class Integrity(tpost.Base):
 
     def test_a_knowledge_write_is_informational_not_a_warning(self):
         tp.write(self.repo, ".wolf/memory.md", "read a.py\nread b.py\n")
-        tp.write(self.repo, ".serena/new.json", "{}\n")
+        tp.write(self.repo, ".lean-ctx/new.json", "{}\n")
         out = self.render()
         self.assertIn("integrity note: .wolf/memory.md " + CAUSE, out.split("\n"))
         self.assertNotIn("integrity warning", out)
         got = self.render("json")["integrity"]
-        self.assertEqual((got["working_tree"], got["index"], got["knowledge"]), ([], False, [".serena/new.json", ".wolf/memory.md"]))
+        self.assertEqual((got["working_tree"], got["index"], got["knowledge"]), ([], False, [".lean-ctx/new.json", ".wolf/memory.md"]))
 
     def test_a_tracked_knowledge_file_is_informational_too(self):
         gitfix.commit(self.repo, {".codegraph/meta.txt": "v1\n"}, "track it")

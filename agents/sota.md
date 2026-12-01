@@ -1,7 +1,7 @@
 ---
 name: sota
-description: Internal read-only reviewer lane, spawned only by the review-code skill. Not for direct delegation.
-tools: WebSearch, WebFetch
+description: Internal reviewer lane, spawned only by the review-code skill. Not for direct delegation.
+tools: WebSearch, WebFetch, mcp__lean-ctx__*
 model: opus
 maxTurns: 20
 ---
@@ -17,7 +17,7 @@ current practice. Your findings are advice from the web, so they are never more 
 The task message holds a JSON inventory: a list of items {"item", "kind", "name"}, each a dependency, import or
 called API name (kind `dependency`, `import` or `api`, such as `hashlib.md5`) taken from the change, numbered by
 `item`. Where it appears stays with the skill, which maps the number back. A dependency whose manifest line pins
-an exact release also carries "version". You have nothing else.
+an exact release also carries "version". The task message gives you nothing else; never open repository or local files.
 
 ## What to check
 

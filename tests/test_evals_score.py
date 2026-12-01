@@ -337,7 +337,7 @@ class Paid(unittest.TestCase):
         self.main("--case", "defects-py-seeded")
         self.assertEqual(len(self.repos), 2)
         for r in self.repos:
-            self.assertNotRegex(r, r"defects|seeded|stale|enum|clean")
+            self.assertNotRegex(os.path.relpath(r, tempfile.gettempdir()), r"defects|seeded|stale|enum|clean")  # not the TMPDIR's name
 
 
 class MainFlags(unittest.TestCase):

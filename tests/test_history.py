@@ -291,7 +291,7 @@ class Named(Repo):
                 got = fh.read()
             self.assertIn("history: %s\n" % os.path.join(self.run_dir, "history"), got, name)
             self.assertIn("untrusted", got.split("history: ")[1].split("\n\n")[0].lower(), name)
-            self.assertNotIn("five", got, name)  # named, never pasted
+            self.assertNotIn("five", gitfix.mask(got, self.run_dir, self.tmp), name)  # named, never pasted
         self.assertIn("untrusted", open(self.hist, encoding="utf-8").read().split("\n\n")[0].lower())
 
     def ingest(self, *objs):
@@ -302,8 +302,8 @@ class Named(Repo):
     def test_a_verifier_handoff_names_the_history_file_of_its_path_only(self):
         (i,) = self.ingest(dict(tr.CAND, path=FILE, line=5, quote="v05 = z"), {"inspected": [FILE]})["ids"]
         got = open(os.path.join(self.run_dir, "handoff", i + ".md"), encoding="utf-8").read()
-        self.assertIn("history: %s\n" % json.dumps(self.hist), got)
-        self.assertNotIn("five", got)
+        self.assertIn("history: %s\n" % json.dumps(self.hist, ensure_ascii=False), got)
+        self.assertNotIn("five", gitfix.mask(got, self.run_dir, self.tmp))
 
     def test_a_cite_into_a_history_file_is_rejected_at_ingest(self):
         rel = os.path.relpath(self.hist, self.repo)
@@ -340,6 +340,15 @@ class DocstringPin(unittest.TestCase):
         doc = history.__doc__
         self.assertIn("diff_base", doc)
         self.assertIn("since-last", doc)
+
+
+class MaskTest(unittest.TestCase):
+    def test_mask_also_removes_the_json_escaped_form_of_a_path(self):  # PR #100: a handoff writes paths with json.dumps
+        tmp = "/tmp/five\\\u00e9"
+        run = tmp + "/run"
+        for ascii_only in (True, False):
+            got = gitfix.mask("history: %s\n" % json.dumps(run + "/history/x.txt", ensure_ascii=ascii_only), run, tmp)
+            self.assertNotIn("five", got, ascii_only)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 ---
 name: fixer
 description: Internal fix lane, spawned only by the review-code skill's fix mode. Not for direct delegation.
-tools: Read, Edit, Grep, Glob
+tools: Read, Edit, Grep, Glob, mcp__lean-ctx__*
 model: sonnet
 maxTurns: 15
 ---

@@ -1283,7 +1283,7 @@ class TestHiddenText(Local):
         self.assertEqual(text.count("\n"), self.diff_lines_without_stripping(out))
         hits = [(h["kind"], h["path"]) for h in load(out["run"])["hidden_text"]]
         self.assertEqual(hits, [("comment", "notes.md"), ("alt-text", "notes.md"), ("comment", "notes.md")])
-        self.assertNotIn("HIDDENCMT", json.dumps(load(out["run"])))
+        self.assertNotIn("HIDDENCMT", gitfix.mask(json.dumps(load(out["run"])), out["run"], self.tmp))
 
     @staticmethod
     def funcctx(name):
@@ -1305,7 +1305,7 @@ class TestHiddenText(Local):
                     rc, out = self.pin(*words)
                     self.assertEqual(rc, 0, out)
                     self.assertNotIn("HTFUNCCTX", self.diff(out), words)
-                    self.assertNotIn("HTFUNCCTX", json.dumps(load(out["run"])), words)
+                    self.assertNotIn("HTFUNCCTX", gitfix.mask(json.dumps(load(out["run"])), out["run"], self.tmp), words)
                 self.write(name, self.funcctx(name).replace("* item 16", "* item 16 dirty"))
                 rc, out = self.pin()
                 self.assertEqual((rc, out["kind"]), (0, "worktree"), out)

@@ -6,6 +6,8 @@ non-string key or a raw JSON object at any depth (the retired object form) is in
 string holds raw double quotes, or a backslash that starts no JSON escape (a regular expression, a Windows path), is read
 again by _repair; the ingest and verdicts stdout count such lines as `repaired`. A line that parses but is no pair array is
 never repaired.
+A line that lost its outer or only its opening bracket is read as if it had it; an inspected or summary line short of its final
+closers is closed and counts as `repaired`.
 
 Gate: every rejected line is kept as `<reason> <line>` (a spec-axis line: `<reason> index <i>`, <i> its place among the reply's wire lines as in `dispositions[].index`) in <run>/rejected/<lane or batch>.txt (batch-K, serial), replaced by a
 re-ingest of the same lane or batch. A lane line's reason is `invalid-json[:bad-escape]`, `retired-object-form`, or
@@ -15,7 +17,8 @@ section and does not go above Needs discussion while either is nonzero.
 Ingest and verdicts stdout carry `dispositions`, one row {index, id|null, disposition, reason} per wire line of that call
 (prose is skipped): accepted, rejected or downgraded, with a key of REASONS (the closed reason -> retry hint table; the two copy keys end in `:N`) or
 null. Cumulative figures stay cumulative: `dropped` sums every stored lane (`lane_dropped` is the ingested lane's own
-count) and verdicts.json holds every stored batch. In `verdicts` stdout, confirmed, refuted and unverifiable are
+count) and verdicts.json holds every stored batch. Ingest stdout also carries `inspected_unmatched`, the count of this call's `inspected`
+entries that name no pinned file once a trailing ` (note)`, the checkout root or `tree/` is read off (run files and files outside the tree stay out of the areas). In `verdicts` stdout, confirmed, refuted and unverifiable are
 cumulative over the stored batches (`cumulative` names them); `batch_ids` names the ids this call covers (every queued id for
 a serial reply); `no_verdict` lists queued ids with no stored verdict. `rejected` [{batch, index, check}] lists this call's
 rejected lines, never the wire line.
@@ -25,7 +28,7 @@ origin, severity cap and order. Subcommands (stdin is JSON lines; stdout is one 
 prints the report):
 
     report.py ingest   --run DIR [--lane defects|standards|spec|sota] [--shard N] [--agent ID]
-                                   candidate lines + one ["inspected", [path, ...]] pair line (SOTA: item numbers); Defects lane only: one ["summary", text] line (text up to SUMMARY_MAX characters, first wins, others invalid);
+                                   candidate lines + one ["inspected", [path, ...]] pair line (SOTA: item numbers); Defects lane only: one ["summary", text] pair (text up to SUMMARY_MAX characters), alone on its line or glued as the first pair of the first finding line; the first wins, and a later, over-long or blank separate one gets disposition rejected `bad-summary` (no rejected row, not counted in dropped); one `</message>` ending the whole reply is dropped;
                                    additive per lane (key <lane>, or <lane>@N for shard N, a plan.json shard id:
                                    conventions are checked in <run>/shards/N/conventions; else bad-shard). Every
                                    cite of ingest and verdicts is checked in the pinned tree (target.json pinned_tree)
@@ -241,6 +244,11 @@ def _ws(s):
     return " ".join(s.split())
 
 
+def _summary(sm):
+    """The change summary text (whitespace collapsed), or "" when `sm` is no string, is blank or is over SUMMARY_MAX."""
+    return _ws(sm) if isinstance(sm, str) and len(sm) <= SUMMARY_MAX else ""
+
+
 def _int(x):
     return type(x) is int  # bool is not an int here
 
@@ -259,6 +267,22 @@ def _norm(path):
         return None
     p = os.path.normpath(path)
     return None if p in (".", "..") or p.startswith(".." + os.sep) else p
+
+
+def _names(entry, roots):
+    """Names an `inspected` entry may spell, best first: as written, then with a trailing ' (note)' cut off (the longest
+    cut first, at most 3), each also without a leading checkout root of `roots` or `tree/`. A name counts only when it
+    is a pinned file (review-code-wcmq.9), so a cut or a strip never claims a file the lane did not name."""
+    if not isinstance(entry, str):
+        return []
+    out = []
+    cuts = [m.start() for m in re.finditer(r" \(", entry)][-3:][::-1] if entry.endswith(")") else []  # offsets first: a prefix per match is quadratic
+    for s in [entry] + [entry[:i] for i in cuts]:
+        out.append(s)
+        out += [s[len(r) + 1:] for r in roots if s.startswith(r + os.sep)]
+        if s.startswith("tree/"):
+            out.append(s[5:])
+    return out
 
 
 class _Pinned:
@@ -571,7 +595,7 @@ def _repair(s, total, line=None):
     element or object appears that the line did not hold, and the caller still validates the result."""
     if len(s) > REPAIR_MAX_LEN:
         raise _unrepairable(s)
-    line = [REPAIR_STEPS] if line is None else line  # steps left for this line, both candidates of _parse together
+    line = [REPAIR_STEPS] if line is None else line  # steps left for this line, every candidate of _parse together
     cap = max(0, min(line[0], total[0]))
     budget = [cap, {}]  # steps left, string ends by offset
     try:
@@ -623,14 +647,18 @@ def _closed(ln):
 
 
 def _parse(ln, load):
-    """(read, dict or None) of a wire line under `load`; the second candidate is the line with its outer bracket restored.
-    read is False only when no candidate is JSON syntax: a line that reads but is no pair array (repeated key, raw object,
+    """(read, dict or None) of a wire line under `load`; the second candidate is the line with its outer bracket restored, the
+    third the line that lost only its opening bracket (its end is intact, so it is no truncated line: seen live, a finding
+    line cut from a summary pair that opened the array on the line before). The lines come from _objects, so verdict lines
+    are read the same way. read is False only when no candidate is JSON syntax: a line that reads but is no pair array (repeated key, raw object,
     wrong shape) is final and never repaired, except a `["` line that loads flat: `["k", v]` is never a pair array, so it
     is the one-pair line with its outer bracket dropped and the restored candidate is tried. An `inspected` line that
     neither candidate reads gets its missing final closers (_closed) and, when that is a pair array, comes back as
-    (False, dict), so _objects flags it repaired. Only an attestation is closed: a line short of closers cannot be told from
-    a truncated one, and a truncated finding or verdict must stay lost, while a shortened inspected list claims less."""
-    for cand in (ln, "[" + ln + "]"):
+    (False, dict), so _objects flags it repaired; so does a `summary` line (seen live: `[["summary", ...],` with a trailing comma
+    and no closer, its findings on the next line), after one trailing comma is stripped. Only an attestation or a summary is
+    closed: a line short of closers cannot be told from a truncated one, and a truncated finding or verdict must stay lost,
+    while a shortened inspected list claims less and a summary holds no finding."""
+    for cand in (ln, "[" + ln + "]", "[" + ln):
         try:
             o = load(cand)
             o = _wire(o) if isinstance(o, list) else None
@@ -641,7 +669,8 @@ def _parse(ln, load):
             pass
         except (ValueError, RecursionError):
             return True, None
-    cand = _closed(ln) if _INSPECTED.match(ln) else None
+    body = ln.rstrip()
+    cand = _closed(body[:-1] if body.endswith(",") else body) if _INSPECTED.match(ln) else None
     if cand is not None:
         try:
             o = load(cand)
@@ -653,7 +682,7 @@ def _parse(ln, load):
     return False, None
 
 
-_INSPECTED = re.compile(r'\s*\[\s*\[\s*"inspected"')  # a lane's attestation line: the only line _parse closes
+_INSPECTED = re.compile(r'\s*\[\s*\[\s*"(?:inspected|summary)"')  # a lane's attestation or summary line: the only lines _parse closes
 _WIRE = re.compile(r'\s*(\{|\[\s*[\["])')  # the start of a wire line; any other line of a reply is prose
 _MARKED = re.compile(r"copied-from-spec:\d+|bad-type|invalid-json(?::bad-escape)?|retired-object-form|other-batch|unknown-id|duplicate")  # reasons a stored marker may carry
 
@@ -663,13 +692,18 @@ _KEPT = ("other-batch", "unknown-id", "duplicate")  # verdict lines dropped befo
 
 def _objects(text, total=None):
     """(line, dict or None, repaired) of every wire line of the stream (`[[`, `["` or, for the retired object form, `{`):
-    the dict is None when it is not a valid pair array. Prose is skipped. A `["` line whose outer bracket is missing is read
-    as if it had one, and an `inspected` line short of its final closers as if it had them (flagged repaired). The strict parse comes first; only a line it could not parse at all goes to _repair, which draws
-    on `total` (a one-item list, INGEST_STEPS by default) shared by every line of the caller's call."""
+    the dict is None when it is not a valid pair array. Prose is skipped. Finding, verdict and lane lines alike: a `["` line
+    whose outer bracket is missing, or only its opening bracket, is read as if it had one; an `inspected` or `summary` line
+    short of its final closers (one trailing comma allowed) as if it had them (the closed one flagged repaired). The strict parse comes first; only a line it could not parse at all goes to _repair, which draws
+    on `total` (a one-item list, INGEST_STEPS by default) shared by every line of the caller's call. One `</message>` at the
+    end of the whole reply (after trailing whitespace) is dropped first: a lane wrote SubagentHandback's closing tag into its message."""
     total = [INGEST_STEPS] if total is None else total
+    body = text.rstrip()
+    if body.endswith("</message>"):  # seen live (review-code-cqca): only this one tag, only at the tail of the reply
+        text = body[:-len("</message>")]
     for ln in text.split("\n"):
         if _WIRE.match(ln):
-            # shortcut: only the dropped outer bracket, an inspected line's missing final closers and raw quotes are repaired (seen live); other damage stays invalid, upgrade when a lane shows a new slip
+            # shortcut: only the dropped outer or opening bracket, an inspected or summary line's missing final closers (and a trailing comma) and raw quotes are repaired (seen live); other damage stays invalid, upgrade when a lane shows a new slip
             parsed, o = _parse(ln, _loads)
             if not parsed and o is None:
                 line = [REPAIR_STEPS]
@@ -1023,7 +1057,7 @@ def _handoff(c, run, nonce, packs=(), refs=None, diff=None, strict=False, root=N
                             ensure_ascii=False), ledger.block(m["trigger"], nonce))
         for m in c.get("merged_from", []))
     out += "root: %s\n" % json.dumps(root or target.root_of(target.load_json(run, "target.json")), ensure_ascii=False)  # gh#89: relative reads resolve against it, not the session's cwd
-    out += "checkout_difference: %s\n" % json.dumps(diff, ensure_ascii=False) if diff else ""  # the verifiers' evidence rule greps it (gh#52)
+    out += "checkout_difference: %s\n" % json.dumps(diff, ensure_ascii=False) if diff else ""  # the verifiers' evidence rule searches it (gh#52)
     hist = os.path.join(run, "history", c["path"] + ".txt")  # gh#53: named, never pasted; the file labels itself untrusted
     out += "history: %s\n" % json.dumps(hist, ensure_ascii=False) if os.path.isfile(hist) else ""
     out += "".join("do-not-flag:\n%s\n" % ledger.block(text, nonce) for files, text in packs if c["path"] in files)
@@ -1369,6 +1403,8 @@ def _read_lane(text, lane, run, shard=None):
     pl = _plan(run)
     nit_mode = ("only" if pl.get("tier") == "lean" else True) if pl.get("nit") else False  # --nit --lean reports nits only
     parsed = list(_objects(text))  # read once: the paths of every line go into one ls-tree and one cat-file
+    roots = [r for r in (target.root_of(target.load_json(run, "target.json")).rstrip(os.sep), os.path.join(base, "tree")) if r]
+    unmatched = 0  # inspected entries that name no pinned file
     cited, named = set(), set()
     for _, o, _ in parsed:
         if o is None:
@@ -1376,9 +1412,11 @@ def _read_lane(text, lane, run, shard=None):
         p = ctx[o["item"]][0] if lane == "sota" and _int(o.get("item")) and o["item"] in ctx else o.get("path")
         if isinstance(p, str):  # a list or dict path is unhashable: _candidate rejects that one line as bad-type
             cited.add(p)
-        if isinstance(o.get("inspected"), list):
-            named.update(ctx[a][0] if lane == "sota" else a for a in o["inspected"]
-                         if (lane == "sota" and _int(a) and a in ctx) or (lane != "sota" and isinstance(a, str)))
+        for a in o["inspected"] if isinstance(o.get("inspected"), list) else ():
+            if lane != "sota":
+                named.update(_names(a, roots))
+            elif _int(a) and a in ctx:
+                named.add(ctx[a][0])
         named.update(_claimed(o))
     pin = _Pinned(run, cited | named | set(adr), cited, adr)
     esc = None
@@ -1388,9 +1426,8 @@ def _read_lane(text, lane, run, shard=None):
         ok = "repaired" if fixed else None  # the reason of an accepted line that was repaired
         why = _syntax(ln) if o is None else None  # else the check that failed
         if o is not None and "path" not in o and "summary" in o and lane == "defects":  # the one summary per lane: the first valid wins
-            sm = o["summary"]
-            if summary is None and isinstance(sm, str) and _ws(sm) and len(sm) <= SUMMARY_MAX:
-                summary = _ws(sm)
+            if summary is None and _summary(o["summary"]):
+                summary = _summary(o["summary"])
                 disp.append(_disp(n, None, "accepted", ok))
             else:  # not counted invalid and not a rejected row: a summary holds no finding, so it never flips the verdict
                 disp.append(_disp(n, None, "rejected", "bad-summary"))
@@ -1399,6 +1436,7 @@ def _read_lane(text, lane, run, shard=None):
             if "inspected" in o:
                 complete = True
                 got = o["inspected"] if isinstance(o["inspected"], list) else []
+                given, before = len(got), len(areas)
                 if lane == "sota":  # item numbers, mapped back to their inventory paths
                     got = [ctx[a][0] for a in got if _int(a) and a in ctx]
                 if lane != "sota" and any(isinstance(a, str) and "<" in a and _norm(a) not in pin.files for a in got):
@@ -1407,8 +1445,10 @@ def _read_lane(text, lane, run, shard=None):
                         for f, _, _ in pin.every():
                             by.setdefault(target.shown(f), []).append(f)
                         esc = {k: v[0] for k, v in by.items() if len(v) == 1}
-                    areas += [esc[a] for a in got if isinstance(a, str) and _norm(a) not in pin.files and a in esc]
-                areas += [a for a in got if _norm(a) in pin.files]
+                # each form _names yields: a pinned name, else an escaped echo (esc holds pinned files only), the first hit wins
+                for a in got:
+                    areas += next(([q] for s in _names(a, roots) for q in [_norm(s) if _norm(s) in pin.files else (esc or {}).get(s)] if q), [])
+                unmatched += given - (len(areas) - before)
             if "declined" in o and lane == "spec":
                 good, bad = _declined(o, ctx, copied)
                 declined, invalid = declined + good, invalid + len(bad)
@@ -1420,6 +1460,8 @@ def _read_lane(text, lane, run, shard=None):
             continue
         if lane == "sota" and o is not None:  # the inventory, never the lane, picks the path and line
             o = dict(o, path=ctx[o["item"]][0], line=ctx[o["item"]][1]) if _int(o.get("item")) and o["item"] in ctx else None
+        if lane == "defects" and summary is None and o is not None and "path" in o and not (fixed and _hostile(pin, o["path"])):
+            summary = _summary(o.get("summary")) or None  # a summary glued to the first finding (live form B): kept whether the finding is accepted or not, no row of its own
         if fixed and o is not None and _hostile(pin, o.get("path")):  # dc5
             o = {k: v for k, v in o.items() if k not in CANDIDATE_OPTIONAL}
         c, check = _candidate(o, pin, lane, base, ctx, nit_mode) if o is not None else (None, "sota-invalid")
@@ -1443,7 +1485,7 @@ def _read_lane(text, lane, run, shard=None):
             kept[c["id"]] = dict(c, shard=shard) if shard is not None else c
     return {"candidates": sorted(kept.values(), key=lambda c: c["id"]), "inspected": areas, "complete": complete,
             **({"summary": summary} if summary else {}), "declined": declined, "dropped": {"invalid": invalid, "do_not_flag": ignored}, "rejected": rejected,
-            "repaired": repaired, "dispositions": disp}
+            "repaired": repaired, "dispositions": disp, "unmatched": unmatched}
 
 
 def _reject(run, name, rows):
@@ -1564,6 +1606,7 @@ def _ingest(run, text, lane, shard):
                             "lane with an incomplete one: send the full corrected reply, the inspected line included")
     lanes[key] = new  # a re-ingest replaces only that lane
     rejected, repaired, disp = lanes[key].pop("rejected"), lanes[key].pop("repaired"), lanes[key].pop("dispositions")
+    unmatched = lanes[key].pop("unmatched")  # a count only: an entry's text may hold spec text or a hidden character
     every = [c for n in sorted(lanes) for c in lanes[n]["candidates"]]
     cands, merged = _dedupe([c for c in every if "downgraded" not in c])  # a claims-missing one never absorbs a real one
     down = {c["id"]: c for c in every if "downgraded" in c and c["id"] not in {x["id"] for x in cands}}
@@ -1605,7 +1648,7 @@ def _ingest(run, text, lane, shard):
     return {"status": "ok", "ids": [c["id"] for c in queue if c["axis"] != "spec"],
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "dropped": dropped, "handoff": hand,
             "lanes": state, "merged": merged, "repaired": repaired, "dispositions": disp,
-            "lane_dropped": lanes[key]["dropped"],
+            "lane_dropped": lanes[key]["dropped"], "inspected_unmatched": unmatched,
             "rejected": [{"lane": key, "index": i, "check": why} for i, (why, *_) in enumerate(rejected, 1)]}
 
 

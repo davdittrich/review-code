@@ -30,7 +30,7 @@ would not catch them. No flag lowers the floor.
 - Report only: the verdict is unchanged, the summary shows the nit count, `--fix` ignores nits.
   The rendered Nits section shows at most 15 groups (0002: a Defects or Spec nit's group is its category), each once with its count.
 - The Standards lane ceiling rises from 40 to 60 turns (frontmatter only, so it applies to all tiers).
-- codegraph and serena stay optional locators with a Grep fallback. Nothing is required.
+- codegraph and lean-ctx stay optional locators with a native-tool fallback. Nothing is required.
 
 ## Alternatives considered
 
@@ -61,3 +61,10 @@ Not built yet: PR hygiene and co-change nits, and the scope-discipline nit (both
 The nit definition (a deviation from a measured norm, stated with a count, never blocking on its own)
 and the deterministic-versus-judgment split follow the open-gsd maintainers' public review workflow
 (`skills-from-the-artificer`, MIT). Wording here is re-derived.
+
+## Note (2026-12-01)
+
+The verifier now holds lean-ctx's shell (owner ruling, review-code-wcmq), so "the verifier has no shell" under
+Alternatives considered no longer holds. The ingest count stays authoritative, because a count a lane runs is untrusted.
+The retired symbol server was replaced by lean-ctx (review-code-wcmq).
+Ticket: review-code-wcmq.6.

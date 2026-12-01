@@ -306,7 +306,7 @@ def _prune(base: str) -> None:
 
 
 def new_run_dir(cwd: str) -> str:
-    """Mode 0700 directory under the git dir: a read-only lane cannot read $TMPDIR (probe A3)."""
+    """Mode 0700 directory under the git dir: a lane's Read tool cannot read $TMPDIR (probe A3)."""
     base = _rev_path("--git-path", cwd, "review-code")
     base = os.path.join(cwd, base)
     os.makedirs(base, mode=0o700, exist_ok=True)
@@ -1213,7 +1213,7 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
             "checkout_head": _head_oid(top), "paths": paths, "blobs": blobs}
 
 
-KNOWLEDGE = (".wolf", ".codegraph", ".serena")  # tool knowledge directories (gh#51); changes there are informational
+KNOWLEDGE = (".wolf", ".codegraph", ".lean-ctx")  # tool knowledge directories (gh#51); changes there are informational
 CAUSE = "changed during the run; hooks, index daemons or other sessions may be the cause"
 
 
@@ -1386,8 +1386,8 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
     diff_path = os.path.join(run, "difference.json")
     write_private(diff_path, json.dumps({"version": 1, "pinned_tree": pt["pinned_tree"], "paths": [
         {"path": shown(p), "tag": pt["paths"][p]} for p in sorted(pt["paths"])]}, sort_keys=True, indent=2,
-        ensure_ascii=False))  # lanes Grep it for a path as written (gh#52); shown() leaves no lone surrogate
-    list_path = os.path.join(run, "difference.txt")  # what lanes Grep: one path per line, so ^path$ anchors and no JSON escape hides a name
+        ensure_ascii=False))  # the fallback for runs without difference_list: a path as written (gh#52); shown() leaves no lone surrogate
+    list_path = os.path.join(run, "difference.txt")  # what lanes search: one path per line, so ^path$ anchors and no JSON escape hides a name
     write_private(list_path, "".join(p + "\n" for p in sorted(
         shown(p).replace("\n", "<U+000A>").replace("\r", "<U+000D>") for p in pt["paths"])))
     rec = {

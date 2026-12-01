@@ -650,7 +650,7 @@ class LaneInputs(tt.Base):
             with self.subTest(name=name), open(os.path.join(inputs, name), encoding="utf-8") as fh:
                 text = fh.read()
                 self.assertIn("checkout_difference: %s (1 path)" % path, text)
-                self.assertNotIn("zz_other.py", text)
+                self.assertNotIn("zz_other.py", gitfix.mask(text, run, self.tmp))
         led = load(run, "ledger.json")["target"]
         self.assertEqual({k: led[k] for k in ("pinned_tree", "pinned_head", "checkout_head", "difference", "difference_count")},
                          {k: load(run)[k] for k in ("pinned_tree", "pinned_head", "checkout_head", "difference", "difference_count")})
@@ -672,9 +672,9 @@ class Basis(tpost.Base):
 
     def test_a_tool_not_passed_is_a_lost_capability_in_plan_report_and_post(self):
         self.review(5)  # ingest and verdicts first: with a plan, verdicts take batches
-        out = self.plan("serena")
+        out = self.plan("lean-ctx")
         self.assertEqual(out["lost_capabilities"], ["codegraph: callers and blast radius"])
-        self.assertEqual(load(self.run_dir, "plan.json")["tools"], ["serena"])
+        self.assertEqual(load(self.run_dir, "plan.json")["tools"], ["lean-ctx"])
         rc, text, _ = cli("report.py", ["render", "--run", self.run_dir], self.repo, self.tmp)
         head = load(self.run_dir)["head_sha"]
         self.assertIn("basis: pinned head %s, checkout difference 0 paths" % head, text)
@@ -689,10 +689,10 @@ class Basis(tpost.Base):
                       % head, body.split("\n"))
 
     def test_both_tools_passed_lose_nothing(self):
-        self.assertEqual(self.plan("codegraph", "serena")["lost_capabilities"], [])
+        self.assertEqual(self.plan("codegraph", "lean-ctx")["lost_capabilities"], [])
 
     def test_ledger_records_the_tool_set_plan_json_holds(self):  # gh#47 item 10
-        for tools in (("serena",), ("codegraph", "serena"), ()):
+        for tools in (("lean-ctx",), ("codegraph", "lean-ctx"), ()):
             with self.subTest(tools=tools):
                 self.plan(*tools)
                 self.assertEqual(load(self.run_dir, "ledger.json")["tools"], load(self.run_dir, "plan.json")["tools"])
@@ -700,7 +700,7 @@ class Basis(tpost.Base):
 
     def test_no_tool_passed_loses_both(self):
         self.assertEqual(self.plan()["lost_capabilities"], ["codegraph: callers and blast radius",
-                                                             "serena: symbol and reference lookup"])
+                                                             "lean-ctx: search, raw reads and archive recovery"])
 
     def test_an_unknown_tool_is_a_usage_error(self):
         rc, out, _ = cli("plan.py", ["plan", "--run", self.run_dir, "--tool", "grep"], self.repo, self.tmp)

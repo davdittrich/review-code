@@ -151,7 +151,7 @@ class Gaps(Sib):
     def test_no_section_and_no_entries_without_a_new_file(self):
         _, led = self.sib(BASE, {"skills/a/SKILL.md": "# a2\n"})
         self.assertEqual(led["siblings"], [])
-        self.assertNotIn("Siblings", self.standards())
+        self.assertNotIn("Siblings", gitfix.mask(self.standards(), self.run_dir, self.tmp))
         self.assertIn("- siblings: 0", self.read("inputs/defects.md"))
 
     def test_section_is_at_most_twenty_lines(self):

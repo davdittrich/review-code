@@ -72,7 +72,7 @@ class Strict(StrictBase):
         write_plan(self.run_dir, **plan)
         out = self.ingest(cand(Q_MUL, 11, severity="blocking", category="security"), {"inspected": ["src/calc.py"]})
         with open(os.path.join(out["handoff"], out["ids"][0] + ".md"), encoding="utf-8") as fh:
-            return fh.read()
+            return self.masked(fh.read())
 
     def test_the_verify_handoff_tells_the_verifier_the_prefix_only_under_strict(self):  # review-code-cp5i.7
         self.assertIn("answer unverifiable with the cite and start the reason with " + report.STRICT_PREFIX, self.handoff(strict=True))

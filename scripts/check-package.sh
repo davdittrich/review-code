@@ -2,7 +2,7 @@
 # Package gate for review-code. Exports the tracked tree (staged and modified tracked files,
 # no untracked ones), then validates and installs it. Prints "ok - <id>" or "FAIL - <id>: <detail>"
 # per check and "<n> ok, <m> FAIL" last. Exit 1 when any check failed.
-# Needs: git, jq, claude, tar.
+# Needs: git, jq, claude, tar, python3.
 set -eu
 
 nok=0
@@ -23,7 +23,7 @@ frontmatter() {
     END { if (!found) exit 1 }' "$1"
 }
 
-for dep in git jq claude tar; do
+for dep in git jq claude tar python3; do
   if ! command -v "$dep" >/dev/null 2>&1; then
     bad deps "$dep not on PATH"
     finish
@@ -168,9 +168,28 @@ else
   fi
 fi
 
-# CTX-05: lane agents are read-only and the fixer alone holds Edit (no Write, no Bash). tools: is an exclusive
-# allowlist; an omitted line inherits every tool.
+# CTX-05: tools: is an exclusive allowlist; an omitted line inherits every tool. No agent holds native Write or Bash
+# and the fixer alone holds native Edit; every agent holds mcp__lean-ctx__* (owner ruling, review-code-wcmq), which
+# grants shell, write and network tools through lean-ctx.
 # Required agents must exist; every agents/*.md is checked, so an added agent cannot ship unchecked.
+# The MCP names come from plan.TOOLS of the tree under test, split as tests/test_lanes.py splits them: line 1 the
+# navigation names (every record with runs False, lean-ctx included by owner ruling), line 2 the lean-ctx names. Both
+# are lists: never expand unquoted.
+if ! mcp=$(python3 -I -B -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import plan
+nav = [n for r in plan.TOOLS.values() if not r["runs"] for n in r["agent"]]
+lean = plan.TOOLS["lean-ctx"]["agent"]
+assert nav and lean, "plan.TOOLS names no agent tool"
+print(",".join(nav))
+print(",".join(lean))' "$tree/skills/review-code/scripts" 2>"$scratch/tools.log"); then
+  bad plan-tools "$(tail -n 1 "$scratch/tools.log")"
+  mcp=""
+fi
+nav=$(printf '%s\n' "$mcp" | sed -n 1p)
+lean=$(printf '%s\n' "$mcp" | sed -n 2p)
+# One comma-separated tool list as one sorted, space-separated line.
+sorted() { printf '%s\n' "$1" | tr ',' '\n' | sed 's/^[ \t]*//;s/[ \t]*$//' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
 for name in finder verifier standards spec spec-verifier spec-finder sota fixer; do
   [ -f "$tree/agents/$name.md" ] || bad "agent-$name-tools" "missing agents/$name.md"
 done
@@ -184,16 +203,19 @@ for f in "$tree"/agents/*.md; do
   fi
   count=$(grep -c '^tools:' "$afm" || true)
   val=$(sed -n 's/^tools:[ \t]*//p' "$afm" | head -n 1)
-  got=$(printf '%s\n' "$val" | tr ',' '\n' | sed 's/^[ \t]*//;s/[ \t]*$//' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
-  # LANE-05: only sota holds web tools, and it holds no filesystem tool; every other lane is the reverse.
+  got=$(sorted "$val")
+  # LANE-05: only sota holds native web tools, and it holds no native filesystem tool; every other lane is the
+  # reverse. lean-ctx on every agent reads files and fetches URLs.
   if [ "$name" = sota ]; then
-    want="WebFetch WebSearch"
+    want=$(sorted "WebSearch,WebFetch,$lean")
   elif [ "$name" = fixer ]; then
-    want="Edit Glob Grep Read"
+    want=$(sorted "Read,Edit,Grep,Glob,$lean")
   else
-    want="Glob Grep Read mcp__codegraph__codegraph_explore mcp__serena__find_referencing_symbols mcp__serena__find_symbol mcp__serena__get_symbols_overview"
+    want=$(sorted "Read,Grep,Glob,$nav")
   fi
-  if [ "$count" -eq 1 ] && [ "$got" = "$want" ]; then
+  if [ -z "$mcp" ]; then
+    bad "agent-$name-tools" "no tool names from plan.TOOLS"
+  elif [ "$count" -eq 1 ] && [ "$got" = "$want" ]; then
     ok "agent-$name-tools"
   else
     bad "agent-$name-tools" "tools must be exactly $(printf '%s' "$want" | sed 's/ /, /g'); got: $val"
@@ -247,7 +269,7 @@ else
 fi
 
 # Tracked files ship to every installer (plugin source is "./"): no tooling, pointer or third-party text.
-banned='^(CLAUDE|AGENTS|GEMINI)\.md$|^\.(wolf|serena|codex|opencode|cursor|agents|beads)/|^\.claude/(commands|rules|skills)/|^\.claude/CLAUDE\.md$|^\.claude/settings(\.local)?\.json$|^\.planning/|(^|/)\.dolt/|\.db$|(^|/)\.beads-credential-key$|^docs/(ccr|matt|ponytail|caveman|cavecrew-reviewer|gsd-code-reviewer|code-review)\.md$'
+banned='^(CLAUDE|AGENTS|GEMINI)\.md$|^\.(wolf|lean-ctx|codex|opencode|cursor|agents|beads)/|^\.claude/(commands|rules|skills)/|^\.claude/CLAUDE\.md$|^\.claude/settings(\.local)?\.json$|^\.planning/|(^|/)\.dolt/|\.db$|(^|/)\.beads-credential-key$|^docs/(ccr|matt|ponytail|caveman|cavecrew-reviewer|gsd-code-reviewer|code-review)\.md$'
 # List the tree under test (the export, or the given directory), never the caller's repo.
 # find runs alone: a pipeline's status is its last stage, and POSIX sh has no pipefail.
 if listing=$(cd "$tree" && find . -type f ! -path './.git/*'); then
