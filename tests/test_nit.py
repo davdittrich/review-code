@@ -462,7 +462,7 @@ class DefectsNit(DefectsMixin, NitBase):
         read = {}
         for i in out["ids"]:
             with open(os.path.join(out["handoff"], i + ".md"), encoding="utf-8") as fh:
-                text = fh.read()
+                text = self.masked(fh.read())
             read['"src/calc.py:%d"' % self.line_of("b0") in text] = text
         self.assertNotIn("check:", read[True])
         self.assertNotIn("check:", read[False])

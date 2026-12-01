@@ -20,15 +20,15 @@ def files(tree):
             for r, _, fs in os.walk(tree) for f in fs}
 
 
-def mentions(run, word):
-    """Run-directory files whose text names `word`, change.diff and the copies aside."""
+def mentions(run, word, tmp):
+    """Run-directory files whose text names `word` (the run and `tmp` paths masked), change.diff and the copies aside."""
     hits = []
     for r, dirs, fs in os.walk(run):
         dirs[:] = [d for d in dirs if d not in ("tree", "conventions")]
         for f in fs:
             if f != "change.diff":
                 with open(os.path.join(r, f), encoding="utf-8", errors="replace") as fh:
-                    if word in fh.read():
+                    if word in gitfix.mask(fh.read(), run, tmp):
                         hits.append(os.path.relpath(os.path.join(r, f), run))
     return hits
 
@@ -58,8 +58,8 @@ class PRTree(tt.PRWorld):
         self.assertEqual(rc, 0, out + err)
         rc, plan, err = gitfix.cli("plan.py", ["plan", "--run", run], self.repo, self.tmp)
         self.assertEqual(rc, 0, plan + err)
-        self.assertNotIn("helper-cap", out + plan)
-        self.assertEqual(mentions(run, "helper-cap"), [])
+        self.assertNotIn("helper-cap", gitfix.mask(out + plan, run, self.tmp))
+        self.assertEqual(mentions(run, "helper-cap", self.tmp), [])
         self.assertNotIn("helpers", tp.load(run, "ledger.json"))
 
 
@@ -90,7 +90,8 @@ class Context(tr.Base):
 
 
 class Greppable(tt.Base):
-    """The evidence rule greps difference.json for a path, so a non-ASCII name is stored as UTF-8, not as a \\u escape."""
+    """The evidence rule searches difference.txt (the `checkout_difference` file); difference.json, its fallback for older
+    runs, also stores a non-ASCII name as UTF-8, not as a \\u escape."""
 
     def test_a_non_ascii_difference_path_is_stored_as_written(self):
         repo = gitfix.make_repo(os.path.join(self.tmp, "repo"))

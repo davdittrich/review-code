@@ -145,7 +145,7 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
    (`assistant`, `encoded`, `url`, `markup`, `long`); `provenance` (`added` by the change, `touched` for a changed file with no diff) is kept apart and does not list a span singly. All three list changed files only.
 5. Plan. If the Agent tool is unavailable, plan in serial mode: add `--serial` below. Run `plan.py` with
    only fixed literals as arguments: `--tier lean|quick|standard|deep` for a tier flag, `--sota` or
-   `--no-sota`, `--serial`, `--ai`, `--nit`, `--strict`, `--sweep`, each only when step 1 removed that flag, and `--tool codegraph` and `--tool serena` for each such MCP tool the session has. The plugin settings go on
+   `--no-sota`, `--serial`, `--ai`, `--nit`, `--strict`, `--sweep`, each only when step 1 removed that flag, and `--tool codegraph` and `--tool lean-ctx` for each such MCP server the session has. The plugin settings go on
    stdin, one `key=value` line each:
 
    ```

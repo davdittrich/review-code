@@ -1120,7 +1120,7 @@ def _included_section(paths):
 def _find_list(paths, what):
     """The first CAP_FIND paths for the spec finder, and a fixed-word line with the count left out (it has no other way to know)."""
     out = "\n".join("- " + json.dumps(p) for p in paths[:CAP_FIND]) or "none"
-    return out + "\n(+%d more %s files not listed: find them with Glob and Grep over the repository)" % (len(paths) - CAP_FIND, what) if len(paths) > CAP_FIND else out
+    return out + "\n(+%d more %s files not listed: search the repository for them)" % (len(paths) - CAP_FIND, what) if len(paths) > CAP_FIND else out
 
 
 def build(run: str, spec: Optional[str] = None, spec_paths=(), nit: bool = False, rubrics=()) -> dict:

@@ -14,7 +14,7 @@ SCRIPT = os.path.join(ROOT, "scripts", "check-package.sh")
 GATE_TIMEOUT = 120  # seconds; the real gate takes about 1 s
 
 
-@unittest.skipUnless(all(shutil.which(t) for t in ("git", "jq", "claude", "tar")), "package gate tools missing")
+@unittest.skipUnless(all(shutil.which(t) for t in ("git", "jq", "claude", "tar", "python3")), "package gate tools missing")
 class GateMutations(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -74,22 +74,35 @@ class GateMutations(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-extra-tools", out)
 
-    def mutate_agent(self, name, old, new):
-        path = os.path.join(self.tree, "agents", name + ".md")
+    def mutate(self, rel, old, new):
+        path = os.path.join(self.tree, rel)
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
         self.assertIn(old, text)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text.replace(old, new, 1))
 
-    def test_gate_rejects_filesystem_tool_on_sota(self):  # LANE-05
+    def mutate_agent(self, name, old, new):
+        self.mutate(os.path.join("agents", name + ".md"), old, new)
+
+    def test_gate_reads_the_mcp_names_from_plan_tools(self):  # review-code-bvm2: a table change needs no gate edit
+        self.mutate(os.path.join("skills", "review-code", "scripts", "plan.py"),
+                    '"agent": ("mcp__lean-ctx__*",)', '"agent": ("mcp__lean-ctx__*", "mcp__extra__tool")')
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        for name in ("finder", "verifier", "standards", "spec", "spec-verifier", "spec-finder", "sota", "fixer"):
+            fail = [l for l in out.splitlines() if l.startswith("FAIL - agent-%s-tools:" % name)]
+            self.assertEqual(len(fail), 1, out)
+            self.assertIn("mcp__extra__tool", fail[0])  # a broken plan.py fails every agent too, but names no tool
+
+    def test_gate_rejects_filesystem_tool_on_sota(self):  # LANE-05: sota holds no native filesystem tool
         self.mutate_agent("sota", "tools: WebSearch, WebFetch", "tools: WebSearch, WebFetch, Read")
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-sota-tools", out)
 
-    def test_gate_rejects_unlisted_mcp_tool_on_finder(self):  # review-code-7u1: named read-only MCP tools only
-        self.mutate_agent("finder", "mcp__serena__get_symbols_overview", "mcp__serena__replace_content")
+    def test_gate_rejects_unlisted_mcp_tool_on_finder(self):  # review-code-7u1: only the listed MCP names; a wider wildcard fails
+        self.mutate_agent("finder", "mcp__lean-ctx__*", "mcp__*")
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-finder-tools", out)
@@ -106,13 +119,13 @@ class GateMutations(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-spec-verifier-tools", out)
 
-    def test_gate_rejects_write_on_fixer(self):  # FIX-04: the fixer edits, it never creates files
+    def test_gate_rejects_write_on_fixer(self):  # FIX-04: the fixer holds no native Write
         self.mutate_agent("fixer", "tools: Read, Edit, Grep, Glob", "tools: Read, Edit, Grep, Glob, Write")
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-fixer-tools", out)
 
-    def test_gate_rejects_bash_on_fixer(self):  # FIX-04: no shell for the only write-capable agent
+    def test_gate_rejects_bash_on_fixer(self):  # FIX-04: no native Bash on the fixer (lean-ctx's shell is a documented limit)
         self.mutate_agent("fixer", "tools: Read, Edit, Grep, Glob", "tools: Read, Edit, Grep, Glob, Bash")
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
@@ -124,14 +137,14 @@ class GateMutations(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-fixer-tools", out)
 
-    def test_gate_rejects_edit_on_finder(self):  # the lanes stay read-only; the fixer alone holds Edit
+    def test_gate_rejects_edit_on_finder(self):  # the fixer alone holds native Edit
         self.mutate_agent("finder", "mcp__codegraph__codegraph_explore\n", "mcp__codegraph__codegraph_explore, Edit\n")
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-finder-tools", out)
 
     def test_gate_rejects_beads_database_files(self):  # review-code-9kt
-        rels = (".dolt/noms/x", "sub/.dolt/x", "state.db", "a/.beads-credential-key", ".beads-credential-key")
+        rels = (".dolt/noms/x", "sub/.dolt/x", "state.db", "a/.beads-credential-key", ".beads-credential-key", ".lean-ctx/x")
         for rel in rels:  # all at once: the gate lists every banned file it finds, so one run proves each pattern
             path = os.path.join(self.tree, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)

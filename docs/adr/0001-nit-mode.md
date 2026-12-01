@@ -61,3 +61,9 @@ Not built yet: PR hygiene and co-change nits, and the scope-discipline nit (both
 The nit definition (a deviation from a measured norm, stated with a count, never blocking on its own)
 and the deterministic-versus-judgment split follow the open-gsd maintainers' public review workflow
 (`skills-from-the-artificer`, MIT). Wording here is re-derived.
+
+## Note (2026-12-01)
+
+The verifier now holds lean-ctx's shell (owner ruling, review-code-wcmq), so "the verifier has no shell" under
+Alternatives considered no longer holds. The ingest count stays authoritative, because a count a lane runs is untrusted.
+Ticket: review-code-wcmq.6.

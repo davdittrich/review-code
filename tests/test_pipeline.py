@@ -135,7 +135,7 @@ class Tracer(Fixture):
         rc, lout = self.build(t["run"])
         self.assertEqual(rc, 0)
         for out in (buf.getvalue(), lout):
-            self.assertNotIn("CANARY-NAME-5c1", out)
+            self.assertNotIn("CANARY-NAME-5c1", gitfix.mask(out, t["run"], self.tmp))
         with open(os.path.join(t["run"], "change.diff"), encoding="utf-8") as fh:
             lines = fh.read().split("\n")
         self.assertFalse([c for ln in lines for c in ln if ord(c) == 0x202E])
@@ -269,7 +269,7 @@ class Tracer(Fixture):
         self.assertEqual((rc, t["status"]), (0, "ok"), t)
         rc, _ = self.build(t["run"])
         self.assertEqual(rc, 0)
-        self.assertEqual([os.path.relpath(p, t["run"]) for p in self.lane_files(t["run"]) if b"BRKCANARY" in self.raw(p)], [])
+        self.assertEqual([os.path.relpath(p, t["run"]) for p in self.lane_files(t["run"]) if "BRKCANARY" in gitfix.mask(self.raw(p).decode("utf-8", "replace"), t["run"], self.tmp)], [])
 
     def test_battery_hidden_constructs_reach_no_sink(self):
         # 6xl.87: every GitHub-hidden battery construct leaves tree/, change.diff, conventions/, spec.md
@@ -357,6 +357,7 @@ class Tracer(Fixture):
                 with open(os.path.join(d, n), encoding="utf-8", errors="replace") as fh:
                     seen[os.path.relpath(os.path.join(d, n), t["run"])] = fh.read()
         for rel, text in seen.items():
+            text = gitfix.mask(text, t["run"], self.tmp)
             self.assertNotIn("HIDDENCMT", text, rel)
             self.assertNotIn("ALTINJECT", text, rel)
         self.assertIn("CODECMT", seen["change.diff"])

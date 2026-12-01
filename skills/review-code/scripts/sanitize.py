@@ -10,8 +10,8 @@ change adds) which is not a signal. The `signal` is one of `assistant` (it names
 `url` (a link), `markup` (nested markup) or `long` (over 200 characters). The wording signals are a best-effort list that a paraphrase
 evades; the unsignalled rest is routine.
 Not covered: attributes, link titles and definitions, entity-encoded markup, homoglyphs, base64 and
-plain-language injection. The defence there is structural: PR text reaches only the Spec input and lanes run
-without execution tools.
+plain-language injection. The one structural defence there: PR text reaches only the Spec input. Lanes hold lean-ctx's
+shell and write tools (references/untrusted-input.md, Known limits).
 """
 import re
 import unicodedata

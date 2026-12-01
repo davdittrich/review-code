@@ -4,7 +4,7 @@ Load this when you need to know how `--comment` posts a review to a pull request
 
 ## When posting runs
 
-Only with `--comment`, only for a PR or MR target, only in an interactive session. SKILL.md step 1 removes the flag and, for any other target, stops before a lane runs; `post.py build` repeats the check as `not-a-forge-target`. Step 11 (the Flow below) does the posting after the report. A headless run never posts: with no AskUserQuestion it states "not posted: confirmation needs an interactive session" and stops. Headless `--comment` on a PR is unsupported: the approval prompt on the lane-ingest command is intermittent.
+Only with `--comment`, only for a PR or MR target, only in an interactive session. SKILL.md step 1 removes the flag and, for any other target, stops before a lane runs; `post.py build` repeats the check as `not-a-forge-target`. Step 11 (the Flow below) does the posting after the report. In a headless run the skill's scripts never post: with no AskUserQuestion the skill states "not posted: confirmation needs an interactive session" and stops. That bounds the skill, not its agents: a steered agent's lean-ctx shell can still run `gh` or `git` (Known limits in `untrusted-input.md`). Headless `--comment` on a PR is unsupported: the approval prompt on the lane-ingest command is intermittent.
 
 ## Flow
 

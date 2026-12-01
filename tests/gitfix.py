@@ -54,6 +54,11 @@ def commit(repo, files, message):
     return run(["git", "rev-parse", "HEAD"], repo).strip()
 
 
+def mask(text, run, tmp):
+    """Run and temporary directory names are not ours to choose: mask them before a banned-word assertion reads `text`."""
+    return text.replace(run, "<run>").replace(tmp, "<tmp>")
+
+
 class FeatureRepo(unittest.TestCase):
     """A temp repo with a `base_files` commit on main and a `feat_files` commit on branch feat."""
     base_files, feat_files = {}, {}

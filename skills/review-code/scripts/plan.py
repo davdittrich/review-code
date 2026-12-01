@@ -343,8 +343,8 @@ def _build_shard(run, tj, i, files, trust, packs, nit=None, tools=(), strict=Non
     return d
 
 
-# SOTA inventory: dependency, import, library and called API names and pinned versions only, so the web lane never
-# sees repository text. Path and line stay in plan.json; the lane's prompt numbers each item instead (WR-04).
+# SOTA inventory: dependency, import, library and called API names and pinned versions only, so the web lane's prompt
+# holds no repository text. Path and line stay in plan.json; the prompt numbers each item instead (WR-04).
 INVENTORY_MAX = 50  # keeps the task message small and bounds the lane's search budget
 NAME_RE = re.compile(r"[A-Za-z0-9@/._-]{1,100}")
 VERSION_RE = re.compile(r"[0-9][0-9A-Za-z.+_-]{0,39}")
@@ -496,28 +496,19 @@ BOOL_FLAGS = {"--sota": ("sota", True), "--no-sota": ("sota", False), "--serial"
               "--sweep": ("sweep", True)}
 # Lost-guarantee sentences are fixed text plus a validated model name; never repository text (T-04-19).
 SERIAL_LOST = ["no independent verifier: candidates are self-scored and nothing is Blocking",
-               "no lane isolation: the main thread reads target code while holding Bash",
+               "no lane isolation: the main thread reads target code holding web tools and the whole session's context",
                "Spec axis skipped: the main thread never opens inputs/spec.md",
                "SOTA skipped: no isolated web lane"]
 HEURISTIC = "(heuristic: settings env may not reach this script)"
-# The tools of gh#47, each described once: `how` agents query it, `runs` (its queries execute repository code or configuration),
-# `knowledge` paths a review never writes, `hooks` it must not trigger, `agent` the tool names an agent gets, `loss` what a lane
-# loses without it (gh#48). Only a record with `agent` is selectable by --tool (the main thread's list: a plugin agent gets one only
-# when the session has it). agents/*.md tool lists are static, so they carry exactly the non-executing records, in this order
-# (tests/test_lanes.py); an executing record has no agent name until the own-trust issue gives it one. llm-tldr is unverified
-# (gh#47), so it counts as executing. Fixed text, never repository text.
+# The navigation tools of gh#47: `agent` the tool names agents/*.md carry, `loss` what a lane loses without it (gh#48), `runs`
+# whether the trust filter in plan() drops it for external code. A record with `agent` is selectable by --tool (the main thread
+# passes the tools the session has); the navigation lanes list exactly the records with runs False, in this order, and every
+# agent also lists lean-ctx (tests/test_lanes.py). lean-ctx has runs False by owner ruling (review-code-wcmq, 2026-12-01)
+# although ctx_shell and ctx_execute run commands: its wildcard is static frontmatter on all 8 agents whatever the trust, so
+# filtering it would only misreport it as lost; references/untrusted-input.md states the limit. Fixed text, never repository text.
 TOOLS = {
-    "serena": {"how": "find_symbol, find_referencing_symbols, get_symbols_overview", "runs": False, "knowledge": (".serena/",), "hooks": (),
-               "agent": ("mcp__serena__find_symbol", "mcp__serena__find_referencing_symbols", "mcp__serena__get_symbols_overview"),
-               "loss": "symbol and reference lookup"},
-    "codegraph": {"how": "codegraph_explore", "runs": False, "knowledge": (".codegraph/",), "hooks": (),
-                  "agent": ("mcp__codegraph__codegraph_explore",), "loss": "callers and blast radius"},
-    "openwolf": {"how": "read .wolf/ files as data", "runs": False, "knowledge": (".wolf/",), "hooks": ("read log", "memory log"),
-                 "agent": ()},
-    "llm-tldr": {"how": "unverified", "runs": True, "knowledge": (), "hooks": (), "agent": ()},
-    "language-server": {"how": "language server queries", "runs": True, "knowledge": (), "hooks": (), "agent": ()},
-    "history": {"how": "git log, blame, a file at a revision, precomputed into the run directory", "runs": False, "knowledge": (),
-                "hooks": (), "agent": ()},
+    "lean-ctx": {"runs": False, "agent": ("mcp__lean-ctx__*",), "loss": "search, raw reads and archive recovery"},
+    "codegraph": {"runs": False, "agent": ("mcp__codegraph__codegraph_explore",), "loss": "callers and blast radius"},
 }
 
 
@@ -537,7 +528,7 @@ def _env_lost():
 def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit=False, tools=(), strict=False, sweep=False):
     tj = target.load_target(run)
     led = target.load_json(run, "ledger.json")
-    tools = [t for t in tools if ledger.stored_trust(led) == "own" or not TOOLS[t]["runs"]]  # external code runs nothing of its own
+    tools = [t for t in tools if ledger.stored_trust(led) == "own" or not TOOLS[t]["runs"]]  # external code: drop records that run code (lean-ctx stays: see TOOLS)
     spec = led.get("spec")
     spec_none = not isinstance(spec, dict) or spec.get("status") == "none"
     t = TIERS[tier]

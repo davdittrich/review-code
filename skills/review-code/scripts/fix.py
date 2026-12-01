@@ -1,7 +1,9 @@
 """Apply verified findings' fixes to the user's tree, one at a time, behind a green test command.
 
-Stdlib only, Python 3.9 grammar. The plugin's only script that lets an agent edit the user's tree: the fixer
-agent holds Edit, this script owns everything around it (plan, baseline, snapshot, tests, revert, report).
+Stdlib only, Python 3.9 grammar. The plugin's only script that hands an agent a file of the user's tree to edit. The
+fixer holds native Edit and mcp__lean-ctx__* (ctx_patch writes; ctx_shell and ctx_execute run commands); the Edit
+prompt covers native Edit only, and lean-ctx calls follow the user's MCP permission rules. This script owns the steps
+around the edit (plan, baseline, snapshot, tests, revert, report).
 Runs the stored test command only after ledger.trust_gate passes. Creates no commit, ref or stash entry.
 Prints one JSON line; never a traceback.
 """

@@ -291,7 +291,7 @@ class Named(Repo):
                 got = fh.read()
             self.assertIn("history: %s\n" % os.path.join(self.run_dir, "history"), got, name)
             self.assertIn("untrusted", got.split("history: ")[1].split("\n\n")[0].lower(), name)
-            self.assertNotIn("five", got, name)  # named, never pasted
+            self.assertNotIn("five", gitfix.mask(got, self.run_dir, self.tmp), name)  # named, never pasted
         self.assertIn("untrusted", open(self.hist, encoding="utf-8").read().split("\n\n")[0].lower())
 
     def ingest(self, *objs):
@@ -303,7 +303,7 @@ class Named(Repo):
         (i,) = self.ingest(dict(tr.CAND, path=FILE, line=5, quote="v05 = z"), {"inspected": [FILE]})["ids"]
         got = open(os.path.join(self.run_dir, "handoff", i + ".md"), encoding="utf-8").read()
         self.assertIn("history: %s\n" % json.dumps(self.hist), got)
-        self.assertNotIn("five", got)
+        self.assertNotIn("five", gitfix.mask(got, self.run_dir, self.tmp))
 
     def test_a_cite_into_a_history_file_is_rejected_at_ingest(self):
         rel = os.path.relpath(self.hist, self.repo)
