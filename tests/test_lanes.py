@@ -506,10 +506,17 @@ class SharedPhrases(unittest.TestCase):
     # the evidence clause now says search first, a match reads `tree/<path>` only (+170 in each of five prompts); owner allows net added text.
     # 37745 -> 37920 (+175, review-code-cqca): the Output section shows the reply top to bottom (the line that joins the summary to no
     # finding), and finder and verifier say a string still starts and ends with a double quote; owner allows net added text.
-    READER_BYTES = 37920
+    # 37920 -> 38169 (+249, review-code-wcmq.9): finder, standards and spec say the inspected line holds repository-relative paths alone
+    # (+83 in each of three prompts), so run files and notes stop inflating inspected_unmatched; pays nothing back.
+    READER_BYTES = 38169
 
     def text(self, name):
         return "\n".join(parts(name)[1])
+
+    def test_an_inspected_line_is_asked_for_repository_relative_paths_alone(self):  # review-code-wcmq.9
+        for name in ("finder", "standards", "spec"):
+            self.assertIn("one line listing every repository file you read, each as its repository-relative path alone (no note, no absolute path):",
+                          self.text(name), name)
 
     def test_every_reader_carries_the_evidence_rule_and_the_untrusted_label(self):
         for name in self.READERS:

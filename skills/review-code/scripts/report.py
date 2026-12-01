@@ -17,7 +17,8 @@ section and does not go above Needs discussion while either is nonzero.
 Ingest and verdicts stdout carry `dispositions`, one row {index, id|null, disposition, reason} per wire line of that call
 (prose is skipped): accepted, rejected or downgraded, with a key of REASONS (the closed reason -> retry hint table; the two copy keys end in `:N`) or
 null. Cumulative figures stay cumulative: `dropped` sums every stored lane (`lane_dropped` is the ingested lane's own
-count) and verdicts.json holds every stored batch. In `verdicts` stdout, confirmed, refuted and unverifiable are
+count) and verdicts.json holds every stored batch. Ingest stdout also carries `inspected_unmatched`, the count of this call's `inspected`
+entries that name no pinned file once a trailing ` (note)`, the checkout root or `tree/` is read off (run files and files outside the tree stay out of the areas). In `verdicts` stdout, confirmed, refuted and unverifiable are
 cumulative over the stored batches (`cumulative` names them); `batch_ids` names the ids this call covers (every queued id for
 a serial reply); `no_verdict` lists queued ids with no stored verdict. `rejected` [{batch, index, check}] lists this call's
 rejected lines, never the wire line.
@@ -266,6 +267,21 @@ def _norm(path):
         return None
     p = os.path.normpath(path)
     return None if p in (".", "..") or p.startswith(".." + os.sep) else p
+
+
+def _names(entry, roots):
+    """Names an `inspected` entry may spell, best first: as written, then with a trailing ' (note)' cut off (the longest
+    cut first, at most 3), each also without a leading checkout root of `roots` or `tree/`. A name counts only when it
+    is a pinned file (review-code-wcmq.9), so a cut or a strip never claims a file the lane did not name."""
+    if not isinstance(entry, str):
+        return []
+    out = []
+    for s in [entry] + ([entry[:m.start()] for m in re.finditer(r" \(", entry)][::-1][:3] if entry.endswith(")") else []):
+        out.append(s)
+        out += [s[len(r) + 1:] for r in roots if s.startswith(r + os.sep)]
+        if s.startswith("tree/"):
+            out.append(s[5:])
+    return out
 
 
 class _Pinned:
@@ -1386,6 +1402,8 @@ def _read_lane(text, lane, run, shard=None):
     pl = _plan(run)
     nit_mode = ("only" if pl.get("tier") == "lean" else True) if pl.get("nit") else False  # --nit --lean reports nits only
     parsed = list(_objects(text))  # read once: the paths of every line go into one ls-tree and one cat-file
+    roots = [r for r in (target.root_of(target.load_json(run, "target.json")).rstrip(os.sep), os.path.join(base, "tree")) if r]
+    unmatched = 0  # inspected entries that name no pinned file
     cited, named = set(), set()
     for _, o, _ in parsed:
         if o is None:
@@ -1393,9 +1411,11 @@ def _read_lane(text, lane, run, shard=None):
         p = ctx[o["item"]][0] if lane == "sota" and _int(o.get("item")) and o["item"] in ctx else o.get("path")
         if isinstance(p, str):  # a list or dict path is unhashable: _candidate rejects that one line as bad-type
             cited.add(p)
-        if isinstance(o.get("inspected"), list):
-            named.update(ctx[a][0] if lane == "sota" else a for a in o["inspected"]
-                         if (lane == "sota" and _int(a) and a in ctx) or (lane != "sota" and isinstance(a, str)))
+        for a in o["inspected"] if isinstance(o.get("inspected"), list) else ():
+            if lane != "sota":
+                named.update(_names(a, roots))
+            elif _int(a) and a in ctx:
+                named.add(ctx[a][0])
         named.update(_claimed(o))
     pin = _Pinned(run, cited | named | set(adr), cited, adr)
     esc = None
@@ -1415,6 +1435,7 @@ def _read_lane(text, lane, run, shard=None):
             if "inspected" in o:
                 complete = True
                 got = o["inspected"] if isinstance(o["inspected"], list) else []
+                given, before = len(got), len(areas)
                 if lane == "sota":  # item numbers, mapped back to their inventory paths
                     got = [ctx[a][0] for a in got if _int(a) and a in ctx]
                 if lane != "sota" and any(isinstance(a, str) and "<" in a and _norm(a) not in pin.files for a in got):
@@ -1424,7 +1445,8 @@ def _read_lane(text, lane, run, shard=None):
                             by.setdefault(target.shown(f), []).append(f)
                         esc = {k: v[0] for k, v in by.items() if len(v) == 1}
                     areas += [esc[a] for a in got if isinstance(a, str) and _norm(a) not in pin.files and a in esc]
-                areas += [a for a in got if _norm(a) in pin.files]
+                areas += [p for p in (next((q for q in map(_norm, _names(a, roots)) if q in pin.files), None) for a in got) if p]
+                unmatched += given - (len(areas) - before)
             if "declined" in o and lane == "spec":
                 good, bad = _declined(o, ctx, copied)
                 declined, invalid = declined + good, invalid + len(bad)
@@ -1461,7 +1483,7 @@ def _read_lane(text, lane, run, shard=None):
             kept[c["id"]] = dict(c, shard=shard) if shard is not None else c
     return {"candidates": sorted(kept.values(), key=lambda c: c["id"]), "inspected": areas, "complete": complete,
             **({"summary": summary} if summary else {}), "declined": declined, "dropped": {"invalid": invalid, "do_not_flag": ignored}, "rejected": rejected,
-            "repaired": repaired, "dispositions": disp}
+            "repaired": repaired, "dispositions": disp, "unmatched": unmatched}
 
 
 def _reject(run, name, rows):
@@ -1582,6 +1604,7 @@ def _ingest(run, text, lane, shard):
                             "lane with an incomplete one: send the full corrected reply, the inspected line included")
     lanes[key] = new  # a re-ingest replaces only that lane
     rejected, repaired, disp = lanes[key].pop("rejected"), lanes[key].pop("repaired"), lanes[key].pop("dispositions")
+    unmatched = lanes[key].pop("unmatched")  # a count only: an entry's text may hold spec text or a hidden character
     every = [c for n in sorted(lanes) for c in lanes[n]["candidates"]]
     cands, merged = _dedupe([c for c in every if "downgraded" not in c])  # a claims-missing one never absorbs a real one
     down = {c["id"]: c for c in every if "downgraded" in c and c["id"] not in {x["id"] for x in cands}}
@@ -1623,7 +1646,7 @@ def _ingest(run, text, lane, shard):
     return {"status": "ok", "ids": [c["id"] for c in queue if c["axis"] != "spec"],
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "dropped": dropped, "handoff": hand,
             "lanes": state, "merged": merged, "repaired": repaired, "dispositions": disp,
-            "lane_dropped": lanes[key]["dropped"],
+            "lane_dropped": lanes[key]["dropped"], "inspected_unmatched": unmatched,
             "rejected": [{"lane": key, "index": i, "check": why} for i, (why, *_) in enumerate(rejected, 1)]}
 
 

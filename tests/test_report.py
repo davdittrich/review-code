@@ -2061,6 +2061,7 @@ class Sota(Lanes):
         out = self.lane("sota", self.sota(), {"inspected": [1, 7, True, "src/calc.py"]})
         self.assertEqual((out["ids"], out["spec_ids"], out["dropped"]["invalid"]), ([], [], 0))
         self.assertEqual(self.doc()["inspected"]["areas"], ["src/calc.py"])  # item numbers map back to paths
+        self.assertEqual(out["inspected_unmatched"], 3)  # 7 is no inventory item, True and a path are no item number
         self.assertEqual(os.listdir(out["handoff"]), [])
         d = self.doc()
         (i,) = d["unverifiable"]
@@ -2072,6 +2073,10 @@ class Sota(Lanes):
         self.assertIn("SOTA (advisory)\n- [%s] src/calc.py:3" % i["id"], text)
         self.assertIn("    source: https://example.org/b", text)
         self.assertIn("findings: 0, unverifiable: 0", text)
+
+    def test_an_inspected_item_alone_maps_to_its_inventory_path(self):  # review-code-wcmq.9: no finding cites the path
+        out = self.lane("sota", {"inspected": [1]})
+        self.assertEqual((self.doc()["inspected"]["areas"], out["inspected_unmatched"]), (["src/calc.py"], 0))
 
     def test_bad_sources_or_cites_count_invalid(self):
         ok = ["https://example.com/a"]
@@ -3870,6 +3875,33 @@ class NotRunSkips(unittest.TestCase):
         self.assertEqual(self.nr([{"what": "defects", "why": "tier lean"}, {"what": "spec", "why": "tier lean"},
                                   {"what": "shard 2", "why": "shard cap: 9 files"}]), ["defects", "shard 2", "spec"])
         self.assertEqual(self.nr([{"what": "spec", "why": "tier lean"}, {"what": "spec", "why": "no spec"}]), ["spec"])  # --lean without a spec
+
+
+class InspectedNames(Lanes):  # review-code-wcmq.9: a lane writes the repository file it read with a note or a prefix
+    feat_files = dict(MFEAT, **{"src/odd (1).py": "x = 1\n", "tree/x.py": "y = 1\n", "x.py": "z = 1\n"})
+
+    def read(self, *names):
+        out = self.lane("defects", {"inspected": list(names)})
+        return out, self.doc()["inspected"]["areas"]
+
+    def test_an_entry_with_a_note_or_a_root_or_tree_prefix_names_the_pinned_file_it_spells(self):
+        with open(os.path.join(self.run_dir, "target.json"), encoding="utf-8") as f:
+            root = json.load(f)["root"]
+        tree = os.path.join(self.run_dir, "tree")
+        for name in ("src/calc.py (search only)", "src/calc.py (root, see (a) and (b))", os.path.join(root, "src/calc.py"),
+                     os.path.join(root, "src/calc.py") + " (diff only)", "tree/src/calc.py", os.path.join(tree, "src/calc.py")):
+            with self.subTest(name):
+                out, areas = self.read(name)
+                self.assertEqual((areas, out.get("inspected_unmatched")), (["src/calc.py"], 0))
+
+    def test_an_entry_that_names_no_pinned_file_is_counted_unmatched_and_never_an_area(self):
+        out, areas = self.read("src/calc.py", "/elsewhere/src/calc.py", os.path.join(self.run_dir, "change.diff (archived b9)"),
+                               "docs/none.md (search only)", "src/calc.py.bak", 3, ["x"])
+        self.assertEqual((areas, out.get("inspected_unmatched")), (["src/calc.py"], 6))
+
+    def test_the_name_as_written_wins_over_a_cut_or_a_prefix_strip(self):
+        out, areas = self.read("src/odd (1).py", "tree/x.py")
+        self.assertEqual((sorted(areas), out.get("inspected_unmatched")), (["src/odd (1).py", "tree/x.py"], 0))
 
 
 if __name__ == "__main__":
