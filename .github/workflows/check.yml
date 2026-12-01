@@ -17,7 +17,8 @@ jobs:
       - run: sh scripts/check-package.sh
   python-floor:
     # The skill promises Python 3.9 and later; run the unit tests on the floor and a current release.
-    runs-on: ubuntu-latest
+    # shortcut: ubuntu-26.04 (ubuntu-latest) has no setup-python build of 3.9; use ubuntu-24.04 until GitHub retires it.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ["3.9", "3.13"]
