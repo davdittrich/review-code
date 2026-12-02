@@ -17,7 +17,7 @@ To install from a local checkout instead, use `claude plugin marketplace add /pa
 
 The repository is its own marketplace (`.claude-plugin/marketplace.json`, source `./`).
 
-Invoke by asking for a code review (the skill auto-triggers) or with `/review-code`. Path targets are relative to the current directory; `.` at the repository top level means the whole repository, and in a subdirectory that directory. The skill never asks for a spec: it finds one (see Spec discovery).
+Invoke by asking for a code review (the skill auto-triggers) or with `/review-code`. Path targets are relative to the current directory; `.` at the repository top level means the whole repository, and in a subdirectory that directory. Other targets are a PR or MR number or URL, one commit (its id followed by `^!`), a range (`A..B` or `A...B`), `--staged`, `--unstaged` and `--repo`. The skill never asks for a spec: it finds one (see Spec discovery).
 
 ## Requirements
 
@@ -33,9 +33,36 @@ Invoke by asking for a code review (the skill auto-triggers) or with `/review-co
 - The Agent tool (subagents). The lanes and verifiers run as subagents; without it the skill runs in serial mode in the main thread (see Serial mode).
 - Optional: `codegraph` and `lean-ctx` MCP servers. `codegraph` (`codegraph_explore`, needs `codegraph init`) gives the navigation lanes (all but `sota` and `fixer`) source, callers and blast radius. `lean-ctx` (`mcp__lean-ctx__*`, on every agent) gives search, raw reads and archive recovery. Without them the lanes use their native tools. These are accelerators, not dependencies. Their results describe the working checkout, which can differ from the pinned tree, so evidence is still quoted from the pinned tree only. The lean-ctx wildcard also grants shell, write and network tools: see Known limits in `skills/review-code/references/untrusted-input.md`. The allowlist lives in the `tools:` line of each `agents/*.md`.
 
+## How it works
+
+Scripts do the bookkeeping and subagents do the reading. The main thread follows the numbered steps in `skills/review-code/SKILL.md`, runs the scripts in `skills/review-code/scripts/`, and starts the agents defined in `agents/`. The steps share one run directory (see Run directory).
+
+```mermaid
+flowchart LR
+    T[Pin target] --> L[Build ledger]
+    L --> P[Plan lanes]
+    P --> N[Finder lanes]
+    N --> I[Ingest replies]
+    I --> V[Verify]
+    V --> R[Report]
+    R -.-> C[Post, with --comment]
+    R -.-> F[Fix, with --fix]
+```
+
+| Step | Owner | What it does |
+|------|-------|--------------|
+| Pin target | `target.py` | Resolves the target to full commit SHAs and creates the run directory. |
+| Build ledger | `ledger.py build` | Writes the context ledger and the lane inputs `inputs/defects.md`, `inputs/standards.md` and `inputs/spec.md`. Commit, PR and issue text passes through `sanitize.py` and lands in marked untrusted blocks. |
+| Plan lanes | `plan.py` | Picks lanes, models, effort and domain packs for the tier and writes `plan.json`. |
+| Finder lanes | `agents/finder.md` (Defects), `agents/standards.md`, `agents/spec.md`, `agents/sota.md` | Read their input file and the pinned code, then reply with candidate findings. |
+| Ingest replies | `report.py ingest`, `capture.py` | The hook saves each reply; ingest checks each quote against the pinned file and rejects a mismatch. It also counts `inspected_unmatched`, the inspected entries that name no pinned file; the skill reports a nonzero count, which never changes the verdict. |
+| Verify | `agents/verifier.md`, `agents/spec-verifier.md`, `report.py verdicts` | Re-derive each candidate from source and record it as confirmed, refuted or unverifiable. |
+| Report | `report.py render` | Prints the text, JSON or SARIF report. |
+| Post, fix, reproduce | `post.py`, `fix.py`, `repro.py` | Run only after you confirm (see Posting, Fix mode and Reproduction). |
+
 ## Tiers and flags
 
-Add `--quick`, `--standard` or `--deep` to pick a tier (default `standard`). `--lean` runs only the Standards lane and its verifier, for a cleanup pass; it is a flag only, not a `default_tier` value, and its report says Defects and Spec were skipped. `--sota` adds the SOTA lane to any tier and `--no-sota` removes it. `--ai` loads the LLM-generated-code pack. `--serial` forces serial mode. `--strict` lowers the evidence floor to `inferred`, so a concern the verifier re-derives from source is lifted into an `inferred` finding. `--sweep` lists other uses of a finding's quoted line outside the diff. `--nit` adds a Nit severity for strict adherence to the repo's own standards: a Standards nit quotes a rule from a repo file (read from the merge base) or a norm the scripts count in the code (at least 20 lines, the other idiom the majority); a Defects or Spec nit is a trivial finding that passes its own lane's evidence gate (no rule or norm is quoted), is grouped by its category and is verified like any other finding. Nits never change the verdict, the text report lists at most 15 groups (a rule, a norm or a category), `--fix` ignores them, and `--nit --lean` gives a nits-only pass. A diff review reports changed lines only; a `--repo` or path review also reports pre-existing nits. `--own` or `--external` answers the trust question up front, so it is not asked.
+Add `--quick`, `--standard` or `--deep` to pick a tier (default `standard`). `--lean` runs only the Standards lane and its verifier, for a cleanup pass; it is a flag only, not a `default_tier` value, and its report says Defects and Spec were skipped. `--sota` adds the SOTA lane to any tier and `--no-sota` removes it. `--ai` loads the LLM-generated-code pack. `--serial` forces serial mode. `--strict` lowers the evidence floor to `inferred`, so a concern the verifier re-derives from source is lifted into an `inferred` finding. `--sweep` lists other uses of a finding's quoted line outside the diff. `--nit` adds a Nit severity for strict adherence to the repo's own standards: a Standards nit quotes a rule from a repo file (read from the merge base) or a norm the scripts count in the code (at least 20 lines, the other idiom the majority); a Defects or Spec nit is a trivial finding that passes its own lane's evidence gate (no rule or norm is quoted), is grouped by its category and is verified like any other finding. Nits never change the verdict, the text report lists at most 15 groups (a rule, a norm or a category), `--fix` ignores them, and `--nit --lean` gives a nits-only pass. A diff review reports changed lines only; a `--repo` or path review also reports pre-existing nits. `--own` or `--external` answers the trust question up front, so it is not asked. `--since-last` reviews a PR you already reviewed from the head of your last review; without an earlier review it reviews the whole PR.
 
 | Tier | Lanes | Finder | Verifier |
 |------|-------|--------|----------|
@@ -114,7 +141,7 @@ Each run writes its pinned target, diff, context ledger and lane inputs to a mod
 
 ## What ships
 
-The plugin root is the repository root, so every tracked file ships to installers: `skills/`, `agents/`, `.claude-plugin/`, `LICENSE`, `NOTICE`, `README.md`, `docs/` (the matt.md and ccr.md keep-or-replace contracts and the trigger-prompt record), `scripts/`, `tests/`, `.github/` and `.gitignore`. The GSD planning record under `.planning/` is gitignored and never ships. Tooling, agent pointer files (including `.claude/CLAUDE.md`) and third-party reference text are not tracked (see `.gitignore`) and never ship. `scripts/check-package.sh` fails if any of them become tracked.
+The plugin root is the repository root, so every tracked file ships to installers: `skills/`, `agents/`, `.claude-plugin/`, `LICENSE`, `NOTICE`, `README.md`, `hooks/`, `docs/` (the `matt-contract.md` and `ccr-contract.md` keep-or-replace contracts, the trigger-prompt record and the decision records in `docs/adr/`), `evals/`, `scripts/`, `tests/`, `.github/` and `.gitignore`. The GSD planning record under `.planning/` is gitignored and never ships. Tooling, agent pointer files (including `.claude/CLAUDE.md`) and third-party reference text are not tracked (see `.gitignore`) and never ship. `scripts/check-package.sh` fails if any of them become tracked.
 
 ## Releasing
 
