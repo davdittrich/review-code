@@ -130,7 +130,7 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
    the single line of a here-document on stdin (stdin rule); the script reads only files inside
    the repository (any other path is refused as `bad-spec`: ask the user to copy the file into the
    repository). Spec finder: when `spec_status` is `none` or the build printed `adr_only` (only decision records were found), and the Agent tool is available, make one Agent call,
-   `subagent_type` `review-code:spec-finder`, `model` `haiku`, `effort` `low`, `prompt` exactly
+   `subagent_type` `review-code:spec-finder`, `model` `haiku`, `effort` `high`, `prompt` exactly
    `Spec finder. Input: <run>/inputs/spec-find.md`, and a short `description`. It names spec files by content.
    Re-run the build as `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py build --run <run> --found -` with the `path`
    value of every reply line that starts with `[` as one line of a here-document on stdin (stdin rule). State the new `spec_status`. When it is still `none`, the Spec axis is

@@ -78,7 +78,7 @@ class Overrides(Fixture):
         self.assertEqual(rc, 0)
         p = self.plan_json()
         self.assertEqual({(c["model"], c["effort"]) for c in p["calls"] if c["lane"] != "standards"}, {("sonnet", "high")})
-        self.assertEqual((p["verifier"]["model"], p["verifier"]["effort"]), ("sonnet", "high"))
+        self.assertEqual((p["verifier"]["model"], p["verifier"]["effort"]), ("opus", "medium"))
         self.assertEqual(p["effective_overrides"], {"finder_effort": "high", "finder_model": "sonnet"})
 
     def test_standards_override_reaches_only_the_standards_calls(self):  # review-code-cn9
@@ -86,17 +86,17 @@ class Overrides(Fixture):
         self.assertEqual(rc, 0)
         p = self.plan_json()
         got = {c["lane"]: (c["model"], c["effort"]) for c in p["calls"]}
-        self.assertEqual((got["defects"], got["standards"]), (("opus", "medium"), ("haiku", "low")))
+        self.assertEqual((got["defects"], got["standards"]), (("sonnet", "high"), ("haiku", "low")))
         self.assertEqual(p["effective_overrides"], {"standards_effort": "low", "standards_model": "haiku"})
 
-    def test_standards_default_to_haiku_medium_in_every_tier_and_ignore_the_finder_override(self):
+    def test_standards_default_to_haiku_high_in_every_tier_and_ignore_the_finder_override(self):
         for tier in ("quick", "standard", "deep"):
             self.run_plan([("finder_model", "sonnet"), ("finder_effort", "high")], "--tier", tier)
             got = {c["lane"]: (c["model"], c["effort"]) for c in self.plan_json()["calls"]}
-            self.assertEqual((got["standards"], got["defects"]), (("haiku", "medium"), ("sonnet", "high")), tier)
+            self.assertEqual((got["standards"], got["defects"]), (("haiku", "high"), ("sonnet", "high")), tier)
 
     def test_standards_model_equal_to_the_verifier_is_reported(self):
-        self.run_plan([("standards_model", "sonnet")])
+        self.run_plan([("standards_model", "opus")])
         lost = self.plan_json()["lost_guarantees"]
         self.assertTrue(any("Standards lane and the verifier" in x for x in lost), lost)
         self.run_plan([("standards_model", "haiku")])
@@ -179,7 +179,7 @@ class Overrides(Fixture):
         p = self.plan_json()
         for v in (p["verifier"], p["spec_verifier"]):
             self.assertEqual((v["model"], v["effort"]), ("opus", "low"))
-        self.assertEqual({c["model"] for c in p["calls"] if c["lane"] != "standards"}, {"opus"})  # finders untouched
+        self.assertEqual({c["model"] for c in p["calls"] if c["lane"] != "standards"}, {"sonnet"})  # finders untouched
 
     def test_unset_references_are_ignored(self):
         rc, out = self.run_plan([("verifier_model", "${user_config.verifier_model}"),
@@ -272,7 +272,7 @@ class Tiers(Fixture):
         out, p = self.lanes("--tier", "lean")
         self.assertEqual((out["tier"], [c["lane"] for c in p["calls"]]), ("lean", ["standards"]))
         self.assertNotIn("max_verifier_calls", p["caps"])  # gh#73
-        self.assertEqual((p["calls"][0]["model"], p["calls"][0]["effort"]), ("haiku", "medium"))
+        self.assertEqual((p["calls"][0]["model"], p["calls"][0]["effort"]), ("haiku", "high"))
         self.assertEqual((p["verifier"]["agent"], p["verifier"]["model"]), ("review-code:verifier", "sonnet"))
         self.assertEqual({s["what"]: s["why"] for s in p["skipped"]}, {"defects": "tier lean", "spec": "tier lean"})
         self.assertEqual(p["lost_guarantees"], [])
@@ -282,33 +282,33 @@ class Tiers(Fixture):
             self.assertEqual({"defects", "spec"} - {s["what"] for s in p["skipped"]}, set(), extra)
 
     def test_tier_table(self):
-        for tier, fin, ver in (("quick", ("sonnet", "low"), ("opus", "medium")),
-                               ("standard", ("opus", "medium"), ("sonnet", "high")),
+        for tier, fin, ver in (("quick", ("sonnet", "medium"), ("opus", "medium")),
+                               ("standard", ("sonnet", "high"), ("opus", "medium")),
                                ("deep", ("opus", "xhigh"), ("sonnet", "high"))):
             _, p = self.lanes("--tier", tier)
             self.assertEqual({(c["model"], c["effort"]) for c in p["calls"] if c["lane"] != "standards"}, {fin}, tier)
-            self.assertEqual({(c["model"], c["effort"]) for c in p["calls"] if c["lane"] == "standards"}, {("haiku", "medium")}, tier)
+            self.assertEqual({(c["model"], c["effort"]) for c in p["calls"] if c["lane"] == "standards"}, {("haiku", "high")}, tier)
             for v in (p["verifier"], p["spec_verifier"]):
                 self.assertEqual((v["model"], v["effort"]), ver, tier)
             self.assertEqual((p["caps"].get("max_verifier_calls"), p["lost_guarantees"]), (None, []), tier)
 
     def test_equal_models_lose_the_guarantee(self):
-        out, p = self.lanes(stdin="verifier_model=opus\n")
-        self.assertEqual(p["lost_guarantees"], [DIFFERENT_TIER + "opus"])
-        self.assertEqual(out["lost_guarantees"], p["lost_guarantees"])
-        _, p = self.lanes("--tier", "quick", stdin="verifier_model=sonnet\n")
+        out, p = self.lanes(stdin="verifier_model=sonnet\n")
         self.assertEqual(p["lost_guarantees"], [DIFFERENT_TIER + "sonnet"])
+        self.assertEqual(out["lost_guarantees"], p["lost_guarantees"])
+        _, p = self.lanes("--tier", "deep", stdin="verifier_model=opus\n")
+        self.assertEqual(p["lost_guarantees"], [DIFFERENT_TIER + "opus"])
         _, p = self.lanes(stdin="verifier_model=haiku\nfinder_model=haiku\n")  # case-insensitive equality below
         self.assertEqual(len(p["lost_guarantees"]), 2)  # finders and the Standards lane (haiku by default) match the verifier
-        _, p = self.lanes(stdin="verifier_model=OPUS\n")
+        _, p = self.lanes(stdin="verifier_model=SONNET\n")
         self.assertEqual(len(p["lost_guarantees"]), 1)
         _, p = self.lanes(stdin="verifier_model=haiku\n")  # the Standards lane defaults to haiku
         self.assertEqual(p["lost_guarantees"], ["verifier not on a different tier: the Standards lane and the verifier both run on haiku"])
 
     def test_models_that_cannot_be_compared_lose_the_guarantee(self):  # CR-06
-        for cfg, fm, vm in (("verifier_model=claude-opus-4-5\n", "opus", "claude-opus-4-5"),
+        for cfg, fm, vm in (("verifier_model=claude-opus-4-5\n", "sonnet", "claude-opus-4-5"),
                             ("finder_model=inherit\nverifier_model=sonnet\n", "inherit", "sonnet"),
-                            ("finder_model=claude-sonnet-4-5\n", "claude-sonnet-4-5", "sonnet")):
+                            ("finder_model=claude-sonnet-4-5\n", "claude-sonnet-4-5", "opus")):
             _, p = self.lanes(stdin=cfg)
             self.assertEqual(p["lost_guarantees"], [UNCHECKED % (fm, vm)], cfg)
         _, p = self.lanes(stdin="finder_model=claude-opus-4-5\nverifier_model=claude-opus-4-5\n")
@@ -379,11 +379,11 @@ class Tracer(Fixture):
         p = self.plan_json()
         self.assertEqual(set(p), self.KEYS)
         self.assertEqual([(c["lane"], c["axis"], c["agent"], c["model"], c["effort"], c["shard"]) for c in p["calls"]],
-                         [("defects", "defects", "review-code:finder", "opus", "medium", None),
-                          ("standards", "standards", "review-code:standards", "haiku", "medium", None)])
+                         [("defects", "defects", "review-code:finder", "sonnet", "high", None),
+                          ("standards", "standards", "review-code:standards", "haiku", "high", None)])
         self.assertEqual(p["calls"][0]["input"], os.path.join(self.run_dir, "inputs", "defects.md"))
         self.assertEqual(p["calls"][1]["prompt"], "Standards lane. Input: " + p["calls"][1]["input"])
-        self.assertEqual((p["verifier"]["model"], p["verifier"]["effort"]), ("sonnet", "high"))
+        self.assertEqual((p["verifier"]["model"], p["verifier"]["effort"]), ("opus", "medium"))
         self.assertNotIn("max_verifier_calls", p["caps"])
         self.assertEqual((p["mode"], p["confirm"], [x["name"] for x in p["packs"]], p["shards"]), ("parallel", False, ["python"], []))
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.run_dir, "plan.json")).st_mode), 0o600)
@@ -1351,7 +1351,7 @@ class Preview(Fixture):
         self.assertEqual((out["confirm"], p["confirm"], out["preview"]), (True, True, p["preview"]))
         pv = "\n".join(p["preview"])
         self.assertTrue(p["preview"][0].startswith("Tier deep, mode parallel"))
-        for want in ("Call defects: opus/xhigh", "Call standards: haiku/medium", "Verifier ids: every candidate (calls of up to 5 ids in one shard), sonnet/high",
+        for want in ("Call defects: opus/xhigh", "Call standards: haiku/high", "Verifier ids: every candidate (calls of up to 5 ids in one shard), sonnet/high",
                      "Agent calls: %d lane calls plus verifier calls of up to 5 candidates per shard and verifier agent" % len(p["calls"]), "finder 40", "verifier 30", "Packs: python"):
             self.assertIn(want, pv)
         self.assertEqual(p["preview"][-1], "Estimate only: real token use varies; no prices are shown.")

@@ -726,8 +726,8 @@ class PostingDocs(unittest.TestCase):
     def test_skill_shape(self):
         self.assertLess(len(self.read(SKILL).splitlines()), 500)
         # gh#48: byte ceilings pinned at the current sizes; raised as clauses grew, and the owner allows net added text (review-code-wcmq)
-        self.assertLessEqual(os.path.getsize(SKILL), 22998)
-        self.assertLessEqual(os.path.getsize(os.path.join(self.REFS, "lanes.md")), 16260)
+        self.assertLessEqual(os.path.getsize(SKILL), 22999)
+        self.assertLessEqual(os.path.getsize(os.path.join(self.REFS, "lanes.md")), 16421)
 
     def test_agents_resolve_relative_paths_against_the_named_root(self):  # gh#89
         for name in ("finder", "standards", "spec", "verifier", "spec-verifier"):

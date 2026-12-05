@@ -33,20 +33,21 @@ import target
 STDOUT_KEYS = {"status", "reason", "detail", "tier", "mode", "calls", "skipped", "lost_guarantees", "lost_capabilities", "confirm", "preview",
                "wave_size", "verifier", "spec_verifier"}
 DEFAULT_TIER = "standard"
-# (model, effort) per role. Unvalidated defaults: evals/ holds a harness but no baseline has been recorded to tune them against. The quick verifier
-# is opus so it differs from the sonnet finder: the verifier must not share the finder's model.
+# (model, effort) per role. Unvalidated defaults: evals/ holds a harness but no baseline has been recorded to tune them against. The quick and standard
+# verifiers are opus so they differ from the sonnet finder: the verifier must not share the finder's model. Routine tiers run sonnet at medium or high,
+# deep keeps opus for risky diffs, haiku runs only at high (README, "Why these models").
 TIERS = {
     "lean": {"lanes": ("standards",), "finder": ("opus", "medium"), "verifier": ("sonnet", "high"),
              "max_packs": 2},  # cleanup only: no Defects or Spec lane
-    "quick": {"lanes": ("defects", "standards"), "finder": ("sonnet", "low"), "verifier": ("opus", "medium"),
+    "quick": {"lanes": ("defects", "standards"), "finder": ("sonnet", "medium"), "verifier": ("opus", "medium"),
               "max_packs": 2},
-    "standard": {"lanes": ("defects", "standards", "spec"), "finder": ("opus", "medium"),
-                 "verifier": ("sonnet", "high"), "max_packs": 4},
+    "standard": {"lanes": ("defects", "standards", "spec"), "finder": ("sonnet", "high"),
+                 "verifier": ("opus", "medium"), "max_packs": 4},
     "deep": {"lanes": ("defects", "standards", "spec", "sota"), "finder": ("opus", "xhigh"),
              "verifier": ("sonnet", "high"), "max_packs": 9},
 }
 SETTING_TIERS = tuple(t for t in TIERS if t != "lean")  # lean is flag-only: a setting may not hold it
-STANDARDS_DEFAULT = ("haiku", "medium")  # the Standards lane never reports Blocking and its findings are verified; every tier
+STANDARDS_DEFAULT = ("haiku", "high")  # the Standards lane never reports Blocking and its findings are verified; every tier
 DEFAULT_PREFIX = "review-code"
 LANE_AGENT = {"defects": "finder", "standards": "standards", "spec": "spec", "sota": "sota"}  # agent name; the prefix is a plugin option
 PREFIX_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")

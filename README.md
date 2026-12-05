@@ -66,11 +66,39 @@ Add `--quick`, `--standard` or `--deep` to pick a tier (default `standard`). `--
 
 | Tier | Lanes | Finder | Verifier |
 |------|-------|--------|----------|
-| quick | Defects, Standards | sonnet, low | opus, medium |
-| standard | Defects, Standards, Spec | opus, medium | sonnet, high |
+| quick | Defects, Standards | sonnet, medium | opus, medium |
+| standard | Defects, Standards, Spec | sonnet, high | opus, medium |
 | deep | Defects, Standards, Spec, SOTA | opus, xhigh | sonnet, high |
 
-These values are unvalidated defaults: `evals/` holds a harness but no baseline has been recorded behind them. The Finder column covers the Defects, Spec and SOTA lanes; the Standards lane runs on haiku, medium in every tier (see `standards_model`). The Standards lane carries the lean-code (Ponytail) checks. Domain packs load by file type or by what the changed lines contain: Python, R, JS/TS, SQL, data migrations, security/OWASP, concurrency, API compatibility and, with `--ai` or `--deep`, LLM-generated code. A pack's do-not-flag list is enforced through the lane prompt and the verifier handoff only, not by code. Lanes, caps, packs and serial mode in full: `skills/review-code/references/lanes.md`.
+These values are unvalidated defaults: `evals/` holds a harness but no baseline has been recorded behind them. The Finder column covers the Defects, Spec and SOTA lanes; the Standards lane runs on haiku, high in every tier (see `standards_model`). The reasons for each choice are in [Why these models](#why-these-models). The Standards lane carries the lean-code (Ponytail) checks. Domain packs load by file type or by what the changed lines contain: Python, R, JS/TS, SQL, data migrations, security/OWASP, concurrency, API compatibility and, with `--ai` or `--deep`, LLM-generated code. A pack's do-not-flag list is enforced through the lane prompt and the verifier handoff only, not by code. Lanes, caps, packs and serial mode in full: `skills/review-code/references/lanes.md`.
+
+## Why these models
+
+The defaults follow a published comparison of Claude Haiku 5.5, Sonnet 5.5 and Opus 5.5 for code review. The figures below come from the primary pages (read on 2026-12-05), not from a summary of them. They are third-party results on other code bases. They are not a measurement of this plugin: the `evals/` harness still has no recorded baseline.
+
+| Choice | Default | Why | Source |
+|--------|---------|-----|--------|
+| Routine tiers use Sonnet | `quick`: sonnet, medium; `standard`: sonnet, high | On 13 PRs with known bugs, Sonnet 5.5 caught 6 (46.2%) at 41.2% precision. On the Bito benchmark, Sonnet at high effort closes half of its gap to Opus and costs about half as much. List price is $2 in and $10 out per 1M tokens, against $4 and $20 for Opus. | [1], [3], [5] |
+| Risky diffs use Opus | `deep`: opus, xhigh | Opus 5.5 caught 8 of 13 (61.5%) at standard effort and 10 of 13 (76.9%) at max effort. Precision was 66.7% at standard and 52.0% at max. Bito reports Opus ahead of Sonnet by seven to twelve points on design reviews and unwritten failure modes. | [2], [3] |
+| The verifier is Opus on `quick` and `standard` | opus, medium | A verifier on another model than the finder keeps one model's blind spots from passing both stages. Opus at medium or high agreed best with ground-truth labels in a study of plausible-but-wrong patches. | [4] |
+| Haiku runs only at high | Standards lane and `spec-finder`: haiku, high | Bito found Haiku at medium swings task scores about three times as much between sessions as at high. On one task it scored 59% at medium and 84% at high, and a session cost went from $0.009 to $0.014. On the final audit it scored 71% against 82% for Opus. Haiku's list price is $0.10 in and $0.50 out per 1M tokens for prompts up to 100K, and $0.50 and $2.50 above that. | [3], [6] |
+| Tests stay in the loop | none | In the same study every model and effort setting accepted at least 45% of wrong patches. No setting is a strong gate on its own. | [4] |
+
+Limits of this evidence:
+
+- The `deep` finder stays at `xhigh`. The sources test Opus at standard and max effort in CodeRabbit and at medium in Bito. They do not test `xhigh`, so this value is a judgement between the two.
+- Bito tested Sonnet at medium and high only. No source here supports a claim about Sonnet at `xhigh` or `max`, so the plugin does not use those levels by default.
+- Bito's Haiku figures come from single tasks and one benchmark. Treat the 59% and 84% scores as an example of the effect, not as a rate.
+- Prices are the vendor list prices on the cited dates. They change.
+
+Sources (all read 2026-12-05):
+
+1. CodeRabbit, 2026-09-28, [Sonnet 5.5 vs Opus 5.5 Code Review Benchmarks](https://www.coderabbit.ai/blog/sonnet-5-5-model-review).
+2. CodeRabbit, 2026-09-22, [Claude Opus 5.5 Code Review Benchmarks](https://www.coderabbit.ai/blog/opus-5-5-model-review). It also lists the Opus 5.5 price.
+3. Bito, 2026-10-09, [Haiku 5.5, Sonnet 5.5 or Opus 5.5 for coding](https://bito.ai/blog/claude-haiku-5-5-vs-sonnet-5-5-vs-opus-5-5/).
+4. Shen, Zhang and Wang, 2026-11-25, [How Much Effort Does an AI Code Reviewer Need?](https://arxiv.org/abs/2611.33639), arXiv:2611.33639v1.
+5. Bito, 2026-09-29, [Claude Sonnet 5.5 vs Opus 5.5](https://bito.ai/blog/claude-sonnet-5-5-vs-opus-5-5/).
+6. Anthropic, 2026-10-07, [Introducing Claude Haiku 5.5](https://www.anthropic.com/claude-haiku-5-5).
 
 ## Cost and caps
 
@@ -95,7 +123,7 @@ Reopen them with `/plugin configure review-code@<marketplace>`; empty means the 
 
 - `default_tier`: tier used without a tier flag.
 - `finder_model`, `finder_effort`: model (an alias or a full model ID) and effort for the finder lanes.
-- `standards_model`, `standards_effort`: model and effort for the Standards lane only; empty means `haiku` and `medium` in every tier. The Standards lane never reports Blocking and its findings still go through a verifier, so a smaller model there costs recall on convention and lean-code findings, not precision. That recall has not been measured. The report flags a Standards model equal to the verifier's.
+- `standards_model`, `standards_effort`: model and effort for the Standards lane only; empty means `haiku` and `high` in every tier. The Standards lane never reports Blocking and its findings still go through a verifier, so a smaller model there costs recall on convention and lean-code findings, not precision. That recall has not been measured. The report flags a Standards model equal to the verifier's.
 - `verifier_model`, `verifier_effort`: the same for the verifiers.
 - `max_packs` (1 to 9): cap per run.
 - `agent_prefix`: plugin whose agents run the lanes (`<prefix>:finder`, `standards`, `spec`, `sota`, `verifier`, `spec-verifier`, `spec-finder`, `fixer`); default `review-code`. Lowercase letters, digits and hyphens, at most 64.

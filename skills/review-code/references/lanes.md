@@ -9,13 +9,13 @@ Load this when you need to know which lanes a run has, what a tier changes, what
 | Tier | Lanes | Finder model/effort | Verifier model/effort | Packs |
 |------|-------|---------------------|-----------------------|-------|
 | lean | standards | none (no Defects or Spec lane) | sonnet/high | 2 |
-| quick | defects, standards | sonnet/low | opus/medium | 2 |
-| standard | defects, standards, spec | opus/medium | sonnet/high | 4 |
+| quick | defects, standards | sonnet/medium | opus/medium | 2 |
+| standard | defects, standards, spec | sonnet/high | opus/medium | 4 |
 | deep | defects, standards, spec, sota | opus/xhigh | sonnet/high | 9 |
 
 `--lean` is the cleanup tier: it runs only the Standards lane and its verifier, so Defects and Spec never run, the plan lists both as skipped with the reason `tier lean`. Use it to tidy a change, alone or with `--fix`; fix mode keeps its own gates. `--sota` adds nothing to it.
 
-The Standards lane runs on `haiku`/`medium` in every tier, whatever the finder setting; `standards_model` and `standards_effort` change it. It never reports Blocking and its findings still go through a verifier, so a smaller model there costs recall on convention and lean-code findings, not precision. That recall has not been measured.
+The Standards lane runs on `haiku`/`high` in every tier, whatever the finder setting; `standards_model` and `standards_effort` change it. It never reports Blocking and its findings still go through a verifier, so a smaller model there costs recall on convention and lean-code findings, not precision. That recall has not been measured. Haiku runs at `high` because the cited Bito evaluation found it unsteady at `medium`; the sources for every model choice are in the README, "Why these models".
 
 The verifier runs on a different model from the finders, so one model's blind spots do not pass both stages. If your settings give both the same model name, the report lists "verifier not on a different tier" among the lost guarantees. Only two different plain aliases (`opus`, `sonnet`, `haiku`, `fable`) count as different tiers: with `inherit` or a full model ID on either side the plugin cannot tell, and the report lists "verifier tier not checked". The plugin cannot see settings `env` entries: when `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` or `CLAUDE_CODE_EFFORT_LEVEL` is set in the script's environment, the report says per-lane models or effort are ignored (a heuristic: the script may not see them).
 
