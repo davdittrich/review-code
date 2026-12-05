@@ -1,7 +1,7 @@
 {
   "name": "review-code",
   "displayName": "Review Code",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Code review skill whose findings carry file:line evidence and an evidence class.",
   "license": "MIT",
   "keywords": [
@@ -26,7 +26,7 @@
     "standards_effort": {
       "type": "string",
       "title": "Standards effort",
-      "description": "Effort for the Standards lane. Levels: low, medium, high, xhigh, max. Leave empty to use medium."
+      "description": "Effort for the Standards lane. Levels: low, medium, high, xhigh, max. Leave empty to use high."
     },
     "verifier_model": {
       "type": "string",
