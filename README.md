@@ -41,7 +41,7 @@ The full review needs subagents; on pi that means `pi-subagents`, and without it
 
 - **Codex.** Codex blocks the network in its default sandbox. PR targets (`gh`) and commit, branch or range targets (`git ls-remote`) need it: set `network_access = true` under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
 - **pi.** The SOTA lane needs a web tool, set through `subagents.agentOverrides.review-code-sota.tools` in `~/.pi/agent/settings.json`, for example `["read", "mcp:<server>/<tool>"]`. Without one the lane is skipped.
-- **Qwen Code.** `finder_model` and `verifier_model` take only a model grade that you configured in Qwen (such as `high`); any other value gives `Unknown model grade "..."`. A link to `skills/review-code` alone brings no agents: the skill then uses the built-in agent, which has no tool limits. Qwen ignores `allowed-tools`, so allow the script calls when asked, or start with `--allowed-tools`.
+- **Qwen Code.** `finder_model` and `verifier_model` take only a model grade that you configured in Qwen (such as `high`); any other value gives `Unknown model grade "..."`. A link to `skills/review-code` alone brings no agents: the skill then uses the built-in agent, which has no tool limits. Qwen ignores `allowed-tools`, so allow the script calls when asked. A run with no user (`-p`) needs `--approval-mode default --allowed-tools run_shell_command,web_fetch`, which allows every shell command: a narrower pattern does not match the skill's here-documents, and the `auto` mode refuses the step that records your trust answer.
 
 ## Requirements
 
