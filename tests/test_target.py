@@ -667,6 +667,16 @@ class ReadOnlyGitDir(Local):
         self.assert_refused(*self.pin("--unstaged"))
         self.assertFalse(os.path.exists(private_root(self.tmp)))
 
+    def test_a_temp_folder_inside_the_working_tree_is_refused(self):
+        self.write("tmp/keep", "x\n")
+        self.write("sub/keep", "x\n")
+        read_only_git(self, self.repo)
+        inside = os.path.join(self.repo, "tmp")
+        for cwd in (self.repo, os.path.join(self.repo, "sub")):
+            with self.subTest(cwd), mock.patch.object(target.tempfile, "gettempdir", return_value=inside):
+                self.assert_refused(*call(["--unstaged"], cwd, self.tmp))
+                self.assertEqual(os.listdir(inside), ["keep"])
+
     def test_private_objects_age_out_like_a_run(self):
         read_only_git(self, self.repo)
         objects = os.path.join(private_root(self.tmp), "review-code", "objects")

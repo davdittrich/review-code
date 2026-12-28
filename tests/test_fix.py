@@ -930,6 +930,14 @@ class ReadOnlyGitRestores(Scope):
         self.assertEqual(slurp(os.path.join(self.repo, ".git", "index")), index)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_a_file_the_tests_changed_is_restored_when_only_the_git_folder_itself_is_read_only(self):
+        read_only_git(self, self.repo)
+        os.chmod(os.path.join(self.repo, ".git", "objects"), 0o755)  # the index lock is made in .git, not in objects
+        self.arm()
+        run, _ = self.ready()
+        self.go(run, self.probe("open('src/other.py', 'w').write('tests wrote this')"))
+        self.assertEqual(slurp(self.p("src/other.py")), OTHER.encode())
+
 
 class FinishScope(Scope):
     def test_second_tracked_file(self):

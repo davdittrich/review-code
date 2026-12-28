@@ -82,9 +82,22 @@ def _private_path() -> str:
     return os.path.join(tempfile.gettempdir(), "review-code-%d" % _uid())
 
 
-def _private_root(create: bool = False) -> Optional[str]:
+def _plain_rev_path(cwd: str, *args: str) -> Optional[str]:
+    """One rev-parse path, or None when git fails. Not through _run: that calls _env, which needs _objects first."""
+    p = subprocess.run(_GIT + ["rev-parse", *args], cwd=cwd,
+                       env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0"),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out = os.fsdecode(p.stdout)
+    return None if p.returncode != 0 else out[:-1] if out.endswith("\n") else out
+
+
+def _private_root(cwd: str, create: bool = False) -> Optional[str]:
     """<temp>/review-code-<uid>, used when the git directory is read-only: a real 0700 directory of this user, or None."""
-    if os.path.realpath(tempfile.gettempdir()) == os.path.realpath(os.curdir):  # no temp folder is writable: never use the working tree
+    temp = os.path.realpath(tempfile.gettempdir())
+    if temp == os.path.realpath(os.curdir):  # no temp folder is writable: gettempdir fell back to the current directory
+        return None
+    top = _plain_rev_path(cwd, "--show-toplevel")
+    if top and os.path.join(temp, "").startswith(os.path.join(os.path.realpath(top), "")):  # never write into the working tree
         return None
     root = _private_path()
     if create:
@@ -127,15 +140,12 @@ def _objects(cwd: str) -> Optional[dict]:
 
 
 def _find_objects(cwd: str) -> Optional[tuple]:
-    p = subprocess.run(_GIT + ["rev-parse", "--git-path", "objects"], cwd=cwd,  # not _run: it calls _env
-                       env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0"),
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if p.returncode != 0:
+    objects = _plain_rev_path(cwd, "--git-path", "objects")
+    if objects is None:
         return {}, None
-    out = os.fsdecode(p.stdout)
-    real = os.path.abspath(os.path.join(cwd, out[:-1] if out.endswith("\n") else out))
+    real = os.path.abspath(os.path.join(cwd, objects))
     readonly = not os.access(real, os.W_OK)
-    root = _private_root(create=readonly)
+    root = _private_root(cwd, create=readonly)
     if root is None:
         return None if readonly else ({}, None)
     private = os.path.join(root, "review-code", "objects")
@@ -173,9 +183,9 @@ def _own(cwd: str) -> dict:
 def index_env(cwd: str, scratch: str) -> dict:
     """Env overrides of a call that rewrites the index (`git restore --staged`). A read-only git directory cannot take
     the index lock, and nothing can stage there, so the call gets a copy of the index in `scratch` (gh#105)."""
-    if "GIT_OBJECT_DIRECTORY" not in (_objects(cwd) or {}):  # _find_objects holds the read-only check
-        return {}
     real = os.path.join(cwd, _rev_path("--git-path", cwd, "index"))
+    if os.access(os.path.dirname(real), os.W_OK):  # git makes index.lock beside the index
+        return {}
     copy = os.path.join(scratch, "index")
     st = os.stat(real)
     shutil.copyfile(real, copy)
@@ -427,7 +437,7 @@ def new_run_dir(cwd: str) -> str:
     except OSError as e:
         if e.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
             raise
-    return make(_run_base(_private_root(create=True)))
+    return make(_run_base(_private_root(cwd, create=True)))
 
 
 def _split(raw: bytes) -> List[str]:
