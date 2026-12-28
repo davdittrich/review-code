@@ -1374,10 +1374,13 @@ def _packs(run):
 
 def _declined(o, ctx, copied):
     """(valid entries, reasons of the invalid ones) of a {"declined": [{spec_line, why}]} trailer."""
-    if not isinstance(o["declined"], list):
+    entries = o["declined"]
+    if isinstance(entries, dict):  # a single entry missing its outer list (#111)
+        entries = [entries]
+    if not isinstance(entries, list):
         return [], ["declined-invalid:bad-entry"]
     good, bad = [], []
-    for d in o["declined"]:
+    for d in entries:
         if not (isinstance(d, dict) and _int(d.get("spec_line")) and d["spec_line"] in ctx and isinstance(d.get("why"), str)
                 and _ws(d["why"])):
             bad.append("declined-invalid:bad-entry")
