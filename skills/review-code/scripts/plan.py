@@ -501,7 +501,7 @@ SERIAL_LOST = ["no independent verifier: candidates are self-scored and nothing 
                "Spec axis skipped: the main thread never opens inputs/spec.md",
                "SOTA skipped: no isolated web lane"]
 HEURISTIC = "(heuristic: settings env may not reach this script)"
-# The navigation tools of gh#47: `agent` the tool names agents/*.md carry, `loss` what a lane loses without it (gh#48), `runs`
+# The navigation tools of gh#47: `agent` the tool names skills/review-code/agents/*.md carry, `loss` what a lane loses without it (gh#48), `runs`
 # whether the trust filter in plan() drops it for external code. A record with `agent` is selectable by --tool (the main thread
 # passes the tools the session has); the navigation lanes list exactly the records with runs False, in this order, and every
 # agent also lists lean-ctx (tests/test_lanes.py). lean-ctx has runs False by owner ruling (review-code-wcmq, 2026-12-01)

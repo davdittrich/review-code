@@ -731,9 +731,9 @@ class PostingDocs(unittest.TestCase):
 
     def test_agents_resolve_relative_paths_against_the_named_root(self):  # gh#89
         for name in ("finder", "standards", "spec", "verifier", "spec-verifier"):
-            flat = " ".join(self.read(ROOT, "agents", name + ".md").split())
+            flat = " ".join(self.read(paths.AGENTS, name + ".md").split())
             self.assertIn("repository at `root:` (relative paths resolve against it)", flat, name)
-        self.assertIn("absolute paths under `root:`", " ".join(self.read(ROOT, "agents", "spec-finder.md").split()))
+        self.assertIn("absolute paths under `root:`", " ".join(self.read(paths.AGENTS, "spec-finder.md").split()))
 
     def test_plan_step_passes_the_session_code_navigation_tools(self):
         """gh#48: the main thread's MCP tool list is the basis; a tool not passed is a lost capability."""

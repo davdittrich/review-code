@@ -2,7 +2,7 @@
 # Package gate for review-code. Exports the tracked tree (staged and modified tracked files,
 # no untracked ones), then validates and installs it. Prints "ok - <id>" or "FAIL - <id>: <detail>"
 # per check and "<n> ok, <m> FAIL" last. Exit 1 when any check failed.
-# Needs: git, jq, claude, tar, python3.
+# Needs: git, jq, claude, tar, python3. agy is optional: without it agy-validate is skipped.
 set -eu
 
 nok=0
@@ -110,6 +110,12 @@ else
   bad details-skill "$(tail -n 2 "$scratch/details.log" | tr '\n' ';')"
 fi
 
+if grep -Eq '^ *Agents \(8\)( |$)' "$scratch/details.log"; then
+  ok details-agents
+else
+  bad details-agents 'details output does not list Agents (8)'
+fi
+
 # PKG-03: properties claude plugin validate does not check.
 skill="$tree/skills/review-code/SKILL.md"
 if [ ! -f "$skill" ]; then
@@ -171,7 +177,8 @@ fi
 # CTX-05: tools: is an exclusive allowlist; an omitted line inherits every tool. No agent holds native Write or Bash
 # and the fixer alone holds native Edit; every agent holds mcp__lean-ctx__* (owner ruling, review-code-wcmq), which
 # grants shell, write and network tools through lean-ctx.
-# Required agents must exist; every agents/*.md is checked, so an added agent cannot ship unchecked.
+# The agent sources are skills/review-code/agents; the Claude manifest (Qwen reads it too) lists exactly those files.
+# Required agents must exist; every source file is checked, so an added agent cannot ship unchecked.
 # The MCP names come from plan.TOOLS of the tree under test, split as tests/test_lanes.py splits them: line 1 the
 # navigation names (every record with runs False, lean-ctx included by owner ruling), line 2 the lean-ctx names. Both
 # are lists: never expand unquoted.
@@ -190,15 +197,23 @@ nav=$(printf '%s\n' "$mcp" | sed -n 1p)
 lean=$(printf '%s\n' "$mcp" | sed -n 2p)
 # One comma-separated tool list as one sorted, space-separated line.
 sorted() { printf '%s\n' "$1" | tr ',' '\n' | sed 's/^[ \t]*//;s/[ \t]*$//' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
-for name in finder verifier standards spec spec-verifier spec-finder sota fixer; do
-  [ -f "$tree/agents/$name.md" ] || bad "agent-$name-tools" "missing agents/$name.md"
+roles='finder verifier standards spec spec-verifier spec-finder sota fixer'
+src=skills/review-code/agents
+if jq -e --arg src "./$src/" --arg roles "$roles" \
+  '(.agents | sort) == ([$roles | split(" ")[] | $src + . + ".md"] | sort)' "$pj" >/dev/null 2>&1; then
+  ok manifest-agents
+else
+  bad manifest-agents "plugin.json .agents must list exactly the 8 files of $src"
+fi
+for name in $roles; do
+  [ -f "$tree/$src/$name.md" ] || bad "agent-$name-tools" "missing $src/$name.md"
 done
-for f in "$tree"/agents/*.md; do
+for f in "$tree/$src"/*.md; do
   [ -f "$f" ] || continue
   name=$(basename "$f" .md)
   afm="$scratch/agent-frontmatter"
   if ! frontmatter "$f" >"$afm"; then
-    bad "agent-$name-tools" "agents/$name.md: line 1 must be --- with a closing ---"
+    bad "agent-$name-tools" "$src/$name.md: line 1 must be --- with a closing ---"
     continue
   fi
   count=$(grep -c '^tools:' "$afm" || true)
@@ -221,6 +236,43 @@ for f in "$tree"/agents/*.md; do
     bad "agent-$name-tools" "tools must be exactly $(printf '%s' "$want" | sed 's/ /, /g'); got: $val"
   fi
 done
+
+# The agy (agents/) and pi (agents-pi/) stubs hold a tool list and a pointer to the source text. The tool list is the
+# injection barrier, so each folder holds these 8 files and no other entry, and each frontmatter is exactly these three lines.
+stubs=""
+# $1 folder, $2 role, $3 tools value
+stub() {
+  want=$(printf 'name: review-code-%s\ndescription: Internal lane, spawned only by the review-code skill. Not for direct delegation.\ntools: %s' "$2" "$3")
+  if ! got=$(frontmatter "$tree/$1/$2.md" 2>/dev/null) || [ "$got" != "$want" ]; then
+    stubs="$stubs $1/$2.md (tools: $3);"
+  fi
+}
+for name in $roles; do
+  case $name in
+  sota) agy='[read_file, search_web, read_url_content]' pi='read' ;;
+  fixer) agy='[read_file, grep_search, list_dir, edit_file]' pi='read, grep, find, ls, edit' ;;
+  *) agy='[read_file, grep_search, list_dir]' pi='read, grep, find, ls' ;;
+  esac
+  stub agents "$name" "$agy"
+  stub agents-pi "$name" "$pi"
+done
+# shellcheck disable=SC2086 # roles is a list of plain words
+files=$(printf '%s.md\n' $roles | LC_ALL=C sort)
+for d in agents agents-pi; do
+  [ "$(LC_ALL=C ls -A "$tree/$d" 2>/dev/null)" = "$files" ] || stubs="$stubs $d/ must hold exactly the 8 role files;"
+done
+if [ -z "$stubs" ]; then ok agent-stubs; else bad agent-stubs "wrong or missing:$stubs"; fi
+
+# agy validate calls no model. HOME is in the scratch dir, so the real agy config is untouched.
+if command -v agy >/dev/null 2>&1; then
+  mkdir "$scratch/agy"
+  if (cd "$tree" && HOME="$scratch/agy" agy plugin validate "$tree" >"$scratch/agy.log" 2>&1) &&
+    grep -Eqi 'agents[^0-9]*8([^0-9]|$)' "$scratch/agy.log"; then
+    ok agy-validate
+  else
+    bad agy-validate "$(tail -n 5 "$scratch/agy.log" | tr '\n' ';')"
+  fi
+fi
 
 # PKG-02: licence and upstream attribution (D-07, D-08).
 lic="$tree/LICENSE"
