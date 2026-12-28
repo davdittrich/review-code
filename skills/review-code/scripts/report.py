@@ -1687,6 +1687,8 @@ def _one(parsed, allowed, cand_ids, pin, spec, copied, got, paths):
                 bad.append((why, ln, n, True))
             disp.append(_disp(n, None, "rejected", why))
             continue
+        if o and isinstance(o.get("evidence"), dict):  # a single cite missing its outer list
+            o = dict(o, evidence=[o["evidence"]])
         raw, o = o, o and {k: o.get(k) for k in VERDICT_KEYS}  # raw: a line is stored as sent, so every string of it is checked
         if o is None or not isinstance(o.get("id"), str) or o.get("verdict") not in VERDICTS:
             why = _syntax(ln) if o is None else "bad-type"

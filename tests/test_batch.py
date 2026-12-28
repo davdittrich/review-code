@@ -183,6 +183,11 @@ class Verdicts(BigRun):
         self.assertEqual(self.stored()[self.first[0]]["verdict"], "refuted")
         self.assertEqual(self.reasons(out), [(self.first[0], "accepted", None), (self.first[1], "accepted", None)])
 
+    def test_a_single_cite_without_its_outer_list_counts(self):
+        bare = lambda i, v: dict(self.line(i, v), evidence=self.line(i, v)["evidence"][0])
+        out = self.batch(1, bare(self.first[0], "confirmed"), bare(self.first[1], "refuted"))
+        self.assertEqual((out["confirmed"], out["refuted"]), ([self.first[0]], [self.first[1]]))
+
     def test_a_batched_refutation_with_no_valid_cite_is_a_visible_downgrade(self):  # gh#27
         out = self.batch(1, self.line(self.first[0], "refuted", False))
         self.assertEqual((out["refuted"], self.stored()[self.first[0]]["verdict"]), ([], "unverifiable"))
