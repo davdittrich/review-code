@@ -2814,7 +2814,7 @@ class Backslash(Base):
     def test_all_six_agent_prompts_tell_the_model_to_double_backslashes(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for name in ("finder", "standards", "spec", "sota", "verifier", "spec-verifier"):
-            with open(os.path.join(root, "agents", name + ".md"), encoding="utf-8") as fh:
+            with open(os.path.join(paths.AGENTS, name + ".md"), encoding="utf-8") as fh:
                 text = fh.read()
                 self.assertIn("as `\\\\` (a regular expression", text, name)
                 self.assertIn("Never double the backslash inside `\\u007b` or `\\u0022`", text, name)

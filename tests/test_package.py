@@ -9,6 +9,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts", "check-package.sh")
+SOURCES = os.path.join("skills", "review-code", "agents")
 
 
 GATE_TIMEOUT = 120  # seconds; the real gate takes about 1 s
@@ -31,7 +32,7 @@ class GateMutations(unittest.TestCase):
         cls.stub = os.path.join(cls._base.name, "stub")
         os.mkdir(cls.stub)
         with open(os.path.join(cls.stub, "claude"), "w", encoding="utf-8") as fh:
-            fh.write('#!/bin/sh\n[ "$2" = details ] && echo "  Skills (1)  review-code"\nexit 0\n')
+            fh.write('#!/bin/sh\n[ "$2" = details ] && printf "  Skills (1)  review-code\\n  Agents (8)  x\\n"\nexit 0\n')
         os.chmod(os.path.join(cls.stub, "claude"), 0o755)
 
     def setUp(self):  # the tests only read the pristine tree; each mutates its own copy
@@ -68,7 +69,7 @@ class GateMutations(unittest.TestCase):
 
     def test_gate_checks_every_agent_file(self):
         # WR-07: an added lane with Bash must not ship unchecked
-        with open(os.path.join(self.tree, "agents", "extra.md"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(self.tree, SOURCES, "extra.md"), "w", encoding="utf-8") as fh:
             fh.write("---\nname: extra\ndescription: x\ntools: Read, Bash\n---\nbody\n")
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
@@ -83,7 +84,7 @@ class GateMutations(unittest.TestCase):
             fh.write(text.replace(old, new, 1))
 
     def mutate_agent(self, name, old, new):
-        self.mutate(os.path.join("agents", name + ".md"), old, new)
+        self.mutate(os.path.join(SOURCES, name + ".md"), old, new)
 
     def test_gate_reads_the_mcp_names_from_plan_tools(self):  # review-code-bvm2: a table change needs no gate edit
         self.mutate(os.path.join("skills", "review-code", "scripts", "plan.py"),
@@ -114,7 +115,7 @@ class GateMutations(unittest.TestCase):
         self.assertIn("FAIL - agent-standards-tools", out)
 
     def test_gate_requires_all_six_agents(self):
-        os.remove(os.path.join(self.tree, "agents", "spec-verifier.md"))
+        os.remove(os.path.join(self.tree, SOURCES, "spec-verifier.md"))
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-spec-verifier-tools", out)
@@ -132,7 +133,7 @@ class GateMutations(unittest.TestCase):
         self.assertIn("FAIL - agent-fixer-tools", out)
 
     def test_gate_requires_fixer(self):
-        os.remove(os.path.join(self.tree, "agents", "fixer.md"))
+        os.remove(os.path.join(self.tree, SOURCES, "fixer.md"))
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-fixer-tools", out)
@@ -142,6 +143,39 @@ class GateMutations(unittest.TestCase):
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-finder-tools", out)
+
+    def assert_stubs_fail(self):
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL - agent-stubs", out)
+
+    def test_gate_rejects_a_shell_tool_on_an_agy_stub(self):
+        self.mutate(os.path.join("agents", "finder.md"), "list_dir]", "list_dir, run_command]")
+        self.assert_stubs_fail()
+
+    def test_gate_rejects_a_write_tool_on_a_pi_stub(self):
+        self.mutate(os.path.join("agents-pi", "sota.md"), "tools: read\n", "tools: read, write\n")
+        self.assert_stubs_fail()
+
+    def test_gate_rejects_an_extra_key_in_a_stub(self):
+        self.mutate(os.path.join("agents-pi", "finder.md"), "tools:", "extensions: x\ntools:")
+        self.assert_stubs_fail()
+
+    def test_gate_requires_every_stub(self):
+        os.remove(os.path.join(self.tree, "agents", "verifier.md"))
+        self.assert_stubs_fail()
+
+    def test_gate_rejects_an_unlisted_stub(self):
+        os.mkdir(os.path.join(self.tree, "agents", "extra"))
+        with open(os.path.join(self.tree, "agents", "extra", "agent.md"), "w", encoding="utf-8") as fh:
+            fh.write("---\nname: extra\ndescription: x\n---\nbody\n")
+        self.assert_stubs_fail()
+
+    def test_gate_rejects_a_manifest_agent_outside_the_checked_folder(self):
+        self.mutate(os.path.join(".claude-plugin", "plugin.json"), '"agents": [', '"agents": ["./agents/finder.md",')
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL - manifest-agents", out)
 
     def test_gate_rejects_beads_database_files(self):  # review-code-9kt
         rels = (".dolt/noms/x", "sub/.dolt/x", "state.db", "a/.beads-credential-key", ".beads-credential-key", ".lean-ctx/x")

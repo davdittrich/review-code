@@ -659,7 +659,7 @@ class Tree(Base):
         self.assertIn("## Expected load\n\nscript\n\nSignals:\nnone\n", self.read("inputs/defects.md"))
 
     def test_finder_scale_checklist_cites_the_expected_load(self):  # review-code-d14.1
-        with open(os.path.join(os.path.dirname(paths.HERE), "agents", "finder.md"), encoding="utf-8") as fh:
+        with open(os.path.join(paths.AGENTS, "finder.md"), encoding="utf-8") as fh:
             text = " ".join(fh.read().split())
         for item in ("## Expected load", "check-then-write races", "the same work done by every process", "only grow",
                      "a query or call per item", "O(n^2)", "per-process state", "at most `suggestion`"):
@@ -718,7 +718,7 @@ class Tree(Base):
         self.assertEqual([(s["name"], s["refs"]) for s in led["symbols"] if s["name"] == "helper_fn"], [("helper_fn", 1)])
 
     def test_verifier_confirms_unused_only_at_reference_count_zero(self):  # review-code-d14.2
-        with open(os.path.join(os.path.dirname(paths.HERE), "agents", "verifier.md"), encoding="utf-8") as fh:
+        with open(os.path.join(paths.AGENTS, "verifier.md"), encoding="utf-8") as fh:
             text = " ".join(fh.read().split())
         for item in ("`references:`", "unused", "only when the count is 0"):
             self.assertIn(item, text)

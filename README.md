@@ -35,7 +35,7 @@ Invoke by asking for a code review (the skill auto-triggers) or with `/review-co
 
 ## How it works
 
-Scripts do the bookkeeping and subagents do the reading. The main thread follows the numbered steps in `skills/review-code/SKILL.md`, runs the scripts in `skills/review-code/scripts/`, and starts the agents defined in `agents/`. The steps share one run directory (see Run directory).
+Scripts do the bookkeeping and subagents do the reading. The main thread follows the numbered steps in `skills/review-code/SKILL.md`, runs the scripts in `skills/review-code/scripts/`, and starts the agents defined in `skills/review-code/agents/`. The steps share one run directory (see Run directory).
 
 ```mermaid
 flowchart LR
@@ -54,9 +54,9 @@ flowchart LR
 | Pin target | `target.py` | Resolves the target to full commit SHAs and creates the run directory. |
 | Build ledger | `ledger.py build` | Writes the context ledger and the lane inputs `inputs/defects.md`, `inputs/standards.md` and `inputs/spec.md`. Commit, PR and issue text passes through `sanitize.py` and lands in marked untrusted blocks. |
 | Plan lanes | `plan.py` | Picks lanes, models, effort and domain packs for the tier and writes `plan.json`. |
-| Finder lanes | `agents/finder.md` (Defects), `agents/standards.md`, `agents/spec.md`, `agents/sota.md` | Read their input file and the pinned code, then reply with candidate findings. |
+| Finder lanes | `skills/review-code/agents/finder.md` (Defects), `standards.md`, `spec.md`, `sota.md` | Read their input file and the pinned code, then reply with candidate findings. |
 | Ingest replies | `report.py ingest`, `capture.py` | The hook saves each reply; ingest checks each quote against the pinned file and rejects a mismatch. It also counts `inspected_unmatched`, the inspected entries that name no pinned file; the skill reports a nonzero count, which never changes the verdict. |
-| Verify | `agents/verifier.md`, `agents/spec-verifier.md`, `report.py verdicts` | Re-derive each candidate from source and record it as confirmed, refuted or unverifiable. |
+| Verify | `skills/review-code/agents/verifier.md`, `spec-verifier.md`, `report.py verdicts` | Re-derive each candidate from source and record it as confirmed, refuted or unverifiable. |
 | Report | `report.py render` | Prints the text, JSON or SARIF report. |
 | Post, fix, reproduce | `post.py`, `fix.py`, `repro.py` | Run only after you confirm (see Posting, Fix mode and Reproduction). |
 
@@ -131,7 +131,9 @@ Reopen them with `/plugin configure review-code@<marketplace>`; empty means the 
 
 ### Own agents (custom navigation tools)
 
-1. Copy `agents/*.md` into your own plugin, for example `mycorp-review-agents`.
+Own agents work in Claude Code only.
+
+1. Copy `skills/review-code/agents/*.md` into the `agents/` folder of your own plugin, for example `mycorp-review-agents`.
 2. Edit the `tools:` lines to your MCP servers, or delete the MCP entries.
 3. Set `agent_prefix=mycorp-review-agents`.
 

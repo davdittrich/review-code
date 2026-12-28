@@ -2,12 +2,14 @@
 import os
 import unittest
 
+import paths  # noqa: F401
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class FixLens(unittest.TestCase):
     def setUp(self):
-        with open(os.path.join(ROOT, "agents", "finder.md"), encoding="utf-8") as f:
+        with open(os.path.join(paths.AGENTS, "finder.md"), encoding="utf-8") as f:
             self.t = f.read()
         self.low = self.t.lower()
 

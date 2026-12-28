@@ -145,7 +145,7 @@ class GatedFails(GateBase):
 
 class FinderBullet(Base):
     def test_bullet_asks_for_a_diff_fix_not_pr_text(self):
-        with open(os.path.join(os.path.dirname(paths.SCRIPTS), "..", "..", "agents", "finder.md"), encoding="utf-8") as fh:
+        with open(os.path.join(paths.AGENTS, "finder.md"), encoding="utf-8") as fh:
             text = fh.read()
         self.assertIn("passes on the merge base without the fix", text)
         self.assertIn("When the diff shows a fix", text)

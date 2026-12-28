@@ -22,8 +22,8 @@ from test_report import lines  # noqa: E402
 
 
 def parts(name):
-    """(frontmatter lines, body lines) of agents/<name>.md."""
-    with open(os.path.join(ROOT, "agents", name + ".md"), encoding="utf-8") as f:
+    """(frontmatter lines, body lines) of the agent source file <name>.md."""
+    with open(os.path.join(paths.AGENTS, name + ".md"), encoding="utf-8") as f:
         lines = f.read().splitlines()
     end = lines.index("---", 1)
     return lines[1:end], lines[end + 1:]
@@ -81,9 +81,6 @@ class Finder(unittest.TestCase):
     def test_tools_are_the_navigation_allowlist(self):
         self.assertIn(NAV_TOOLS, self.fm)
 
-    def test_default_model(self):
-        self.assertIn("model: opus", self.fm)
-
     def test_packs_applied_for_defects_categories_only(self):
         sentence = next(s for s in re.split(r"(?<=\.)\s", self.text) if "## Domain packs" in s)
         for w in ("Checks", "Do not flag", "Defects categories"):
@@ -140,7 +137,7 @@ class Standards(tp.Fixture):
             self.assertNotIn(w, low)
 
     def test_frontmatter(self):
-        for line in (NAV_TOOLS, "model: haiku", "maxTurns: 60"):
+        for line in (NAV_TOOLS, "maxTurns: 60"):
             self.assertIn(line, self.fm)
 
     def test_example_line_ingests_on_a_real_run_dir(self):
@@ -215,9 +212,6 @@ class Verifier(unittest.TestCase):
     def test_tools_are_the_navigation_allowlist(self):
         self.assertIn(NAV_TOOLS, self.fm)
 
-    def test_default_model(self):
-        self.assertIn("model: sonnet", self.fm)
-
     def test_task_message_lists_one_to_five_handoffs(self):  # review-code-buj: a batch is up to report.VERIFY_BATCH paths
         self.assertIn("1 to %d handoff" % report.VERIFY_BATCH, self.text)
         self.assertIn("one line per handoff", self.text)
@@ -265,14 +259,14 @@ class Spec(unittest.TestCase):
         self.assertTrue(any("never copy spec text" in line.lower() for line in self.body))
 
     def test_frontmatter(self):
-        for line in (NAV_TOOLS, "model: opus", "maxTurns: 30"):
+        for line in (NAV_TOOLS, "maxTurns: 30"):
             self.assertIn(line, self.fm)
 
 
 class SpecFinder(unittest.TestCase):  # review-code-zu2
     def test_haiku_reads_only_and_names_paths_only(self):
         fm, body = parts("spec-finder")
-        for line in (NAV_TOOLS, "model: haiku", "maxTurns: 20"):
+        for line in (NAV_TOOLS, "maxTurns: 20"):
             self.assertIn(line, fm)
         text = "\n".join(body)
         self.assertIn("inputs/spec-find.md", text)
@@ -317,7 +311,7 @@ class SpecVerifier(unittest.TestCase):
             self.assertIn(item, low)
 
     def test_frontmatter(self):
-        for line in (NAV_TOOLS, "model: sonnet", "maxTurns: 30"):
+        for line in (NAV_TOOLS, "maxTurns: 30"):
             self.assertIn(line, self.fm)
 
 
@@ -354,7 +348,7 @@ class Sota(unittest.TestCase):
         self.assertEqual(report.CEILING["sota"], "suggestion")
 
     def test_frontmatter(self):
-        for line in ("model: opus", "maxTurns: 20"):
+        for line in ("maxTurns: 20",):
             self.assertIn(line, self.fm)
 
 
@@ -364,10 +358,10 @@ class BraceFree(unittest.TestCase):
     GUARD = re.compile(r'\{\s*"')
 
     def test_no_wire_example_has_a_brace_then_a_quote(self):
-        paths = [os.path.join(ROOT, "agents", f) for f in sorted(os.listdir(os.path.join(ROOT, "agents")))]
-        paths.append(os.path.join(ROOT, "skills", "review-code", "SKILL.md"))
+        files = [os.path.join(paths.AGENTS, f) for f in sorted(os.listdir(paths.AGENTS))]
+        files.append(os.path.join(ROOT, "skills", "review-code", "SKILL.md"))
         seen = 0
-        for path in paths:
+        for path in files:
             with open(path, encoding="utf-8") as f:
                 for n, line in enumerate(f, 1):
                     if line.startswith('[["'):
@@ -384,8 +378,8 @@ class BraceFree(unittest.TestCase):
             self.assertNotRegex(b, self.GUARD)
 
     def test_no_agent_shows_the_old_object_form(self):
-        for f in sorted(os.listdir(os.path.join(ROOT, "agents"))):
-            with open(os.path.join(ROOT, "agents", f), encoding="utf-8") as fh:
+        for f in sorted(os.listdir(paths.AGENTS)):
+            with open(os.path.join(paths.AGENTS, f), encoding="utf-8") as fh:
                 self.assertEqual([ln for ln in fh if ln.startswith("{")], [], f)
 
     def test_every_producer_says_how_to_write_a_brace(self):
@@ -404,7 +398,7 @@ class TurnCeilings(unittest.TestCase):
         # the fixer is not a review lane: fix mode (not plan.py) spawns it, so it carries its own ceiling;
         # the spec finder runs once from SKILL.md step 3, before any plan exists
         self.assertEqual(sorted(plan.MAX_TURNS),
-                         sorted(f[:-3] for f in os.listdir(os.path.join(ROOT, "agents"))
+                         sorted(f[:-3] for f in os.listdir(paths.AGENTS)
                                 if f not in ("fixer.md", "spec-finder.md")))
         for name, n in dict(plan.MAX_TURNS, fixer=15, **{"spec-finder": 20}).items():
             self.assertIn("maxTurns: %d" % n, parts(name)[0], name)
@@ -415,7 +409,7 @@ class TurnCeilings(unittest.TestCase):
             self.assertEqual([x for x in parts(name)[0] if x.startswith("tools:")], [want], name)
 
 
-AGENTS = sorted(f[:-3] for f in os.listdir(os.path.join(ROOT, "agents")))
+AGENTS = sorted(f[:-3] for f in os.listdir(paths.AGENTS))
 PRODUCERS = sorted(plan.MAX_TURNS)
 VERIFIERS = ("verifier", "spec-verifier")
 
@@ -549,7 +543,11 @@ class SharedPhrases(unittest.TestCase):
         self.assertIn("or the comment's own words. The verifier confirms the claim by reading those cites.", body)
 
     def test_the_reader_prompts_do_not_grow(self):
-        self.assertLessEqual(sum(os.path.getsize(os.path.join(ROOT, "agents", n + ".md")) for n in self.READERS), self.READER_BYTES)
+        self.assertLessEqual(sum(os.path.getsize(os.path.join(paths.AGENTS, n + ".md")) for n in self.READERS), self.READER_BYTES)
+
+    def test_no_agent_names_a_model(self):  # Qwen Code sends a model: line unchanged to its endpoint
+        for name in AGENTS:
+            self.assertEqual([x for x in parts(name)[0] if x.startswith("model:")], [], name)
 
     def test_every_agent_opens_with_the_data_rule(self):
         for name in AGENTS:
@@ -622,7 +620,7 @@ class CcrKeepRules(unittest.TestCase):
 
     def test_only_sota_lane_states_never_offer_options(self):
         """review-code-ib3j: L136 credits only the sota lane with 'never offer options'; reader prompts omit it on purpose (#57)."""
-        agents = os.path.join(ROOT, "agents")
+        agents = paths.AGENTS
         stating = []
         for name in sorted(os.listdir(agents)):
             with open(os.path.join(agents, name), encoding="utf-8") as f:
@@ -642,7 +640,7 @@ class ModelFacingTextCitesNoIds(unittest.TestCase):
 
     def test_prompts_packs_and_scripts_cite_no_ids(self):
         skill = os.path.join(ROOT, "skills", "review-code")
-        files = [os.path.join(ROOT, "agents", f) for f in os.listdir(os.path.join(ROOT, "agents"))]
+        files = [os.path.join(paths.AGENTS, f) for f in os.listdir(paths.AGENTS)]
         for sub in ("references", os.path.join("references", "packs")):
             d = os.path.join(skill, sub)
             files += [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".md")]
