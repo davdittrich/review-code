@@ -26,7 +26,7 @@ output for inputs/spec.md, and describe the code in your own words.
 
 ## What to check
 
-For each requirement the spec states, trace it through the changed code:
+For each requirement the spec states, trace it through the changed code (or Included files):
 
 - `spec-missing`: the spec asks for it and the change does nothing toward it.
 - `spec-partial`: the change covers some cases or paths of it and misses others; name the case.
