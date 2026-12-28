@@ -1557,6 +1557,28 @@ class SpecAxis(Base):
         out = self.lane({"declined": "nope"}, {"inspected": []})
         self.assertEqual(out["dropped"]["invalid"], 1)
 
+    def test_single_declined_entry_without_outer_list(self):  # gh#111
+        rows, inner, opn, _ = self.spec_rows()
+        entry = {"spec_line": inner, "why": "tests cover it"}
+        out = self.lane({"declined": entry}, {"inspected": []})
+        self.assertEqual(out["dropped"]["invalid"], 0)
+        self.assertEqual(out["dispositions"][0]["disposition"], "accepted")
+        self.assertEqual(self.doc()["declined"], [entry])
+
+        for bad, reason in (
+            ({"spec_line": opn, "why": "not checkable"}, "declined-invalid:bad-entry"),
+            ({"spec_line": inner}, "declined-invalid:bad-entry"),
+            ({"spec_line": inner, "why": "y" * 301}, "declined-invalid:too-long"),
+            ({"spec_line": inner, "why": rows[inner - 1]}, "declined-invalid:copied-from-spec:10"),
+        ):
+            out = self.lane({"declined": bad}, {"inspected": []})
+            self.assertEqual(out["lane_dropped"]["invalid"], 1, bad)
+            self.assertEqual([r["check"] for r in out["rejected"]], [reason])
+            self.assertEqual(out["dispositions"][0]["disposition"], "rejected")
+            self.assertEqual(self.doc()["declined"], [])
+            self.assertNotIn(CANARY, json.dumps(out))
+            self.assertNotIn(CANARY, self.rejected_text())
+
     def test_every_counted_invalid_line_has_a_rejected_row_and_a_disposition(self):  # gh#18
         rows, inner, opn, cls = self.spec_rows()
         out = self.lane({"declined": [{"spec_line": inner, "why": "tests cover it"}, {"spec_line": opn, "why": "x"},
