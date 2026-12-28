@@ -38,6 +38,9 @@ class Argv(unittest.TestCase):
         self.ok(["--spec", "p.md"], ("p.md", (), False, ()))
         self.ok(["--spec", "p.md", "--nit"], ("p.md", (), True, ()))
         self.ok(["--found", "-", "--spec", "p.md"], ("p.md", ["x", "y"], False, ()), "x\ny\n")
+        # the spec finder's reply lines, whole or one bracket level short, name the same paths; a path that starts with [ stays
+        self.ok(["--found", "-"], (None, ["a b.md", "c.md", "[id]/d.md"], False, ()),
+                '[["path", "a b.md"]]\n["path", "c.md"]\n[id]/d.md\n')
         self.ok(["--spec", "-"], ("s.md", (), False, ()), "s.md\n")
         self.ok(["--rubric", "a.md", "--rubric", "b.md"], (None, (), False, ["a.md", "b.md"]))
         self.ok(["--nit", "--rubric", "a.md", "--spec", "p.md"], ("p.md", (), True, ["a.md"]))

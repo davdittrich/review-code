@@ -1375,6 +1375,17 @@ def _trust_cli(argv: List[str]) -> dict:
                                  "gate --run DIR -- CMD [ARG ...]")
 
 
+def _found_path(line: str) -> str:
+    """The path of one spec-finder reply line, [["path", P]] or ["path", P]; any other line is a bare path."""
+    try:
+        v = json.loads(line)
+    except (ValueError, RecursionError):
+        return line
+    if isinstance(v, list) and len(v) == 1:
+        v = v[0]
+    return v[1] if isinstance(v, list) and len(v) == 2 and v[0] == "path" and isinstance(v[1], str) else line
+
+
 def _build_argv(argv: List[str]) -> Tuple[dict, bool, List[str]]:
     """(the --spec and --found values, --nit, the --rubric values) of `build --run DIR ...`; anything else refuses as usage."""
     if argv[:2] != ["build", "--run"] or len(argv) < 3:
@@ -1409,8 +1420,8 @@ def main(argv: List[str], cwd: Optional[str] = None) -> int:
                 raise target.Refuse("usage", BUILD_USAGE)
             if spec == "-":  # WR-08: the path as one stdin line, so no shell layer parses it
                 spec = sys.stdin.readline().rstrip("\n")
-            if "--found" in opts:  # the spec finder's paths, one per stdin line; a bad one is dropped, not refused
-                found = [ln.rstrip("\n") for ln in sys.stdin.read().splitlines() if ln.strip()]
+            if "--found" in opts:  # the spec finder's reply lines or bare paths; a bad one is dropped, not refused
+                found = [_found_path(ln) for ln in sys.stdin.read().splitlines() if ln.strip()]
             out = build(argv[2], spec, found, nit, rubrics)
     except target.Refuse as r:
         out, rc = {"status": "refuse", "reason": r.reason}, 1

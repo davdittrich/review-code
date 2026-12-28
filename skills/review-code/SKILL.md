@@ -134,8 +134,8 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
    repository). Spec finder: when `spec_status` is `none` or the build printed `adr_only` (only decision records were found), and you have a tool that starts a subagent, make one Agent call,
    `subagent_type` `review-code:spec-finder`, `model` `haiku`, `effort` `high`, `prompt` exactly
    `Spec finder. Input: <run>/inputs/spec-find.md`, and a short `description`. It names spec files by content.
-   Re-run the build as `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py build --run <run> --found -` with the `path`
-   value of every reply line that starts with `[` as one line of a here-document on stdin (stdin rule). State the new `spec_status`. When it is still `none`, the Spec axis is
+   Re-run the build as `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py build --run <run> --found -` with every
+   reply line that starts with `[` in a here-document on stdin (stdin rule). State the new `spec_status`. When it is still `none`, the Spec axis is
    stated as skipped (no spec found).
 4. Context report, after trust is recorded. Run `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py context --run <run>`
    (do not read `target.json` or `ledger.json`). State each `excluded`
