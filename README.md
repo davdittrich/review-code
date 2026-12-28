@@ -1,6 +1,6 @@
 # review-code
 
-A Claude Code plugin with one skill, `review-code`, a code reviewer for diffs, branches and PRs. It is based on Matt Pocock's two-axis `code-review` skill (Standards and Spec) and adds an evidence gate adapted from `critical-code-reviewer`. Findings are meant to carry `file:line` evidence and an evidence class.
+A plugin with one skill, `review-code`, a code reviewer for diffs, branches and PRs, for Claude Code, Codex, agy, Qwen Code and pi. It is based on Matt Pocock's two-axis `code-review` skill (Standards and Spec) and adds an evidence gate adapted from `critical-code-reviewer`. Findings are meant to carry `file:line` evidence and an evidence class.
 
 Status: early version. It runs the Defects, Standards, Spec and SOTA lanes, a verifier per axis, own-code reproduction, quick, standard and deep tiers plus a `--lean` cleanup-only tier, domain packs, shards for directory and repo targets, a serial fallback, automatic spec discovery, and text, JSON and SARIF output. `--comment` posts one COMMENT review to a GitHub PR or GitLab MR after you confirm the exact payload; `--fix` applies confirmed fixes one at a time after you confirm the plan and the exact test command; a fix whose tests fail, that runs too long or that edits too many lines is reverted and the run goes on (`reverted-tests`, `reverted-timeout`, `reverted-too-large`, `reverted-weakened`), while a scope violation, tamper or interrupt (`reverted-violation`, `tampered`, `reverted-interrupt`) halts it. The tier defaults are unvalidated. Do not rely on it for review results.
 
@@ -19,9 +19,33 @@ The repository is its own marketplace (`.claude-plugin/marketplace.json`, source
 
 Invoke by asking for a code review (the skill auto-triggers) or with `/review-code`. Path targets are relative to the current directory; `.` at the repository top level means the whole repository, and in a subdirectory that directory. Other targets are a PR or MR number or URL, one commit (its id followed by `^!`), a range (`A..B` or `A...B`), `--staged`, `--unstaged` and `--repo`. The skill never asks for a spec: it finds one (see Spec discovery).
 
+## Other hosts
+
+Claude Code is the host this README describes unless it says otherwise. The other hosts run the same skill through `skills/review-code/references/hosts.md`. The tested version is the minimum.
+
+| Host | Tested | Install | Lost |
+|------|--------|---------|------|
+| Codex | 0.180 | `codex plugin marketplace add davdittrich/review-code`, then `codex plugin add review-code@review-code` | tool limits, turn ceilings, reply capture |
+| agy | 1.6.4 | `agy plugin install https://github.com/davdittrich/review-code` | turn ceilings, reply capture, lean-ctx and codegraph in lanes |
+| Qwen Code | 0.32 | `qwen extensions install https://github.com/davdittrich/review-code:review-code --consent` | turn ceilings, reply capture |
+| pi | 1.12 with `pi-subagents` 0.91 | `pi install npm:pi-subagents`, then `pi install git:github.com/davdittrich/review-code` | turn ceilings, lean-ctx and codegraph in lanes, SOTA lane without a web tool |
+
+The full review needs subagents; on pi that means `pi-subagents`, and without it the review runs in serial mode.
+
+- **Models.** Finder and verifier share the host's model, and the report says so, unless you set them in `~/.config/review-code/settings`. The keys are those of Plugin settings; `agent_prefix` has no effect there. For example:
+
+  ```
+  finder_model=strata/nemochonk-gsq-rco-iq2_s
+  verifier_model=qwen4-35b-a3b-ud-q4_k_xl(openai)
+  ```
+
+- **Codex.** Codex blocks the network in its default sandbox. PR targets (`gh`) and commit, branch or range targets (`git ls-remote`) need it: set `network_access = true` under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
+- **pi.** The SOTA lane needs a web tool, set through `subagents.agentOverrides.review-code-sota.tools` in `~/.pi/agent/settings.json`, for example `["read", "mcp:<server>/<tool>"]`. Without one the lane is skipped.
+- **Qwen Code.** A link to `skills/review-code` alone brings no agents: the skill then uses the built-in agent, which has no tool limits. Qwen ignores `allowed-tools`, so allow the script calls when asked, or start with `--allowed-tools`.
+
 ## Requirements
 
-- Claude Code 2.1.292 or later. This floor is provisional; the plugin is tested on 2.1.304 locally; CI pins 2.1.302.
+- In Claude Code: 2.1.292 or later. This floor is provisional; the plugin is tested on 2.1.304 locally; CI pins 2.1.302.
 - `git`. Reviewing a commit, branch or range whose head is not checked out also needs an `origin` remote with `origin/HEAD` set, network access to read the upstream tip with `git ls-remote`, and the main checkout (not a linked worktree) on the upstream default branch at that tip; otherwise it refuses `no-upstream-remote`, `remote-unreachable` or `checkout-not-synced`. For a pull or merge request whose base repository is a fork, the parent needs a local remote too, and the fork's default branch, read live as well, must contain the parent's tip, or the review refuses `checkout-not-synced`.
 - `python3` 3.9 or later, for target pinning, the context ledger, the untrusted-text sanitizer and the reply-capture hook. Without it, PR and MR targets are refused because their text cannot be sanitized; local diff targets are still reviewed, without commit messages or the Spec axis, and labelled triage.
 - Reply capture: the plugin's hook (`hooks/hooks.json`, run with `python3`) stores each lane and verifier reply in `~/.local/state/review-code/captures` (the home directory of your account), mode 0700, so `report.py ingest` and `verdicts` read it with `--agent <agentId>` instead of the model retyping it. The directory is per user, not per repository, so the reply is found whichever directory or worktree the session started in. Capture files older than 14 days are removed by each pinning run and by the hook itself. The hook never blocks an agent. With hooks disabled, without `python3`, with an account home the hook cannot write, or with a custom `agent_prefix` setting, the skill passes the reply on stdin as before.
@@ -29,9 +53,9 @@ Invoke by asking for a code review (the skill auto-triggers) or with `/review-co
 - `gh` and `glab` also fetch issues named in commit or PR text.
 - Optional: `bd` (beads), to read tickets named in commit messages.
 - `glab`, for MR targets. MR reading and MR posting (`--comment`) are untested against a live GitLab.
-- Headless `claude -p`: a prompt that makes the model call the Skill tool ("use the review-code skill ...") is denied in the default permission mode, with the bare result `Execute skill: review-code:review-code` and no detail. Pass `--allowedTools Skill`, or use the slash form `/review-code`.
-- The Agent tool (subagents). The lanes and verifiers run as subagents; without it the skill runs in serial mode in the main thread (see Serial mode).
-- Optional: `codegraph` and `lean-ctx` MCP servers. `codegraph` (`codegraph_explore`, needs `codegraph init`) gives the navigation lanes (all but `sota` and `fixer`) source, callers and blast radius. `lean-ctx` (`mcp__lean-ctx__*`, on every agent) gives search, raw reads and archive recovery. Without them the lanes use their native tools. These are accelerators, not dependencies. Their results describe the working checkout, which can differ from the pinned tree, so evidence is still quoted from the pinned tree only. The lean-ctx wildcard also grants shell, write and network tools: see Known limits in `skills/review-code/references/untrusted-input.md`. The allowlist lives in the `tools:` line of each `agents/*.md`.
+- In Claude Code, headless `claude -p`: a prompt that makes the model call the Skill tool ("use the review-code skill ...") is denied in the default permission mode, with the bare result `Execute skill: review-code:review-code` and no detail. Pass `--allowedTools Skill`, or use the slash form `/review-code`.
+- A subagent tool (the Agent tool in Claude Code). The lanes and verifiers run as subagents; without it the skill runs in serial mode in the main thread (see Serial mode).
+- Optional: `codegraph` and `lean-ctx` MCP servers. `codegraph` (`codegraph_explore`, needs `codegraph init`) gives the navigation lanes (all but `sota` and `fixer`) source, callers and blast radius. `lean-ctx` (`mcp__lean-ctx__*`, on every agent) gives search, raw reads and archive recovery. Without them the lanes use their native tools. These are accelerators, not dependencies. Their results describe the working checkout, which can differ from the pinned tree, so evidence is still quoted from the pinned tree only. The lean-ctx wildcard also grants shell, write and network tools: see Known limits in `skills/review-code/references/untrusted-input.md`. The allowlist lives in the `tools:` line of each `skills/review-code/agents/*.md`; agy and pi take theirs from the stubs in `agents/` and `agents-pi/`.
 
 ## How it works
 
@@ -119,7 +143,7 @@ All of this text is untrusted and reaches the Spec lane inside marked blocks. To
 
 ## Plugin settings
 
-Reopen them with `/plugin configure review-code@<marketplace>`; empty means the tier's value. Tested on Claude Code 2.1.304 locally; CI pins 2.1.302. On 2.1.304, a number outside `min` and `max` and a string outside `options`, set in settings, reach the skill text unchanged; plan.py then refuses the run with `bad-config`. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` and `CLAUDE_CODE_EFFORT_LEVEL` disable the per-lane model and effort values; the report says so when the plugin can see them.
+In Claude Code, reopen them with `/plugin configure review-code@<marketplace>`; empty means the tier's value. Tested on Claude Code 2.1.304 locally; CI pins 2.1.302. On 2.1.304, a number outside `min` and `max` and a string outside `options`, set in settings, reach the skill text unchanged; plan.py then refuses the run with `bad-config`. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` and `CLAUDE_CODE_EFFORT_LEVEL` disable the per-lane model and effort values; the report says so when the plugin can see them.
 
 - `default_tier`: tier used without a tier flag.
 - `finder_model`, `finder_effort`: model (an alias or a full model ID) and effort for the finder lanes.
@@ -171,7 +195,7 @@ Each run writes its pinned target, diff, context ledger and lane inputs to a mod
 
 ## What ships
 
-The plugin root is the repository root, so every tracked file ships to installers: `skills/`, `agents/`, `.claude-plugin/`, `LICENSE`, `NOTICE`, `README.md`, `hooks/`, `docs/` (the `matt-contract.md` and `ccr-contract.md` keep-or-replace contracts, the trigger-prompt record and the decision records in `docs/adr/`), `evals/`, `scripts/`, `tests/`, `.github/` and `.gitignore`. The GSD planning record under `.planning/` is gitignored and never ships. Tooling, agent pointer files (including `.claude/CLAUDE.md`) and third-party reference text are not tracked (see `.gitignore`) and never ship. `scripts/check-package.sh` fails if any of them become tracked.
+The plugin root is the repository root, so every tracked file ships to installers: `skills/`, `agents/`, `agents-pi/`, `package.json`, `.claude-plugin/`, `.antigravity-plugin/`, `LICENSE`, `NOTICE`, `README.md`, `hooks/`, `docs/` (the `matt-contract.md` and `ccr-contract.md` keep-or-replace contracts, the trigger-prompt record and the decision records in `docs/adr/`), `evals/`, `scripts/`, `tests/`, `.github/` and `.gitignore`. The GSD planning record under `.planning/` is gitignored and never ships. Tooling, agent pointer files (including `.claude/CLAUDE.md`) and third-party reference text are not tracked (see `.gitignore`) and never ship. `scripts/check-package.sh` fails if any of them become tracked.
 
 ## Releasing
 

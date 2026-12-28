@@ -7,11 +7,12 @@
                                     spec_verifier)
     stdin (optional, not a TTY): key=value lines, keys in CONFIG_KEYS; empty values and `${...}` (an unset
     userConfig reference) are ignored; anything else invalid refuses `bad-config`, naming only the key.
+    Off Claude Code (--host), the same lines in ~/.config/review-code/settings apply first; stdin wins.
 
 plan.json (sort_keys): version, agent_prefix, tier, mode (parallel|serial), calls[{lane, axis, agent, model, effort, input, shard,
 prompt}], verifier{agent, model, effort}, spec_verifier{...}, caps{max_packs,
 wave_size}, max_turns{name: n}, packs, shards, skipped[{what, why}], lost_guarantees, tools, lost_capabilities, sota_inventory, preview,
-confirm, effective_overrides{key: value}, ai, nit (only with --nit), strict (only with --strict), sweep (only with --sweep). The orchestrator obeys it; report.py reads skipped.
+confirm, effective_overrides{key: value}, ai, host (only with a --host other than claude; hosts.py), nit (only with --nit), strict (only with --strict), sweep (only with --sweep). The orchestrator obeys it; report.py reads skipped.
 """
 import sys
 
@@ -25,6 +26,7 @@ import os
 import re
 import shutil
 
+import hosts
 import ledger
 import report
 import sanitize
@@ -48,7 +50,6 @@ TIERS = {
 }
 SETTING_TIERS = tuple(t for t in TIERS if t != "lean")  # lean is flag-only: a setting may not hold it
 STANDARDS_DEFAULT = ("haiku", "high")  # the Standards lane never reports Blocking and its findings are verified; every tier
-DEFAULT_PREFIX = "review-code"
 LANE_AGENT = {"defects": "finder", "standards": "standards", "spec": "spec", "sota": "sota"}  # agent name; the prefix is a plugin option
 PREFIX_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 NAV_MAX = 300
@@ -56,13 +57,12 @@ NAV_MAX = 300
 MAX_TURNS = {"finder": 40, "standards": 60, "spec": 30, "sota": 20, "verifier": 30, "spec-verifier": 30}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ALIASES = ("opus", "sonnet", "haiku", "fable")  # the family aliases plugin.json offers
-MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}")
+MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/()\[\]-]{0,63}")
 CAP_BOUNDS = {"max_packs": (1, 9)}
 CONFIG_KEYS = {"default_tier", "finder_model", "finder_effort", "standards_model", "standards_effort", "verifier_model",
                "verifier_effort", "agent_prefix", "nav_hint"} | set(CAP_BOUNDS)
 MAX_STDIN = 65536
-# The harness refuses a 9th concurrent subagent ("You can run 8 subagents at once", live run 2026-10-19), so a wave stops at 8.
-WAVE_SIZE = 8
+SETTINGS = "~/.config/review-code/settings"  # hosts without plugin settings (--host); key=value lines as on stdin
 
 
 def parse_config(text):
@@ -100,13 +100,24 @@ def parse_config(text):
     return cfg
 
 
-def _read_config():
-    if sys.stdin is None or sys.stdin.isatty():
-        return {}
-    text = sys.stdin.read(MAX_STDIN + 1)
+def _parse_capped(fh):
+    text = fh.read(MAX_STDIN + 1)
     if len(text) > MAX_STDIN:
         raise target.Refuse("bad-config", "config input too large")
     return parse_config(text)
+
+
+def _read_config(host="claude"):
+    cfg = {}
+    if host != "claude":
+        try:
+            with open(os.path.expanduser(SETTINGS), encoding="utf-8") as fh:
+                cfg = _parse_capped(fh)
+        except FileNotFoundError:
+            pass
+    if sys.stdin is not None and not sys.stdin.isatty():
+        cfg.update(_parse_capped(sys.stdin))
+    return cfg
 
 # Domain packs. Row: (name, file globs, content regex, content rule applies only to files matching these globs).
 # A file matches by glob (on the path or its base name) or by the regex over its scanned lines: the added lines of
@@ -453,10 +464,17 @@ def _estimate(call, included, sizes):
     return (sum(os.path.getsize(f) for f in files if os.path.isfile(f)) + sum(sizes.get(p, 0) for p in included or []) + 3) // 4
 
 
-def _files_ceiling(call, included):
-    """(included file count, turn ceiling) of a lane call, or None for a call without both (sota, main thread)."""
-    ceiling = MAX_TURNS.get(call["agent"].rsplit(":", 1)[-1])  # the main thread has no ceiling
+def _files_ceiling(call, included, max_turns):
+    """(included file count, turn ceiling) of a lane call, or None for a call without both (sota, main thread, a host without ceilings)."""
+    ceiling = None if call["agent"] == "main-thread" else max_turns.get(LANE_AGENT[call["lane"]])
     return None if included is None or ceiling is None else (len(included), ceiling)
+
+
+def _who(x):
+    """The model and effort words of a call or verifier entry."""
+    if x["agent"] == "main-thread":
+        return "main thread"
+    return (x["model"] or "host default") + ("/" + x["effort"] if x["effort"] else "")
 
 
 def _preview(doc, sizes):
@@ -471,9 +489,9 @@ def _preview(doc, sizes):
     for c in calls:
         name = "%s%s" % (c["lane"], ", shard %d" % c["shard"] if c["shard"] else "")
         inc = _included(c)
-        fc = _files_ceiling(c, inc)
+        fc = _files_ceiling(c, inc, doc["max_turns"])
         out.append("Call %s: %s, about %d input tokens (estimate)%s" % (
-            name, "%s/%s" % (c["model"], c["effort"]) if c["model"] else "main thread", _estimate(c, inc, sizes),
+            name, _who(c), _estimate(c, inc, sizes),
             ", %d files, ceiling %d turns" % fc if fc else ""))
         if fc and fc[0] * 2 > fc[1]:  # gh#36: over one file per two turns the lane may hit its ceiling before its report
             warns.append("Warning: call %s has %d files against a %d-turn ceiling; it may stop before its report "
@@ -481,13 +499,13 @@ def _preview(doc, sizes):
     if serial and doc.get("strict"):  # gh#82: serial self-scores, so report.py never lifts a concern
         warns.append("Warning: --strict has no effect in serial mode: the main thread self-scores, so no concern is lifted into a finding")
     out += warns
-    model = "%s/%s" % (ver["model"], ver["effort"]) if ver["model"] else "main thread"
+    model = _who(ver)
     if serial:
         out += ["Verifier ids: every candidate, self-scored by the main thread, %s" % model, "Agent calls: 0 (0 lane calls plus 0 verifier calls)"]
     else:  # gh#73: the candidate count is unknown until the lanes report, so no number is promised
         out += ["Verifier ids: every candidate (calls of up to %d ids in one shard), %s" % (report.VERIFY_BATCH, model),
                 "Agent calls: %d lane calls plus verifier calls of up to %d candidates per shard and verifier agent" % (agents, report.VERIFY_BATCH)]
-    out.append("Turn ceilings: " + ", ".join("%s %d" % kv for kv in sorted(doc["max_turns"].items())))
+    out.append("Turn ceilings: " + (", ".join("%s %d" % kv for kv in sorted(doc["max_turns"].items())) or "none"))
     out.append("Packs: " + (", ".join(x["name"] for x in doc["packs"]) or "none"))
     return out + ["Estimate only: real token use varies; no prices are shown."]
 
@@ -526,19 +544,25 @@ def _env_lost():
     return lost
 
 
-def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit=False, tools=(), strict=False, sweep=False):
+def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit=False, tools=(), strict=False, sweep=False, host="claude"):
     tj = target.load_target(run)
     led = target.load_json(run, "ledger.json")
     tools = [t for t in tools if ledger.stored_trust(led) == "own" or not TOOLS[t]["runs"]]  # external code: drop records that run code (lean-ctx stays: see TOOLS)
     spec = led.get("spec")
     spec_none = not isinstance(spec, dict) or spec.get("status") == "none"
     t = TIERS[tier]
-    fm, fe = cfg.get("finder_model", t["finder"][0]), cfg.get("finder_effort", t["finder"][1])
-    vm, ve = cfg.get("verifier_model", t["verifier"][0]), cfg.get("verifier_effort", t["verifier"][1])
-    lane_me = {"standards": (cfg.get("standards_model", STANDARDS_DEFAULT[0]), cfg.get("standards_effort", STANDARDS_DEFAULT[1]))}
+    off = host != "claude"  # no tier default off Claude Code: the host has no such model, so an unset one stays null
+    def pick(role, default):
+        d = (None, None) if off else default
+        return cfg.get(role + "_model", d[0]), cfg.get(role + "_effort", d[1])
+    fm, fe = pick("finder", t["finder"])
+    vm, ve = pick("verifier", t["verifier"])
+    lane_me = {"standards": pick("standards", STANDARDS_DEFAULT)}
     caps = {k: cfg.get(k, t[k]) for k in CAP_BOUNDS}
-    prefix = cfg.get("agent_prefix", DEFAULT_PREFIX)
-    agent = {lane: prefix + ":" + n for lane, n in LANE_AGENT.items()}
+    who = {"host": host}  # what hosts.py reads of plan.json
+    if "agent_prefix" in cfg:
+        who["agent_prefix"] = cfg["agent_prefix"]
+    wave = hosts.HOSTS[host][1]
     hint = cfg.get("nav_hint")
     lanes = [x for x in t["lanes"] if x != "sota" or sota is not False]
     if sota and "sota" not in lanes and tier != "lean":
@@ -553,17 +577,20 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     else:
         if not spec_none and "spec" not in lanes:  # the report must not show a clean Spec axis that never ran
             skipped.append({"what": "spec", "why": "tier " + tier})
+        name = lambda m: m or "the host's default model"
         # shortcut: only two distinct plain aliases prove different tiers; inherit or a full ID is unknown, upgrade
         # when a model registry ships.
         if "defects" in lanes:  # the lean tier runs no finder
-            if fm.lower() == vm.lower():
-                lost.append("verifier not on a different tier: finders and verifier both run on " + fm)
-            elif not {fm.lower(), vm.lower()} <= set(ALIASES):
+            if name(fm).lower() == name(vm).lower():
+                lost.append("verifier not on a different tier: finders and verifier both run on " + name(fm))
+            elif not {name(fm).lower(), name(vm).lower()} <= set(ALIASES):
                 lost.append("verifier tier not checked: finders run on %s, the verifier on %s; only distinct "
-                            "aliases are compared" % (fm, vm))
-        if lane_me["standards"][0].lower() == vm.lower():
-            lost.append("verifier not on a different tier: the Standards lane and the verifier both run on " + vm)
-        lost += _env_lost()
+                            "aliases are compared" % (name(fm), name(vm)))
+        if name(lane_me["standards"][0]).lower() == name(vm).lower():
+            lost.append("verifier not on a different tier: the Standards lane and the verifier both run on " + name(vm))
+        lost += hosts.HOSTS[host][3] if off else _env_lost()
+        if off and sota is False and "sota" in t["lanes"]:
+            skipped.append({"what": "sota", "why": "--no-sota"})
     if tier == "lean":  # the report must say which axes never ran
         skipped += [{"what": w, "why": "tier lean"} for w in ("defects", "spec") + (("sota",) if sota else ())
                     if not any(x["what"] == w for x in skipped)]
@@ -600,31 +627,34 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
         elif lane == "sota" and not inventory:
             skipped.append({"what": "sota", "why": "no dependency or import names in the change"})
         elif lane == "sota":
-            calls.append({"lane": lane, "axis": report.LANE_AXIS[lane], "agent": agent[lane], "model": fm, "effort": fe,
-                          "input": None, "shard": None,
-                          "prompt": "SOTA lane. " + ("Navigation preference: %s\n" % hint if hint else "") + "Inventory: " + json.dumps([{k: v for k, v in i.items() if k not in ("path", "line")}
-                                                                           for i in inventory], sort_keys=True, separators=(",", ":"))})
+            text = "SOTA lane. " + ("Navigation preference: %s\n" % hint if hint else "") + "Inventory: " + json.dumps(
+                [{k: v for k, v in i.items() if k not in ("path", "line")} for i in inventory], sort_keys=True, separators=(",", ":"))
+            calls.append({"lane": lane, "axis": report.LANE_AXIS[lane], "agent": hosts.agent(who, lane), "model": fm, "effort": fe,
+                          "input": None, "shard": None, "prompt": hosts.prompt(who, lane, text)})
         else:
             for sh in (shards if lane in ("defects", "standards") else None) or [None]:
                 path = os.path.join(sh["run"] if sh else run, "inputs", lane + ".md")
                 _put_nav(path, hint)
                 lm, le = lane_me.get(lane, (fm, fe))
-                calls.append({"lane": lane, "axis": report.LANE_AXIS[lane], "agent": "main-thread" if serial else agent[lane],
+                text = "%s lane%s. Input: %s" % (lane.capitalize(), ", shard %d" % sh["id"] if sh else "", path)
+                calls.append({"lane": lane, "axis": report.LANE_AXIS[lane], "agent": "main-thread" if serial else hosts.agent(who, LANE_AGENT[lane]),
                               "model": None if serial else lm, "effort": None if serial else le, "input": path,
                               "shard": sh["id"] if sh else None,
-                              "prompt": "%s lane%s. Input: %s" % (lane.capitalize(), ", shard %d" % sh["id"] if sh else "", path)})
+                              "prompt": text if serial else hosts.prompt(who, LANE_AGENT[lane], text)})
     ver = {"model": vm, "effort": ve}
-    doc = {"version": 1, "agent_prefix": prefix, "tier": tier, "mode": "serial" if serial else "parallel", "calls": calls,
-           "verifier": dict(ver, agent=prefix + ":verifier"),
-           "spec_verifier": dict(ver, agent=prefix + ":spec-verifier"),
-           "caps": dict(caps, wave_size=WAVE_SIZE),
-           "max_turns": dict(MAX_TURNS),
+    doc = {"version": 1, "agent_prefix": who.get("agent_prefix", "review-code"), "tier": tier, "mode": "serial" if serial else "parallel", "calls": calls,
+           "verifier": dict(ver, agent=hosts.agent(who, "verifier")),
+           "spec_verifier": dict(ver, agent=hosts.agent(who, "spec-verifier")),
+           "caps": dict(caps, wave_size=wave),
+           "max_turns": {} if off else dict(MAX_TURNS),
            "packs": [{"name": n, "path": os.path.join("inputs", "packs", n + ".md"), "files": f} for n, f in packs],
            "shards": shards, "skipped": skipped, "lost_guarantees": lost, "tools": sorted(tools),
            "lost_capabilities": ["%s: %s" % (t, TOOLS[t]["loss"]) for t in _selectable() if t not in tools],
            "sota_inventory": inventory, "preview": [], "confirm": tier == "deep" or tj["kind"] in ledger.WHOLE, "ai": ai,
            "effective_overrides": {k: v for k, v in sorted(cfg.items())  # the declared default is no override
                                    if k != "default_tier" or not (flag_tier or v == DEFAULT_TIER)}}
+    if off:  # absent for Claude Code, so its plan.json stays byte-identical
+        doc["host"] = host
     if nit:  # absent otherwise, so existing plan.json files stay byte-identical
         doc["nit"] = True
     if strict:  # gh#82: report.py lifts a verifier-re-derived inferred concern into a finding; serial mode ignores it there
@@ -639,12 +669,12 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     return {"status": "ok", "tier": tier, "mode": doc["mode"],
             "calls": [{k: c[k] for k in ("lane", "agent", "prompt", "model", "effort", "shard", "input") if k != "input" or serial}
                       for c in calls],  # SKILL steps 7 and 8 read these instead of plan.json
-            "wave_size": WAVE_SIZE, "verifier": doc["verifier"], "spec_verifier": doc["spec_verifier"], "skipped": skipped,
+            "wave_size": wave, "verifier": doc["verifier"], "spec_verifier": doc["spec_verifier"], "skipped": skipped,
             "lost_guarantees": lost, "lost_capabilities": doc["lost_capabilities"], "confirm": doc["confirm"],
             "preview": doc["preview"]}
 
 
-FLAGS = "[--sota|--no-sota] [--serial] [--ai] [--nit] [--strict] [--sweep]"  # the one flag list: _usage and the module docstring
+FLAGS = "[--sota|--no-sota] [--serial] [--ai] [--nit] [--strict] [--sweep] [--host %s]" % "|".join(hosts.HOSTS)  # the one flag list: _usage and the module docstring
 if __doc__:  # python -OO strips docstrings
     __doc__ = __doc__.replace("{FLAGS}", FLAGS)
 
@@ -663,6 +693,9 @@ def _parse(argv):
         if a == "--tier" and "tier" not in opts and i + 1 < len(argv) and argv[i + 1] in TIERS:
             opts["tier"] = argv[i + 1]
             i += 2
+        elif a == "--host" and "host" not in opts and i + 1 < len(argv) and argv[i + 1] in hosts.HOSTS:
+            opts["host"] = argv[i + 1]
+            i += 2
         elif a == "--tool" and i + 1 < len(argv) and argv[i + 1] in _selectable() and argv[i + 1] not in opts.get("tools", ()):
             opts.setdefault("tools", []).append(argv[i + 1])
             i += 2
@@ -677,10 +710,11 @@ def _parse(argv):
 def main(argv):
     try:
         run, opts = _parse(argv)
-        cfg = _read_config()
+        host = opts.get("host", "claude")
+        cfg = _read_config(host)
         tier = opts.get("tier") or cfg.get("default_tier", DEFAULT_TIER)
         out, rc = plan(run, tier, cfg, "tier" in opts, opts.get("sota"), opts.get("serial", False),
-                       opts.get("ai", False), opts.get("nit", False), opts.get("tools", ()), opts.get("strict", False), opts.get("sweep", False)), 0
+                       opts.get("ai", False), opts.get("nit", False), opts.get("tools", ()), opts.get("strict", False), opts.get("sweep", False), host), 0
     except target.Refuse as r:
         out, rc = {"status": "refuse", "reason": r.reason, "detail": r.detail}, 1
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as e:  # one JSON line, never a traceback
