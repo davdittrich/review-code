@@ -86,7 +86,7 @@ class Procedure(unittest.TestCase):
                          ["Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/fix.py %s *)" % v for v in ("begin", "plan", "report")])
 
     def test_steps_in_order(self):
-        steps = ["review-code:finder", "report.py ingest", "review-code:verifier", "report.py verdicts",
+        steps = ["Make one Agent call per call", "report.py ingest", "each entry of `verify_calls`", "report.py verdicts",
                  "repro.py run", "report.py render"]
         at = [self.text.find(s) for s in steps]
         self.assertNotIn(-1, at, dict(zip(steps, at)))
@@ -124,8 +124,8 @@ class Phase4Procedure(unittest.TestCase):
         self.flat = " ".join(self.text.split())
 
     def test_steps_in_order(self):
-        steps = ["target.py --stdin", "ledger.py build", "ledger.py trust", "plan.py plan", "review-code:finder",
-                 "report.py ingest", "review-code:verifier", "review-code:spec-verifier", "report.py verdicts",
+        steps = ["target.py --stdin", "ledger.py build", "ledger.py trust", "plan.py plan", "Make one Agent call per call",
+                 "report.py ingest", "each entry of `verify_calls`", "report.py verdicts",
                  "repro.py run", "report.py render"]
         at = [self.text.find(s) for s in steps]
         self.assertNotIn(-1, at, dict(zip(steps, at)))

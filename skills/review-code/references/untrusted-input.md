@@ -57,6 +57,7 @@ The skill asks once per run whether the code is the user's own. The first answer
 - On every kind `target.py` blanks clean, smudge and process drivers, so no configured filter driver (git-lfs included) runs there (limits below), and set `GIT_*_PATHSPECS` variables make the run refuse.
 - For working-tree kinds the change's own `.gitignore` decides which untracked files exist.
 - A lane can read host files by absolute path with Read, or with lean-ctx within its jail; lean-ctx's shell runs commands and reads further. The run directory is not a sandbox. Claude Code may inject helper tools into subagents and loads a checked-out head's CLAUDE.md; the ledger notes it.
+- On Codex and on Qwen Code's built-in agent, lanes have no tool list: an injected instruction can use every tool the host gives a subagent. The report says so. On Qwen Code, an agent file of the same name in the reviewed repository can replace a lane agent.
 - The trust gate is a choke point the orchestrator must call, not a sandbox.
 - The verifier's isolation from sibling candidates is instruction-level only: its task text is one handoff path and it is told never to open other handoff files, `candidates.json` or `verdicts.json`, but its Read, Glob and lean-ctx tools could reach them.
 - Reproduction has no network or filesystem isolation: the test can read host files by absolute path. Dependencies are not installed in the fresh worktree, and user-site packages and HOME-based configuration are not visible.
