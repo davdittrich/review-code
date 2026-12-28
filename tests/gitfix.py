@@ -1,4 +1,5 @@
 """Isolated-git fixture helpers shared by the test modules."""
+import atexit
 import contextlib
 import hashlib
 import json
@@ -29,6 +30,7 @@ def env():
 
 
 _env = env
+_TEMP = tempfile.gettempdir()  # read before a test moves it (isolated)
 
 
 def run(argv, cwd, env=None):
@@ -109,17 +111,61 @@ def isolated(tmpdir):
                 os.environ[k] = v
 
 
+def _startup(e):
+    """The settings that Python reads only when it starts."""
+    return {k: v for k, v in e.items() if k.startswith(("PYTHON", "LC_", "LANG"))}
+
+
+class _Warm:
+    """One warm.py process: run() is subprocess.run for a skill script, without the start of Python and its imports."""
+
+    def __init__(self):
+        self.startup = _startup(os.environ)
+        self.dir = tempfile.TemporaryDirectory(dir=_TEMP)
+        self.stdio = [os.path.join(self.dir.name, n) for n in ("in", "out", "err")]
+        self.p = subprocess.Popen([sys.executable, os.path.join(paths.HERE, "warm.py"), paths.SCRIPTS],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        atexit.register(self.close)
+
+    def close(self):
+        self.p.communicate()
+        self.dir.cleanup()
+
+    def run(self, argv, cwd, e, stdin):
+        for name, data in zip(self.stdio, (stdin, b"", b"")):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(name)  # a process that an earlier call left behind keeps its own file
+            with open(name, "wb") as fh:
+                fh.write(data)
+        self.p.stdin.write(json.dumps({"argv": argv, "cwd": os.path.abspath(cwd), "env": e, "stdio": self.stdio}).encode() + b"\n")
+        self.p.stdin.flush()
+        status = int(self.p.stdout.readline())
+        out, err = (open(n, "rb") for n in self.stdio[1:])
+        with out, err:
+            return -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status), out.read(), err.read()
+
+
+_warm = None
+
+
 def cli(script, args, cwd, tmp, stdin=b"", extra=None):
     """Run a skill script in an isolated env; stdin may be str or bytes. Returns (rc, stdout, stderr)."""
+    global _warm
     e = env()
     e["TMPDIR"] = tmp
     e["REVIEW_CODE_STATE_HOME"] = state(tmp)
     e.update(extra or {})
     if isinstance(stdin, str):
         stdin = stdin.encode("utf-8")
-    p = subprocess.run([sys.executable, os.path.join(paths.SCRIPTS, script)] + args, cwd=cwd, env=e, input=stdin,
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8")
+    argv = [os.path.join(paths.SCRIPTS, script)] + args
+    if _warm is None and hasattr(os, "fork"):
+        _warm = _Warm()
+    if _warm and _startup(e) == _warm.startup:
+        rc, out, err = _warm.run(argv, cwd, e, stdin)
+    else:
+        p = subprocess.run([sys.executable] + argv, cwd=cwd, env=e, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        rc, out, err = p.returncode, p.stdout, p.stderr
+    return rc, out.decode("utf-8"), err.decode("utf-8")
 
 
 def nested_reads_as_corrupt(case, path, call):
