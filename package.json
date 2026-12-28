@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "pi": {
+    "skills": [
+      "./skills"
+    ],
+    "subagents": {
+      "agents": [
+        "./agents-pi"
+      ]
+    }
+  }
+}

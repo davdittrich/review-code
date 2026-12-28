@@ -209,7 +209,7 @@ class Verdicts(BigRun):
 
     def test_the_verifier_prompts_state_the_refutation_and_quote_rules(self):  # gh#27
         for name in ("verifier", "spec-verifier"):
-            with open(os.path.join(os.path.dirname(paths.HERE), "agents", name + ".md"), encoding="utf-8") as fh:
+            with open(os.path.join(paths.AGENTS, name + ".md"), encoding="utf-8") as fh:
                 text = " ".join(fh.read().split())
             for need in ("any file", "shared", "repaired"):
                 self.assertIn(need, text, name)

@@ -112,6 +112,7 @@ from typing import NamedTuple
 from urllib.parse import quote, urlsplit
 
 import capture
+import hosts
 import ledger
 import nit
 import sanitize
@@ -1274,22 +1275,23 @@ def status(run):
             "confirmed": sorted(i for i, v in ver.items() if v.get("verdict") == "confirmed" and v.get("cites"))}
 
 
-def _batches(queue, hand, prefix="review-code"):
+def _batches(queue, hand, plan=None):
     """verify_calls: queue ids grouped by (agent, shard), at most VERIFY_BATCH per call. Each call pays a fixed start
     (about 9k tokens in a lean setup, 29k measured here), so a shard's ids share calls; within one, ids of a path stay
     together in queue order, and a refuted verdict still needs a cite no other refuted id uses (review-code-8dt). The prompt
-    lists absolute handoff paths."""
-    groups = {}
+    lists absolute handoff paths.
+    `plan` is plan.json, whose host names the verifier agent and its prompt (hosts.py)."""
+    plan, groups = plan or {}, {}
     for c in queue:
-        agent = "%s:%sverifier" % (prefix, "spec-" if c["axis"] == "spec" else "")
-        groups.setdefault((agent, c.get("shard")), []).append(c)
+        role = "spec-verifier" if c["axis"] == "spec" else "verifier"
+        groups.setdefault((role, c.get("shard")), []).append(c)
     out = []
-    for (agent, _), cs in groups.items():
+    for (role, _), cs in groups.items():
         ids = [c["id"] for c in sorted(cs, key=lambda c: c["path"])]  # stable: queue order within a path
         for i in range(0, len(ids), VERIFY_BATCH):
             chunk = ids[i:i + VERIFY_BATCH]
-            out.append({"batch": len(out) + 1, "agent": agent, "ids": chunk, "prompt": "Verify. Handoffs:\n" + "\n".join(
-                os.path.join(os.path.abspath(hand), x + ".md") for x in chunk)})
+            text = "Verify. Handoffs:\n" + "\n".join(os.path.join(os.path.abspath(hand), x + ".md") for x in chunk)
+            out.append({"batch": len(out) + 1, "agent": hosts.agent(plan, role), "ids": chunk, "prompt": hosts.prompt(plan, role, text)})
     return out
 
 
@@ -1644,7 +1646,7 @@ def _ingest(run, text, lane, shard):
     _put(os.path.join(run, "candidates.json"), json.dumps(
         {"candidates": cands, "dropped": dropped, "inspected": [a for n in sorted(lanes) for a in lanes[n]["inspected"]],
          "lanes": lanes, "lane_state": state, "merged": merged, "doomed_ids": sorted(doomed),
-         "verify_calls": _batches(queue, hand, _plan(run).get("agent_prefix", "review-code"))}, sort_keys=True, indent=2))
+         "verify_calls": _batches(queue, hand, _plan(run))}, sort_keys=True, indent=2))
     return {"status": "ok", "ids": [c["id"] for c in queue if c["axis"] != "spec"],
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "dropped": dropped, "handoff": hand,
             "lanes": state, "merged": merged, "repaired": repaired, "dispositions": disp,
@@ -1932,10 +1934,11 @@ def _build(run):
             reason = "cites-dropped-wire-token; " + reason
         origin = "existing" if whole else "introduced" if any(
             n in added.get(c["path"], ()) for n in range(c["line"], c["end_line"] + 1)) else "pre-existing"
-        sev = SEVERITIES[max(SEVERITIES.index(c["severity"]), SEVERITIES.index(_cap("traced" if lifted else cls, c["category"])),
-                             SEVERITIES.index(CEILING.get(c["category"], SEVERITIES[0])))]
+        given = max(SEVERITIES.index(c["severity"]), SEVERITIES.index(CEILING.get(c["category"], SEVERITIES[0])))
+        sev = SEVERITIES[max(given, SEVERITIES.index(_cap("traced" if lifted else cls, c["category"])))]
+        keep = SEVERITIES[given] if serial else sev  # serial: nothing else checks it, so the evidence cap must not hide it (gh#104)
         # VERI-05; Blocking and Required stay (VERI-06); a cut id never got a verdict, so it shows as verifier-cap
-        if origin == "pre-existing" and sev in SEVERITIES[2:] and c["id"] not in capped:
+        if origin == "pre-existing" and keep in SEVERITIES[2:] and c["id"] not in capped:
             dropped["do_not_flag"] += 1
             continue
         items.append(dict({k: x for k, x in c.items() if k != "downgraded"}, severity=sev, evidence=cites, evidence_class=cls, score=SCORE[cls],

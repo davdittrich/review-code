@@ -6,7 +6,7 @@ description: >
   audited, or asks what is wrong with a change, even without the word review; also to post the
   findings to a PR or fix them.
 license: MIT
-compatibility: Claude Code >= 2.1.292 (provisional); git; python3 >= 3.9; gh for pull request reading and posting; glab for merge request reading and posting
+compatibility: Claude Code >= 2.1.292 (provisional); git; python3 >= 3.9; gh for pull request reading and posting; glab for merge request reading and posting; other hosts in README
 argument-hint: "[target]"
 allowed-tools:
   - Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/target.py *)
@@ -79,6 +79,8 @@ nits-only pass. Detail: `references/lanes.md`.
 
 ## Procedure
 
+First: if your tool list has no tool named `Agent` (exact case), read `references/hosts.md` before step 1.
+
 Follow the steps in order. Ask each question at most once per run. Edit files only through the fixer in step 12, post only through step 11, and run target code only in steps 9 and 12.
 
 1. Target. Remove these words from the user's words and remember them: `--json` and `--sarif` (step 10),
@@ -118,7 +120,7 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
    Rubrics: repeat `--rubric <path>`.
 3. Questions, before reading any run-dir file. When step 2's
    stdout has `asked` true, skip to step 4. When `--own` or `--external` was removed in step 1, run
-   `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py trust set own --run <run>` without asking (`external` for `--external`), appending `--flag` so the answer is recorded as flag-supplied (`source` "flag" in later stdout), and go to step 4. Otherwise make one AskUserQuestion call holding the trust question ("Is this your own code,
+   `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py trust set own --run <run>` without asking (`external` for `--external`), appending `--flag` so the answer is recorded as flag-supplied (`source` "flag" in later stdout), then go to Spec finder. Otherwise make one AskUserQuestion call holding the trust question ("Is this your own code,
    or an external or untrusted change?", options "My own code" and "External or untrusted code"); the
    spec is never asked for: the build already took it from PR or MR text, closing issues, issues named as `owner/repo#N` or by GitHub or GitLab issue URL (fetched with `gh` or `glab`; other trackers are listed unfetched), bd tickets named in the
    commit messages, decision records (every prose file under an `adr`, `adrs`, `decisions` or `architecture-decisions`
@@ -129,11 +131,11 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
    named in their words re-runs the build as `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py build --run <run> --spec -` with the path as
    the single line of a here-document on stdin (stdin rule); the script reads only files inside
    the repository (any other path is refused as `bad-spec`: ask the user to copy the file into the
-   repository). Spec finder: when `spec_status` is `none` or the build printed `adr_only` (only decision records were found), and the Agent tool is available, make one Agent call,
+   repository). Spec finder: when `spec_status` is `none` or the build printed `adr_only` (only decision records were found), and you have a tool that starts a subagent, make one Agent call,
    `subagent_type` `review-code:spec-finder`, `model` `haiku`, `effort` `high`, `prompt` exactly
    `Spec finder. Input: <run>/inputs/spec-find.md`, and a short `description`. It names spec files by content.
-   Re-run the build as `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py build --run <run> --found -` with the `path`
-   value of every reply line that starts with `[` as one line of a here-document on stdin (stdin rule). State the new `spec_status`. When it is still `none`, the Spec axis is
+   Re-run the build as `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py build --run <run> --found -` with every
+   reply line that starts with `[` in a here-document on stdin (stdin rule). State the new `spec_status`. When it is still `none`, the Spec axis is
    stated as skipped (no spec found).
 4. Context report, after trust is recorded. Run `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py context --run <run>`
    (do not read `target.json` or `ledger.json`). State each `excluded`
@@ -143,7 +145,7 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
    `hidden_text` and `hidden_chars` entry (file, line, kind, length or codepoints, `signal` when set; `name: true` marks a file name; never guess the
    payload) as a note, not a finding: hidden content in a change; report each `hidden_routine` entry as one line (file, count of routine hidden spans removed, `added` of them added by the change). `signal` says why a span matters
    (`assistant`, `encoded`, `url`, `markup`, `long`); `provenance` (`added` by the change, `touched` for a changed file with no diff) is kept apart and does not list a span singly. All three list changed files only.
-5. Plan. If the Agent tool is unavailable, plan in serial mode: add `--serial` below. Run `plan.py` with
+5. Plan. If you have no tool that starts a subagent, by any name, plan in serial mode: add `--serial` below. Run `plan.py` with
    only fixed literals as arguments: `--tier lean|quick|standard|deep` for a tier flag, `--sota` or
    `--no-sota`, `--serial`, `--ai`, `--nit`, `--strict`, `--sweep`, each only when step 1 removed that flag, and `--tool codegraph` and `--tool lean-ctx` for each such MCP server the session has. The plugin settings go on
    stdin, one `key=value` line each:
@@ -174,8 +176,7 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
    nesting-depth error): follow `references/lanes.md` Serial mode instead of the Agent calls of
    steps 7 and 8; it covers that re-plan. Parallel mode (`mode` is `parallel`): take the calls in
    order, in waves of at most `wave_size`. Make one Agent call per call with `subagent_type` the
-   call's `agent` (`review-code:finder` for defects, `review-code:standards`, `review-code:spec`,
-   `review-code:sota`), `prompt` its `prompt` exactly, `model` its `model`, `effort` its `effort` and a short
+   call's `agent`, `prompt` its `prompt` exactly, `model` its `model`, `effort` its `effort` and a short
    `description`. Fan-out rule: issue all calls of a wave in one message; wait until every call of the wave has returned or notified completion before the next step. Retry once, alone, a call the harness failed or refused (report a user denial); after a concurrent-limit error halve the wave (min 1).
    Agent calls may answer "launched" first and deliver the reply later as a notification: do not poll
    or message the agent. When the wave is done, run `python3 ${CLAUDE_SKILL_DIR}/scripts/report.py status --run <run>`: a call whose lane (`lane`, or `lane@shard` with a shard) is in `missing_lanes` (or `status` refuses `no-candidates`: none is ingested) is not ingested. A call in `missing_lanes` whose Agent result gave an agentId but no usable reply (the harness note says the agent
@@ -199,7 +200,7 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
    The step is done when `status` lists no `missing_lanes` and its `rejected_total` is 0. Otherwise `<run>/rejected/<lane>.txt` holds each rejected line with its failing check (`quote` must be a whitespace-normalised substring of the cited lines, and a quote cited at the wrong line, or past the end of the file, is moved to the one nearest place the file holds it, never when two are equally near; `rule` must be 3 to 500 characters with at least 3 words and occur, whitespace-normalised, with Markdown emphasis and link syntax ignored and on word boundaries, in the named `conventions/` file): resume the agent of that call (SendMessage to the agentId of its Agent launch result), quote those lines (a row ending `index <i>` holds no line: name <i>, its JSON line number, word count), ask for its full corrected reply, and ingest that reply with the same flags (an ingest replaces its lane; a reply with findings but no `inspected` line for a lane that is already complete is refused `no-inspected-line`: the lane is kept, the refusal counts as a try). Make at most 2 tries per lane: the tries so far are `attempts` for that lane in `status` (the script counts every ingest); then tell the user now the exact count of lines still lost per lane. `lost` in `status` is every line any ingest dropped and no later ingest of its lane recovered, kept until the run is discarded: relay it, the report stays at Needs discussion while it is nonzero, even when a retry left the lines out. A line moves from `lost` to `recovered` when a later ingest of its lane carries a finding with the same path, category and quote; a lost line with no path, category and quote (unparseable) has no identity to match, so it counts as recovered once a complete retry of its lane loses no such line again (a heuristic: it may have dropped the finding). When a lane's ingest prints a nonzero `inspected_unmatched` (inspected entries that name no pinned file), tell the user the count and lane in one line; it is not a rejection and does not change the verdict. Never open `inputs/spec.md` or read PR, MR, issue
    or commit text except history files.
 8. Verify. Run `python3 ${CLAUDE_SKILL_DIR}/scripts/report.py status --run <run>` and use its stdout (read-only). When `missing_lanes` is not empty, stop and state them. When `blocked` is `lane-retry-open`, `verify_calls` is empty: a lane still has rejected lines and a try left, so finish step 7's retry first (a verdict stored earlier makes that ingest refuse `late-reply`). Parallel mode: for
-   each entry of `verify_calls` make one Agent call, `subagent_type` the entry's `agent` (`review-code:verifier`, or `review-code:spec-verifier` for Spec ids), and the `prompt` is exactly the entry's
+   each entry of `verify_calls` make one Agent call, `subagent_type` the entry's `agent`, and the `prompt` is exactly the entry's
    `prompt`; `model` and `effort` come from step 5's `verifier`, or `spec_verifier` for the spec agent. Issue them in waves as in step 7, with the same fan-out and retry rules. After the waves run `status` again; a call whose `batch` is in `missing_batches` is not stored. For each such call run
    `python3 ${CLAUDE_SKILL_DIR}/scripts/report.py verdicts --run <run> --batch <batch> --agent <agentId>` (the entry's `batch`; the agentId of that Agent launch result). On any `--agent` refusal (as in step 7) pass every reply line that starts with `[`, per Agent call, to the same command without `--agent`, in a
    `REVIEW_VERDICTS` here-document, as in step 7: one verdicts call per entry; the batches add up (`confirmed`, `refuted` and `unverifiable` in stdout are cumulative over all stored batches, as `cumulative` says; `batch_ids` is this call's own), a repeat of a batch replaces only that batch, and ids outside the batch are ignored. The step is done when `missing_batches` and `no_verdict` are empty, or a call failed its retry (it stays in `missing_batches`): say its ids are unverified; go on (Needs discussion). For each batch in `rejected_batches` and each id in `no_verdict`, recover as in step 7 with the verifier agent of that batch (ingest its full corrected reply with the same `--batch`); the tries are `attempts` of `batch-<batch>` in `status`; after 2 tries tell the user that moment the exact ids still unverified. Skip this step when `ids` and `spec_ids` are empty.

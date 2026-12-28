@@ -62,7 +62,7 @@ class GitCallers(unittest.TestCase):
     def test_churn_counts_a_non_utf8_path(self):  # plan._churn
         r = self.repo()
         gitfix.commit(r, {NAME: "1\n2\n"}, "add")
-        with mock.patch.object(plan, "CHURN_DAYS", 100000):
+        with mock.patch.object(plan, "CHURN_DAYS", 3650):
             self.assertEqual(plan._churn(r, {NAME}), {NAME: 2})
 
     def test_checkout_root_finds_a_worktree_whose_path_is_non_utf8(self):  # target._checkout_root

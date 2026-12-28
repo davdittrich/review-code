@@ -25,6 +25,7 @@ import signal
 import stat
 from typing import List, Optional, Tuple
 
+import hosts
 import ledger
 import report
 import repro
@@ -51,7 +52,7 @@ RECOVERABLE = ("reverted-tests", "reverted-too-large", "reverted-timeout", "reve
 HALTING = ("reverted-violation", "reverted-interrupt", "tampered")  # the tree can no longer be trusted: the run stops
 REVERTED = RECOVERABLE + HALTING  # every failed outcome; all are restored except tampered, which leaves the tree as found
 STDOUT_KEYS = ("status", "reason", "detail", "digest", "apply", "protected", "test_files", "skipped", "id", "brief", "path", "line", "model",
-               "effort", "agent", "seal", "outcome", "exit", "tail", "fixed", "reverted", "declined", "halted", "verified", "not_reached")
+               "effort", "agent", "prompt", "seal", "outcome", "exit", "tail", "fixed", "reverted", "declined", "halted", "verified", "not_reached")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 USAGE = ("usage: fix.py plan --run DIR [--fix-tests] (test command on stdin, one word per line) | baseline --run DIR --digest HEX | "
          "begin --run DIR | finish --run DIR --seal HEX --status applied|declined [--code CODE] [--line N] | "
@@ -282,13 +283,14 @@ def _undo(run: str, key: str, repo: str, writes: dict, head: List[str], idx: Lis
     idx lists paths whose index entry returns to HEAD, head lists tracked paths git restores from HEAD (index and
     tree), stray lists new untracked paths that move into the quarantine."""
     top = os.path.realpath(repo)
+    env = target.index_env(repo, _fixdir(run)) if idx or head else {}
     _quarantine(run, key, repo, list(writes) + head, False)
     for rel, (data, mode) in writes.items():
         _restore(os.path.join(top, rel), data, mode)
     if idx:
-        target.git_bytes(["restore", "--source=HEAD", "--staged", "--"] + idx, repo)
+        target.git_bytes(["restore", "--source=HEAD", "--staged", "--"] + idx, repo, env=env)
     if head:
-        target.git_bytes(["restore", "--source=HEAD", "--staged", "--worktree", "--"] + head, repo)
+        target.git_bytes(["restore", "--source=HEAD", "--staged", "--worktree", "--"] + head, repo, env=env)
     _quarantine(run, key, repo, stray, True)
 
 
@@ -413,6 +415,7 @@ def plan(run: str, words: List[str], fix_tests: bool = False) -> dict:
     cmd_files = {os.path.normpath(w) for w in words if not os.path.isabs(w)}
     entries, skipped = [], []
     known = fix_tests and {e["file"] for e in target.load_json(run, "ledger.json").get("tests", []) if isinstance(e, dict)} | set(tj["included"])
+    off = hosts.off_claude(_review_plan(run))  # the tier pairs name Claude models: null off Claude Code
     found = report.build(run)["findings"]
     for f in found:
         fix_text = f.get("fix")
@@ -439,7 +442,7 @@ def plan(run: str, words: List[str], fix_tests: bool = False) -> dict:
         e["protected"] = _protected(f["path"])  # the riskiest edits: flagged in the preview, not refused
         e["test_file"] = judges  # only reachable with --fix-tests: flagged and counted like a protected path
         e["line"], e["end_line"] = line, line + (f["end_line"] - f["line"])
-        e["model"], e["effort"] = _tier(e)
+        e["model"], e["effort"] = (None, None) if off else _tier(e)
         entries.append(e)
     if not entries:
         counts = {}
@@ -455,9 +458,9 @@ def plan(run: str, words: List[str], fix_tests: bool = False) -> dict:
     if _elsewhere(tj):
         text.append("checkout: " + _e(repo) + " (edits and tests run here)")
     for k, e in enumerate(entries, 1):
-        text.append("%d/%d %s %s:%d %s %s %s %s/%s%s%s" % (k, len(entries), e["id"], _e(e["path"]), e["line"],
-                                                        e["severity"], e["category"], e["origin"], e["model"],
-                                                        e["effort"], " protected path" if e["protected"] else "",
+        text.append("%d/%d %s %s:%d %s %s %s %s%s%s" % (k, len(entries), e["id"], _e(e["path"]), e["line"],
+                                                        e["severity"], e["category"], e["origin"],
+                                                        "%s/%s" % (e["model"], e["effort"]) if e["model"] else "host default", " protected path" if e["protected"] else "",
                                                         " test file" if e["test_file"] else ""))
         for label in ("title", "fix"):
             rows = ["derived by fixer: no fix text"] if label == "fix" and e["derived"] else \
@@ -510,12 +513,12 @@ def baseline(run: str, digest: str) -> dict:
     return {"status": "ok"}
 
 
-def _fixer_agent(run: str) -> str:
-    """<agent_prefix>:fixer, the prefix recorded in the run's plan.json (review-code without one)."""
+def _review_plan(run: str) -> dict:
+    """The review's <run>/plan.json ({} without one): its host and agent_prefix name the fixer (hosts.py)."""
     try:
-        return target.load_json(run, "plan.json").get("agent_prefix", "review-code") + ":fixer"
+        return target.load_json(run, "plan.json")
     except target.Refuse:
-        return "review-code:fixer"
+        return {}
 
 
 def begin(run: str) -> dict:
@@ -560,8 +563,10 @@ def begin(run: str) -> dict:
         target.write_private(os.path.join(fd, e["id"] + ".md"), "\n".join(brief) + "\n")
         st["in_flight"] = {"id": e["id"], "path": e["path"], "mode": stat.S_IMODE(os.stat(real).st_mode)}
         _save(run, st)
-        return {"status": "ok", "id": e["id"], "brief": os.path.join(fd, e["id"] + ".md"), "path": e["path"],
-                "line": line, "model": e["model"], "effort": e["effort"], "agent": _fixer_agent(run), "seal": _seal(run, e["id"])}
+        path, review = os.path.join(fd, e["id"] + ".md"), _review_plan(run)
+        return {"status": "ok", "id": e["id"], "brief": path, "path": e["path"],
+                "line": line, "model": e["model"], "effort": e["effort"], "agent": hosts.agent(review, "fixer"),
+                "prompt": hosts.prompt(review, "fixer", path), "seal": _seal(run, e["id"])}
     _save(run, st)
     return {"status": "done"}
 

@@ -1,0 +1,4 @@
+{
+  "name": "review-code",
+  "description": "Code review skill whose findings carry file:line evidence and an evidence class."
+}

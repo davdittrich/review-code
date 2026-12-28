@@ -217,7 +217,7 @@ class CoChange(Sib):
         history(self.repo, 3, 2)
         _, led = self.edit()
         self.assertIn("c.py changed with o.py", led["siblings"][0]["how"])
-        with open(os.path.join(ROOT, "agents", "standards.md"), encoding="utf-8") as fh:
+        with open(os.path.join(paths.AGENTS, "standards.md"), encoding="utf-8") as fh:
             prompt = fh.read()
         self.assertIn("`<file> changed with <other>`", prompt)
         self.assertNotIn("usually changes with", prompt)

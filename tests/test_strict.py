@@ -84,7 +84,7 @@ class Strict(StrictBase):
 
     def test_the_verifier_agents_are_told_what_a_strict_line_means(self):
         for name in ("verifier.md", "spec-verifier.md"):
-            with open(os.path.join(ROOT, "agents", name), encoding="utf-8") as fh:
+            with open(os.path.join(paths.AGENTS, name), encoding="utf-8") as fh:
                 text = fh.read()
             self.assertIn("`strict:`", text, name)
             self.assertIn(report.STRICT_PREFIX, text, name)

@@ -12,6 +12,16 @@
   "author": {
     "name": "davdittrich"
   },
+  "agents": [
+    "./skills/review-code/agents/finder.md",
+    "./skills/review-code/agents/standards.md",
+    "./skills/review-code/agents/spec.md",
+    "./skills/review-code/agents/sota.md",
+    "./skills/review-code/agents/verifier.md",
+    "./skills/review-code/agents/spec-verifier.md",
+    "./skills/review-code/agents/spec-finder.md",
+    "./skills/review-code/agents/fixer.md"
+  ],
   "userConfig": {
     "finder_model": {
       "type": "string",

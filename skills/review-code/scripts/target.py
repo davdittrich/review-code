@@ -74,6 +74,125 @@ def require_utf8(texts, reason: str, detail: str) -> None:
 _NO_FILTERS: dict = {}  # cwd -> its GIT_CONFIG_* entries (_no_filters); cleared after an outside command (repro._execute)
 
 
+def _uid() -> int:
+    return getattr(os, "getuid", int)()
+
+
+def _private_path() -> str:
+    return os.path.join(tempfile.gettempdir(), "review-code-%d" % _uid())
+
+
+def _plain_rev_path(cwd: str, *args: str) -> Optional[str]:
+    """One rev-parse path, or None when git fails. Not through _run: that calls _env, which needs _objects first."""
+    p = subprocess.run(_GIT + ["rev-parse", *args], cwd=cwd,
+                       env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0"),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out = os.fsdecode(p.stdout)
+    return None if p.returncode != 0 else out[:-1] if out.endswith("\n") else out
+
+
+def _private_root(cwd: str, create: bool = False) -> Optional[str]:
+    """<temp>/review-code-<uid>, used when the git directory is read-only: a real 0700 directory of this user, or None."""
+    temp = os.path.realpath(tempfile.gettempdir())
+    if temp == os.path.realpath(os.curdir):  # no temp folder is writable: gettempdir fell back to the current directory
+        return None
+    top = _plain_rev_path(cwd, "--show-toplevel")
+    if top and os.path.join(temp, "").startswith(os.path.join(os.path.realpath(top), "")):  # never write into the working tree
+        return None
+    root = _private_path()
+    if create:
+        try:
+            os.mkdir(root, 0o700)
+        except OSError:  # it exists, or the temp folder is read-only too: the check below decides
+            pass
+    try:
+        st = os.lstat(root)
+    except OSError:
+        return None
+    return root if stat.S_ISDIR(st.st_mode) and st.st_uid == _uid() and not st.st_mode & 0o077 else None
+
+
+def _run_base(root: Optional[str]) -> str:
+    """<private root>/review-code, or Refuse when there is no private root."""
+    if root is None:
+        raise Refuse("run-dir-unwritable", "the git directory is read-only and %s cannot be used as a private folder: "
+                     "remove it, set TMPDIR, or allow writes to the git directory" % _private_path())
+    base = os.path.join(root, "review-code")
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    return base
+
+
+_OBJECTS: dict = {}  # cwd -> (object-folder env entries, private folder or None); None: read-only and no private folder
+
+
+def _objects(cwd: str) -> Optional[dict]:
+    """A repository whose object folder is read-only stores new objects in the private folder. A writable one reads that
+    folder too, when it exists, so a step outside the sandbox still finds what a step inside it stored."""
+    if cwd not in _OBJECTS:
+        _OBJECTS[cwd] = _find_objects(cwd)
+    env, private = _OBJECTS[cwd] or (None, None)
+    if private:
+        try:
+            os.utime(private)  # it ages from its last use
+        except OSError:
+            pass
+    return env
+
+
+def _find_objects(cwd: str) -> Optional[tuple]:
+    objects = _plain_rev_path(cwd, "--git-path", "objects")
+    if objects is None:
+        return {}, None
+    real = os.path.abspath(os.path.join(cwd, objects))
+    readonly = not os.access(real, os.W_OK)
+    root = _private_root(cwd, create=readonly)
+    if root is None:
+        return None if readonly else ({}, None)
+    private = os.path.join(root, "review-code", "objects")
+    try:
+        # unused past the retention period, so no kept run needs it; removed here, before anything is stored in it
+        if os.lstat(private).st_mtime < time.time() - RETENTION_DAYS * 86400:
+            shutil.rmtree(private, ignore_errors=True)
+    except OSError:
+        pass
+    if readonly:
+        os.makedirs(private, mode=0o700, exist_ok=True)
+    elif not os.path.isdir(private):
+        return {}, None
+    alt = real if readonly else private
+    if os.pathsep in alt or alt.startswith('"'):
+        alt = os.fsdecode(_c_quoted(alt))  # git splits the list at os.pathsep and unquotes a C-quoted entry
+    theirs = os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+    env = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": alt + (os.pathsep + theirs if theirs else "")}
+    if readonly:
+        env["GIT_OBJECT_DIRECTORY"] = private
+    return env, private
+
+
+def _own(cwd: str) -> dict:
+    """Env overrides of a call that stores objects: a writable repository stores them all itself, never leaning on the
+    private folder. A read-only one with no private folder cannot store them."""
+    env = _objects(cwd)
+    if env is None:
+        _run_base(None)
+    if not env or "GIT_OBJECT_DIRECTORY" in env:
+        return {}
+    return {"GIT_ALTERNATE_OBJECT_DIRECTORIES": os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")}
+
+
+def index_env(cwd: str, scratch: str) -> dict:
+    """Env overrides of a call that rewrites the index (`git restore --staged`). A read-only git directory cannot take
+    the index lock, and nothing can stage there, so the call gets a copy of the index in `scratch` (gh#105)."""
+    real = os.path.join(cwd, _rev_path("--git-path", cwd, "index"))
+    if os.access(os.path.dirname(real), os.W_OK):  # git makes index.lock beside the index
+        return {}
+    copy = os.path.join(scratch, "index")
+    st = os.stat(real)
+    shutil.copyfile(real, copy)
+    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))  # a newer mtime would let git take a racy entry for unchanged
+    return {"GIT_INDEX_FILE": copy}
+
+
 def _env(cwd: str) -> dict:
     """The env of every git call: no prompt, no index write and no filter program, whichever script calls (rooc)."""
     if cwd not in _NO_FILTERS:
@@ -83,7 +202,7 @@ def _env(cwd: str) -> dict:
         except BaseException:
             del _NO_FILTERS[cwd]
             raise
-    return dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", **_NO_FILTERS[cwd])
+    return dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", **_NO_FILTERS[cwd], **(_objects(cwd) or {}))
 
 
 NET_TIMEOUT = 300  # seconds per ls-remote or fetch; shortcut: one bound for both, split it if large fetches hit it
@@ -306,12 +425,19 @@ def _prune(base: str) -> None:
 
 
 def new_run_dir(cwd: str) -> str:
-    """Mode 0700 directory under the git dir: a lane's Read tool cannot read $TMPDIR (probe A3)."""
-    base = _rev_path("--git-path", cwd, "review-code")
-    base = os.path.join(cwd, base)
-    os.makedirs(base, mode=0o700, exist_ok=True)
-    _prune(base)
-    return tempfile.mkdtemp(prefix="review-code.", dir=base)
+    """Mode 0700 directory under the git dir: a lane's Read tool cannot read $TMPDIR (probe A3). A read-only git
+    dir (gh#105) puts it in the private temp folder instead."""
+    def make(base: str) -> str:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        _prune(base)
+        return tempfile.mkdtemp(prefix="review-code.", dir=base)
+
+    try:
+        return make(os.path.join(cwd, _rev_path("--git-path", cwd, "review-code")))
+    except OSError as e:
+        if e.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+            raise
+    return make(_run_base(_private_root(cwd, create=True)))
 
 
 def _split(raw: bytes) -> List[str]:
@@ -553,7 +679,7 @@ def _fetch(remote: str, refspecs: List[str], cwd: str) -> None:
     rc, _, _ = _run(["-c", "transfer.fsckObjects=true",  # a tree naming `..` or `.git` is refused
                      "-c", "maintenance.auto=false", "-c", "gc.auto=0",  # no repack/prune of the user's objects
                      "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=",
-                     "--", remote] + refspecs, cwd, net=True)
+                     "--", remote] + refspecs, cwd, env=_own(cwd), net=True)
     if rc != 0:
         raise Refuse("fetch-failed", "git could not fetch the pull request objects")
 
@@ -1067,7 +1193,7 @@ def _write_index_tree(top: str, env: dict, records: bytes) -> str:
     """Load `records` (-z --index-info lines) into the index file `env` names, then write-tree it; no records, no load."""
     if records:
         git_bytes(["update-index", "-z", "--index-info"], top, env=env, stdin=records)
-    return git(["write-tree"], top, env=env).strip()
+    return git(["write-tree"], top, env=dict(env, **_own(top))).strip()
 
 
 def _write_diff(path: str, plan: dict, names: List[str], narrow: bool, kind: str, top: str,
@@ -1197,7 +1323,7 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
                              else imode.get(p) or idxmode.get(p, "100644"), src))
             if srcs:
                 oids = git(["hash-object", "-w", "--no-filters", "--stdin-paths"], top,
-                           stdin=b"".join(_c_quoted(s) + b"\n" for _, _, s in srcs)).split()
+                           stdin=b"".join(_c_quoted(s) + b"\n" for _, _, s in srcs), env=_own(top)).split()
                 if len(oids) != len(srcs):
                     raise Refuse("bad-ref", "a git command failed")
                 blobs = {p: "%s %s" % (mode, oid) for (p, mode, _), oid in zip(srcs, oids)}
@@ -1429,6 +1555,7 @@ def _parse_cli(argv: List[str]) -> tuple:
 
 def main(argv: List[str], cwd: Optional[str] = None) -> int:
     cwd = cwd or os.getcwd()
+    _OBJECTS.clear()  # before the first git call, so a stale private folder is seen as stale
     try:
         try:
             git(["rev-parse", "--show-toplevel"], cwd)

@@ -1326,7 +1326,7 @@ class ShardsPinnedStat(ShardBase):
             with open(os.path.join(self.repo, p), "a") as fh:
                 fh.write(BIG * 100)  # the checkout now weighs 6010 bytes a file, the pin 10
         import plan as mod
-        with mock.patch.object(mod, "CHURN_DAYS", 10 ** 5):  # the fixture commits are dated long ago
+        with mock.patch.object(mod, "CHURN_DAYS", 3650):  # reaches the fixed 2026 fixture dates; git wraps a far larger window (#109)
             p = self.run_plan(shard_bytes=25)  # pinned: two files share a shard
         self.assertEqual([(s["files"], s["risk"]) for s in p["shards"]],
                          [(["auth/login.py"], 3.0), (["docs/guide.md", "util/helpers.py"], 2.0)])
@@ -1339,7 +1339,7 @@ class ShardsUncountedFile(ShardBase):
 
     def test_an_over_cap_file_adds_neither_its_churn_nor_its_lines_to_the_risk(self):
         import plan as mod
-        with mock.patch.object(mod, "CHURN_DAYS", 10 ** 5), mock.patch.object(target, "MAX_FILE", 100):  # big.py is 400 bytes
+        with mock.patch.object(mod, "CHURN_DAYS", 3650), mock.patch.object(target, "MAX_FILE", 100):  # big.py is 400 bytes
             p = self.run_plan(shard_bytes=300)
         self.assertEqual([(s["files"], s["risk"]) for s in p["shards"]], [(["b/small.py"], 2.0), (["a/big.py"], 1.0)])
 

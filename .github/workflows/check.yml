@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: npm install -g @anthropic-ai/claude-code@2.1.302
+      - run: npm install -g @anthropic-ai/claude-code@2.1.358
       - run: shellcheck scripts/check-package.sh
       # the python-floor jobs skip this module (no claude CLI), so only it runs here
       - run: python3 -m unittest discover -s tests -p test_package.py -q

@@ -86,7 +86,7 @@ class Procedure(unittest.TestCase):
                          ["Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/fix.py %s *)" % v for v in ("begin", "plan", "report")])
 
     def test_steps_in_order(self):
-        steps = ["review-code:finder", "report.py ingest", "review-code:verifier", "report.py verdicts",
+        steps = ["Make one Agent call per call", "report.py ingest", "each entry of `verify_calls`", "report.py verdicts",
                  "repro.py run", "report.py render"]
         at = [self.text.find(s) for s in steps]
         self.assertNotIn(-1, at, dict(zip(steps, at)))
@@ -124,8 +124,8 @@ class Phase4Procedure(unittest.TestCase):
         self.flat = " ".join(self.text.split())
 
     def test_steps_in_order(self):
-        steps = ["target.py --stdin", "ledger.py build", "ledger.py trust", "plan.py plan", "review-code:finder",
-                 "report.py ingest", "review-code:verifier", "review-code:spec-verifier", "report.py verdicts",
+        steps = ["target.py --stdin", "ledger.py build", "ledger.py trust", "plan.py plan", "Make one Agent call per call",
+                 "report.py ingest", "each entry of `verify_calls`", "report.py verdicts",
                  "repro.py run", "report.py render"]
         at = [self.text.find(s) for s in steps]
         self.assertNotIn(-1, at, dict(zip(steps, at)))
@@ -150,6 +150,10 @@ class Phase4Procedure(unittest.TestCase):
         for t in ("`--own`", "`--external`", "ledger.py trust set own --run <run>` without asking",
                   "`--own` with `--external`: stop and say so"):
             self.assertIn(t, flat)
+
+    def test_a_trust_flag_still_reaches_the_spec_finder(self):  # gh#110
+        flagged = " ".join(procedure().split()).split("appending `--flag`", 1)[1].split("Otherwise", 1)[0]
+        self.assertIn("go to Spec finder", flagged)
 
     def test_spec_file_is_never_opened(self):
         lines = [ln for ln in self.text.splitlines() if "inputs/spec.md" in ln]
@@ -314,7 +318,7 @@ class Phase6Procedure(unittest.TestCase):
 
     def test_steps_in_order(self):
         steps = ["report.py render", "post.py build --run", "fix.py plan --run", "fix.py baseline --run",
-                 "fix.py begin --run", "review-code:fixer", "fix.py finish --run", "fix.py report --run"]
+                 "fix.py begin --run", "begin's `agent`", "fix.py finish --run", "fix.py report --run"]
         at = [self.text.find(s) for s in steps]
         self.assertNotIn(-1, at, dict(zip(steps, at)))
         self.assertEqual(at, sorted(at), dict(zip(steps, at)))
@@ -332,7 +336,7 @@ class Phase6Procedure(unittest.TestCase):
 
     def test_fixer_call_is_the_brief_path_on_the_tiers_model(self):
         flat = " ".join(flow("fix.md").split())
-        for s in ("subagent_type` begin's `agent` (`review-code:fixer`", "exactly the brief path", "`model`", "`effort`", "begin"):
+        for s in ("subagent_type` begin's `agent`", "exactly the brief path", "`model`", "`effort`", "begin"):
             self.assertIn(s, flat)
 
     def test_edits_only_through_the_fixer(self):
@@ -731,9 +735,9 @@ class PostingDocs(unittest.TestCase):
 
     def test_agents_resolve_relative_paths_against_the_named_root(self):  # gh#89
         for name in ("finder", "standards", "spec", "verifier", "spec-verifier"):
-            flat = " ".join(self.read(ROOT, "agents", name + ".md").split())
+            flat = " ".join(self.read(paths.AGENTS, name + ".md").split())
             self.assertIn("repository at `root:` (relative paths resolve against it)", flat, name)
-        self.assertIn("absolute paths under `root:`", " ".join(self.read(ROOT, "agents", "spec-finder.md").split()))
+        self.assertIn("absolute paths under `root:`", " ".join(self.read(paths.AGENTS, "spec-finder.md").split()))
 
     def test_plan_step_passes_the_session_code_navigation_tools(self):
         """gh#48: the main thread's MCP tool list is the basis; a tool not passed is a lost capability."""
