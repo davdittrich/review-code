@@ -151,6 +151,10 @@ class Phase4Procedure(unittest.TestCase):
                   "`--own` with `--external`: stop and say so"):
             self.assertIn(t, flat)
 
+    def test_a_trust_flag_still_reaches_the_spec_finder(self):  # gh#110
+        flagged = " ".join(procedure().split()).split("appending `--flag`", 1)[1].split("Otherwise", 1)[0]
+        self.assertIn("go to Spec finder", flagged)
+
     def test_spec_file_is_never_opened(self):
         lines = [ln for ln in self.text.splitlines() if "inputs/spec.md" in ln]
         self.assertTrue(lines)
