@@ -144,7 +144,12 @@ class Reference(unittest.TestCase):
             if host != "claude":
                 self.assertIn("`%s`" % host, text)
         with open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8") as fh:
-            self.assertIn("references/hosts.md", fh.read())
+            skill = fh.read()
+        # the host check is the first action of the procedure, on a condition a model can check
+        first = skill.split("## Procedure", 1)[1].split("\n1. Target.", 1)[0]
+        self.assertIn("tool named `Agent`", first)
+        self.assertIn("references/hosts.md", first)
+        self.assertNotIn("Agent tool", skill)  # one host's tool name: no such sentence may decide serial mode
 
 
 if __name__ == "__main__":

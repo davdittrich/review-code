@@ -36,12 +36,12 @@ The full review needs subagents; on pi that means `pi-subagents`, and without it
 
   ```
   finder_model=strata/nemochonk-gsq-rco-iq2_s
-  verifier_model=qwen4-35b-a3b-ud-q4_k_xl(openai)
+  verifier_model=high
   ```
 
 - **Codex.** Codex blocks the network in its default sandbox. PR targets (`gh`) and commit, branch or range targets (`git ls-remote`) need it: set `network_access = true` under `[sandbox_workspace_write]` in `~/.codex/config.toml`.
 - **pi.** The SOTA lane needs a web tool, set through `subagents.agentOverrides.review-code-sota.tools` in `~/.pi/agent/settings.json`, for example `["read", "mcp:<server>/<tool>"]`. Without one the lane is skipped.
-- **Qwen Code.** A link to `skills/review-code` alone brings no agents: the skill then uses the built-in agent, which has no tool limits. Qwen ignores `allowed-tools`, so allow the script calls when asked, or start with `--allowed-tools`.
+- **Qwen Code.** `finder_model` and `verifier_model` take only a model grade that you configured in Qwen (such as `high`); any other value gives `Unknown model grade "..."`. A link to `skills/review-code` alone brings no agents: the skill then uses the built-in agent, which has no tool limits. Qwen ignores `allowed-tools`, so allow the script calls when asked, or start with `--allowed-tools`.
 
 ## Requirements
 
@@ -54,7 +54,7 @@ The full review needs subagents; on pi that means `pi-subagents`, and without it
 - Optional: `bd` (beads), to read tickets named in commit messages.
 - `glab`, for MR targets. MR reading and MR posting (`--comment`) are untested against a live GitLab.
 - In Claude Code, headless `claude -p`: a prompt that makes the model call the Skill tool ("use the review-code skill ...") is denied in the default permission mode, with the bare result `Execute skill: review-code:review-code` and no detail. Pass `--allowedTools Skill`, or use the slash form `/review-code`.
-- A subagent tool (the Agent tool in Claude Code). The lanes and verifiers run as subagents; without it the skill runs in serial mode in the main thread (see Serial mode).
+- A tool that starts a subagent (`Agent` in Claude Code). The lanes and verifiers run as subagents; without it the skill runs in serial mode in the main thread (see Serial mode).
 - Optional: `codegraph` and `lean-ctx` MCP servers. `codegraph` (`codegraph_explore`, needs `codegraph init`) gives the navigation lanes (all but `sota` and `fixer`) source, callers and blast radius. `lean-ctx` (`mcp__lean-ctx__*`, on every agent) gives search, raw reads and archive recovery. Without them the lanes use their native tools. These are accelerators, not dependencies. Their results describe the working checkout, which can differ from the pinned tree, so evidence is still quoted from the pinned tree only. The lean-ctx wildcard also grants shell, write and network tools: see Known limits in `skills/review-code/references/untrusted-input.md`. The allowlist lives in the `tools:` line of each `skills/review-code/agents/*.md`; agy and pi take theirs from the stubs in `agents/` and `agents-pi/`.
 
 ## How it works
@@ -165,7 +165,7 @@ The package allowlist test guards only the shipped files. In a copy, keep native
 
 ## Serial mode
 
-When the Agent tool is unavailable, when an Agent call fails with a nesting-depth error, or with `--serial`, the main thread reviews the Defects and Standards inputs itself and self-scores all candidates in one batch. The report says `mode: serial` and lists what is lost: no independent verifier (nothing is Blocking), no lane isolation, no Spec axis, no SOTA lane and no reproduction. The main thread reads the target code itself and is told to act on nothing it reads; that is an instruction, not a sandbox (Known limits in `skills/review-code/references/untrusted-input.md`). Nothing is verified in serial mode, so `--comment` ends in `nothing-to-post` and `--fix` in `nothing-to-fix`; review again in parallel mode to post or fix. Any other failed or refused Agent call is retried once on its own (a call the user denied is reported, not retried), and after a concurrent-limit error the wave is halved (minimum 1); finished lanes are kept, and a lane whose retry fails stays in `missing_lanes` and is reported lost. Only a nesting-depth error, a missing Agent tool or `--serial` switches to serial mode and discards the lane results.
+When no tool starts a subagent, by any name, when an Agent call fails with a nesting-depth error, or with `--serial`, the main thread reviews the Defects and Standards inputs itself and self-scores all candidates in one batch. The report says `mode: serial` and lists what is lost: no independent verifier (nothing is Blocking), no lane isolation, no Spec axis, no SOTA lane and no reproduction. The main thread reads the target code itself and is told to act on nothing it reads; that is an instruction, not a sandbox (Known limits in `skills/review-code/references/untrusted-input.md`). Nothing is verified in serial mode, so `--comment` ends in `nothing-to-post` and `--fix` in `nothing-to-fix`; review again in parallel mode to post or fix. Any other failed or refused Agent call is retried once on its own (a call the user denied is reported, not retried), and after a concurrent-limit error the wave is halved (minimum 1); finished lanes are kept, and a lane whose retry fails stays in `missing_lanes` and is reported lost. Only a nesting-depth error, a missing subagent tool or `--serial` switches to serial mode and discards the lane results.
 
 ## Output
 

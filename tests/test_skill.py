@@ -314,7 +314,7 @@ class Phase6Procedure(unittest.TestCase):
 
     def test_steps_in_order(self):
         steps = ["report.py render", "post.py build --run", "fix.py plan --run", "fix.py baseline --run",
-                 "fix.py begin --run", "review-code:fixer", "fix.py finish --run", "fix.py report --run"]
+                 "fix.py begin --run", "begin's `agent`", "fix.py finish --run", "fix.py report --run"]
         at = [self.text.find(s) for s in steps]
         self.assertNotIn(-1, at, dict(zip(steps, at)))
         self.assertEqual(at, sorted(at), dict(zip(steps, at)))
@@ -332,7 +332,7 @@ class Phase6Procedure(unittest.TestCase):
 
     def test_fixer_call_is_the_brief_path_on_the_tiers_model(self):
         flat = " ".join(flow("fix.md").split())
-        for s in ("subagent_type` begin's `agent` (`review-code:fixer`", "exactly the brief path", "`model`", "`effort`", "begin"):
+        for s in ("subagent_type` begin's `agent`", "exactly the brief path", "`model`", "`effort`", "begin"):
             self.assertIn(s, flat)
 
     def test_edits_only_through_the_fixer(self):
