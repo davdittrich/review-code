@@ -151,6 +151,18 @@ class Categories(Base):
         self.build(kind="repo", included=["src/a.py"])
         self.assertIn('"unchanged lines" none', self.read("inputs/standards.md"))
 
+    def test_whole_tree_spec_input_lists_the_files_and_a_diff_does_not(self):  # review-code-p52t
+        self.base({"src/a.py": "x = 1\n"})
+        for kind in ("repo", "path"):
+            self.build(kind=kind, included=["src/a.py"])
+            text = self.read("inputs/spec.md")
+            self.assertIn("## Included files\n", text, kind)
+            self.assertIn('\n- "src/a.py"\n', text, kind)
+            self.assertIn("every line of an included file is under review", text, kind)
+        self.branch({"src/a.py": "x = 2\n"})
+        self.build()
+        self.assertNotIn("## Included files", self.read("inputs/spec.md"))
+
     def test_both_included_file_lists_are_capped(self):  # review-code-5jeu
         names = ["src/f%03d.py" % i for i in range(ledger.CAP_FIND + 5)]
         self.base({n: "x = 1\n" for n in names})
