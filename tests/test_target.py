@@ -592,6 +592,145 @@ class TestRunDirPruning(Local):
         self.assertTrue(os.path.exists(old))
 
 
+def read_only_git(test, repo):
+    """chmod -R a-w <repo>/.git, as Codex mounts it; restored before the temp directory is removed."""
+    if getattr(os, "getuid", lambda: 1)() == 0:
+        test.skipTest("root writes through permissions")
+
+    def chmod(change):
+        for d, _, names in os.walk(os.path.join(repo, ".git")):
+            for path in [d] + [os.path.join(d, n) for n in names]:
+                os.chmod(path, change(stat.S_IMODE(os.lstat(path).st_mode)))
+
+    test.addCleanup(chmod, lambda m: m | stat.S_IWUSR)
+    chmod(lambda m: m & ~0o222)
+
+
+def private_root(tmp):
+    return os.path.join(tmp, "review-code-%d" % os.getuid())
+
+
+class ReadOnlyGitDir(Local):
+    """gh#105: a read-only git directory moves the run folder and new objects into a private temp folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("a.txt", "edited\n")
+
+    def assert_refused(self, rc, out):
+        self.assertEqual((rc, out["status"], out["reason"]), (1, "refuse", "run-dir-unwritable"), out)
+
+    def test_a_read_only_git_dir_pins_into_a_private_folder(self):
+        read_only_git(self, self.repo)
+        rc, out = self.pin("--unstaged")
+        self.assertEqual((rc, out["status"]), (0, "ok"), out)
+        self.assertEqual(os.path.dirname(out["run"]), os.path.join(private_root(self.tmp), "review-code"))
+        for p in (private_root(self.tmp), out["run"]):
+            self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o700, p)
+        with gitfix.isolated(self.tmp):
+            self.assertEqual(target.git(["cat-file", "blob", load(out["run"])["pinned_tree"] + ":a.txt"], self.repo),
+                             "edited\n")
+
+    def test_an_unsafe_private_folder_is_refused(self):
+        read_only_git(self, self.repo)
+        root, elsewhere = private_root(self.tmp), os.path.join(self.tmp, "elsewhere")
+        os.mkdir(elsewhere, 0o700)
+        with self.subTest("symlink"):
+            os.symlink(elsewhere, root)
+            self.assert_refused(*self.pin("--unstaged"))
+            self.assertEqual(os.listdir(elsewhere), [])
+            os.unlink(root)
+        with self.subTest("group and other bits"):
+            os.mkdir(root)
+            os.chmod(root, 0o777)
+            self.assert_refused(*self.pin("--unstaged"))
+            self.assertEqual(os.listdir(root), [])
+            os.rmdir(root)
+        with self.subTest("a file"):
+            os.close(os.open(root, os.O_CREAT | os.O_WRONLY, 0o600))
+            self.assert_refused(*self.pin("--unstaged"))
+            os.unlink(root)
+        with self.subTest("another user's"):
+            uid = os.getuid() + 1
+            root = os.path.join(self.tmp, "review-code-%d" % uid)
+            os.mkdir(root, 0o700)
+            with mock.patch.object(target.os, "getuid", return_value=uid):
+                self.assert_refused(*self.pin("--unstaged"))
+            self.assertEqual(os.listdir(root), [])
+
+    def test_a_temp_folder_inside_the_working_directory_is_refused(self):
+        # gettempdir falls back to the current directory when no temp folder is writable
+        read_only_git(self, self.repo)
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.tmp)
+        self.assert_refused(*self.pin("--unstaged"))
+        self.assertFalse(os.path.exists(private_root(self.tmp)))
+
+    def test_private_objects_age_out_like_a_run(self):
+        read_only_git(self, self.repo)
+        objects = os.path.join(private_root(self.tmp), "review-code", "objects")
+        marker = os.path.join(objects, "marker")
+        rc, out = self.pin("--unstaged")
+        self.assertEqual(rc, 0, out)
+        for age, kept in ((target.RETENTION_DAYS - 1, True), (target.RETENTION_DAYS + 1, False)):
+            shutil.rmtree(out["run"])  # no run is left
+            open(marker, "w").close()
+            os.utime(objects, (time.time() - age * 86400,) * 2)
+            rc, out = self.pin("--unstaged")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(os.path.exists(marker), kept, age)
+
+    def test_objects_fetched_before_the_first_run_survive_the_pin(self):
+        read_only_git(self, self.repo)
+        with gitfix.isolated(self.tmp), mock.patch.dict(target._OBJECTS, clear=True):
+            who = {"GIT_%s_%s" % (r, k): "t@t" for r in ("AUTHOR", "COMMITTER") for k in ("NAME", "EMAIL")}
+            oid = target.git(["commit-tree", "-p", "HEAD", "-m", "fetched", "HEAD^{tree}"], self.repo, env=who).strip()
+            run = target.new_run_dir(self.repo)
+            pt = target.pin_tree("commit", {"head": oid, "untracked": [], "others": []}, run, self.repo)
+            self.assertEqual(pt["pinned_head"], oid)
+            target.git(["cat-file", "-e", oid + "^{commit}"], self.repo)
+
+    def test_a_writable_git_dir_stores_the_whole_pin_itself(self):
+        objects = os.path.join(private_root(self.tmp), "review-code", "objects")
+        os.makedirs(objects)
+        os.chmod(private_root(self.tmp), 0o700)
+        env = dict(gitfix._env(), GIT_OBJECT_DIRECTORY=objects,
+                   GIT_ALTERNATE_OBJECT_DIRECTORIES=os.path.join(self.repo, ".git", "objects"))
+        gitfix.run(["git", "hash-object", "-w", "a.txt"], self.repo, env)  # an earlier sandboxed run stored it
+        rc, out = self.pin("--unstaged")
+        self.assertEqual((rc, out["status"]), (0, "ok"), out)
+        self.assertEqual(os.path.dirname(out["run"]), os.path.join(self.repo, ".git", "review-code"))
+        self.git("rev-list", "--objects", load(out["run"])["pinned_tree"])  # no alternate: the repository has it all
+
+
+class ReadOnlyGitDirPR(PRWorld):
+    def pin(self):
+        return call(["7"], self.repo, self.tmp, gh=self.gh())
+
+    def objects(self):
+        return os.path.join(private_root(self.tmp), "review-code", "objects")
+
+    def test_a_pr_is_fetched_into_the_private_folder(self):
+        read_only_git(self, self.repo)
+        rc, out = self.pin()
+        self.assertEqual((rc, out["status"]), (0, "ok"), out)
+        self.assertFalse(self.has_pr_objects())
+
+    def test_an_unsafe_private_folder_refuses_before_the_fetch(self):
+        read_only_git(self, self.repo)
+        os.symlink(self.tmp, private_root(self.tmp))
+        rc, out = self.pin()
+        self.assertEqual((rc, out["status"], out["reason"]), (1, "refuse", "run-dir-unwritable"), out)
+
+    def test_a_writable_git_dir_fetches_into_itself(self):
+        shutil.copytree(os.path.join(self.bare, "objects"), self.objects())  # an earlier sandboxed fetch
+        os.chmod(private_root(self.tmp), 0o700)
+        rc, out = self.pin()
+        self.assertEqual((rc, out["status"]), (0, "ok"), out)
+        self.assertTrue(self.has_pr_objects())
+
+
 class TestWordsFromStdin(Local):
     """WR-08: target words reach the script as data on stdin, so no shell layer ever parses them."""
 

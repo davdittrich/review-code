@@ -2148,6 +2148,23 @@ class Serial(Lanes):
         for need in ("mode: serial", "tier: quick", "lost guarantee: no independent verifier", "lost guarantee: no repro"):
             self.assertIn(need, text)
 
+    def test_serial_lists_a_confirmed_required_finding_on_an_unchanged_line(self):  # gh#104
+        write_plan(self.run_dir, mode="serial")
+        (i,) = self.lane("defects", cand("def f(a):", 1, severity="required"))["ids"]
+        self.verdicts({"id": i, "verdict": "confirmed", "reason": "r", "evidence": [{"path": "src/calc.py", "line": 1, "quote": "def f(a):"}]})
+        d = self.doc()
+        self.assertEqual((d["findings"], [u["id"] for u in d["unverifiable"]], d["dropped"]["do_not_flag"]), ([], [i], 0))
+        rc, text = self.rep("render")
+        self.assertIn(i, text)
+        self.verdicts({"id": i, "verdict": "unverifiable", "reason": "unsure", "evidence": []})  # the advice of lanes.md when unsure
+        self.assertEqual([u["id"] for u in self.doc()["unverifiable"]], [i])
+
+    def test_serial_still_drops_a_suggestion_on_an_unchanged_line(self):  # gh#104
+        write_plan(self.run_dir, mode="serial")
+        self.lane("defects", cand("def f(a):", 1, severity="suggestion"))
+        d = self.doc()
+        self.assertEqual((d["findings"], d["unverifiable"]), ([], []))
+
     def test_serial_self_scores_every_candidate(self):  # gh#73: the serial batch is not cut either
         write_plan(self.run_dir, mode="serial")
         out = self.lane("defects", mc(2), mc(5, severity="blocking", category="security"))

@@ -1934,10 +1934,11 @@ def _build(run):
             reason = "cites-dropped-wire-token; " + reason
         origin = "existing" if whole else "introduced" if any(
             n in added.get(c["path"], ()) for n in range(c["line"], c["end_line"] + 1)) else "pre-existing"
-        sev = SEVERITIES[max(SEVERITIES.index(c["severity"]), SEVERITIES.index(_cap("traced" if lifted else cls, c["category"])),
-                             SEVERITIES.index(CEILING.get(c["category"], SEVERITIES[0])))]
+        given = max(SEVERITIES.index(c["severity"]), SEVERITIES.index(CEILING.get(c["category"], SEVERITIES[0])))
+        sev = SEVERITIES[max(given, SEVERITIES.index(_cap("traced" if lifted else cls, c["category"])))]
+        keep = SEVERITIES[given] if serial else sev  # serial: nothing else checks it, so the evidence cap must not hide it (gh#104)
         # VERI-05; Blocking and Required stay (VERI-06); a cut id never got a verdict, so it shows as verifier-cap
-        if origin == "pre-existing" and sev in SEVERITIES[2:] and c["id"] not in capped:
+        if origin == "pre-existing" and keep in SEVERITIES[2:] and c["id"] not in capped:
             dropped["do_not_flag"] += 1
             continue
         items.append(dict({k: x for k, x in c.items() if k != "downgraded"}, severity=sev, evidence=cites, evidence_class=cls, score=SCORE[cls],
