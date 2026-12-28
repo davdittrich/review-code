@@ -283,13 +283,14 @@ def _undo(run: str, key: str, repo: str, writes: dict, head: List[str], idx: Lis
     idx lists paths whose index entry returns to HEAD, head lists tracked paths git restores from HEAD (index and
     tree), stray lists new untracked paths that move into the quarantine."""
     top = os.path.realpath(repo)
+    env = target.index_env(repo, _fixdir(run)) if idx or head else {}
     _quarantine(run, key, repo, list(writes) + head, False)
     for rel, (data, mode) in writes.items():
         _restore(os.path.join(top, rel), data, mode)
     if idx:
-        target.git_bytes(["restore", "--source=HEAD", "--staged", "--"] + idx, repo)
+        target.git_bytes(["restore", "--source=HEAD", "--staged", "--"] + idx, repo, env=env)
     if head:
-        target.git_bytes(["restore", "--source=HEAD", "--staged", "--worktree", "--"] + head, repo)
+        target.git_bytes(["restore", "--source=HEAD", "--staged", "--worktree", "--"] + head, repo, env=env)
     _quarantine(run, key, repo, stray, True)
 
 
@@ -414,7 +415,7 @@ def plan(run: str, words: List[str], fix_tests: bool = False) -> dict:
     cmd_files = {os.path.normpath(w) for w in words if not os.path.isabs(w)}
     entries, skipped = [], []
     known = fix_tests and {e["file"] for e in target.load_json(run, "ledger.json").get("tests", []) if isinstance(e, dict)} | set(tj["included"])
-    off = _review_plan(run).get("host", "claude") != "claude"  # the tier pairs name Claude models: null off Claude Code
+    off = hosts.off_claude(_review_plan(run))  # the tier pairs name Claude models: null off Claude Code
     found = report.build(run)["findings"]
     for f in found:
         fix_text = f.get("fix")

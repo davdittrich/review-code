@@ -110,10 +110,13 @@ else
   bad details-skill "$(tail -n 2 "$scratch/details.log" | tr '\n' ';')"
 fi
 
-if grep -Eq '^ *Agents \(8\)( |$)' "$scratch/details.log"; then
+roles='finder verifier standards spec spec-verifier spec-finder sota fixer'
+# shellcheck disable=SC2086 # roles is a list of plain words
+count_roles=$(printf '%s\n' $roles | wc -l | tr -d ' ')
+if grep -Eq "^ *Agents \($count_roles\)( |$)" "$scratch/details.log"; then
   ok details-agents
 else
-  bad details-agents 'details output does not list Agents (8)'
+  bad details-agents "details output does not list Agents ($count_roles)"
 fi
 
 # PKG-03: properties claude plugin validate does not check.
@@ -197,13 +200,12 @@ nav=$(printf '%s\n' "$mcp" | sed -n 1p)
 lean=$(printf '%s\n' "$mcp" | sed -n 2p)
 # One comma-separated tool list as one sorted, space-separated line.
 sorted() { printf '%s\n' "$1" | tr ',' '\n' | sed 's/^[ \t]*//;s/[ \t]*$//' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
-roles='finder verifier standards spec spec-verifier spec-finder sota fixer'
 src=skills/review-code/agents
 if jq -e --arg src "./$src/" --arg roles "$roles" \
   '(.agents | sort) == ([$roles | split(" ")[] | $src + . + ".md"] | sort)' "$pj" >/dev/null 2>&1; then
   ok manifest-agents
 else
-  bad manifest-agents "plugin.json .agents must list exactly the 8 files of $src"
+  bad manifest-agents "plugin.json .agents must list exactly the $count_roles files of $src"
 fi
 for name in $roles; do
   [ -f "$tree/$src/$name.md" ] || bad "agent-$name-tools" "missing $src/$name.md"
@@ -259,7 +261,7 @@ done
 # shellcheck disable=SC2086 # roles is a list of plain words
 files=$(printf '%s.md\n' $roles | LC_ALL=C sort)
 for d in agents agents-pi; do
-  [ "$(LC_ALL=C ls -A "$tree/$d" 2>/dev/null)" = "$files" ] || stubs="$stubs $d/ must hold exactly the 8 role files;"
+  [ "$(LC_ALL=C ls -A "$tree/$d" 2>/dev/null)" = "$files" ] || stubs="$stubs $d/ must hold exactly the $count_roles role files;"
 done
 if [ -z "$stubs" ]; then ok agent-stubs; else bad agent-stubs "wrong or missing:$stubs"; fi
 
@@ -267,7 +269,7 @@ if [ -z "$stubs" ]; then ok agent-stubs; else bad agent-stubs "wrong or missing:
 if command -v agy >/dev/null 2>&1; then
   mkdir "$scratch/agy"
   if (cd "$tree" && HOME="$scratch/agy" agy plugin validate "$tree" >"$scratch/agy.log" 2>&1) &&
-    grep -Eqi 'agents[^0-9]*8([^0-9]|$)' "$scratch/agy.log"; then
+    grep -Eqi "agents[^0-9]*$count_roles([^0-9]|$)" "$scratch/agy.log"; then
     ok agy-validate
   else
     bad agy-validate "$(tail -n 5 "$scratch/agy.log" | tr '\n' ';')"

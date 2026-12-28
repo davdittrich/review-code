@@ -109,7 +109,7 @@ def _parse_capped(fh):
 
 def _read_config(host="claude"):
     cfg = {}
-    if host != "claude":
+    if hosts.off_claude({"host": host}):
         try:
             with open(os.path.expanduser(SETTINGS), encoding="utf-8") as fh:
                 cfg = _parse_capped(fh)
@@ -551,7 +551,10 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     spec = led.get("spec")
     spec_none = not isinstance(spec, dict) or spec.get("status") == "none"
     t = TIERS[tier]
-    off = host != "claude"  # no tier default off Claude Code: the host has no such model, so an unset one stays null
+    host_keys = {"host": host}  # the plan.json keys hosts.py reads
+    if "agent_prefix" in cfg:
+        host_keys["agent_prefix"] = cfg["agent_prefix"]
+    off = hosts.off_claude(host_keys)  # no tier default there: the host has no such model, so an unset one stays null
     def pick(role, default):
         d = (None, None) if off else default
         return cfg.get(role + "_model", d[0]), cfg.get(role + "_effort", d[1])
@@ -559,10 +562,7 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     vm, ve = pick("verifier", t["verifier"])
     lane_me = {"standards": pick("standards", STANDARDS_DEFAULT)}
     caps = {k: cfg.get(k, t[k]) for k in CAP_BOUNDS}
-    who = {"host": host}  # what hosts.py reads of plan.json
-    if "agent_prefix" in cfg:
-        who["agent_prefix"] = cfg["agent_prefix"]
-    wave = hosts.HOSTS[host][1]
+    wave = hosts.HOSTS[host].wave
     hint = cfg.get("nav_hint")
     lanes = [x for x in t["lanes"] if x != "sota" or sota is not False]
     if sota and "sota" not in lanes and tier != "lean":
@@ -577,18 +577,18 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     else:
         if not spec_none and "spec" not in lanes:  # the report must not show a clean Spec axis that never ran
             skipped.append({"what": "spec", "why": "tier " + tier})
-        name = lambda m: m or "the host's default model"
+        model_label = lambda m: m or "the host's default model"
         # shortcut: only two distinct plain aliases prove different tiers; inherit or a full ID is unknown, upgrade
         # when a model registry ships.
         if "defects" in lanes:  # the lean tier runs no finder
-            if name(fm).lower() == name(vm).lower():
-                lost.append("verifier not on a different tier: finders and verifier both run on " + name(fm))
-            elif not {name(fm).lower(), name(vm).lower()} <= set(ALIASES):
+            if model_label(fm).lower() == model_label(vm).lower():
+                lost.append("verifier not on a different tier: finders and verifier both run on " + model_label(fm))
+            elif not {model_label(fm).lower(), model_label(vm).lower()} <= set(ALIASES):
                 lost.append("verifier tier not checked: finders run on %s, the verifier on %s; only distinct "
-                            "aliases are compared" % (name(fm), name(vm)))
-        if name(lane_me["standards"][0]).lower() == name(vm).lower():
-            lost.append("verifier not on a different tier: the Standards lane and the verifier both run on " + name(vm))
-        lost += hosts.HOSTS[host][3] if off else _env_lost()
+                            "aliases are compared" % (model_label(fm), model_label(vm)))
+        if model_label(lane_me["standards"][0]).lower() == model_label(vm).lower():
+            lost.append("verifier not on a different tier: the Standards lane and the verifier both run on " + model_label(vm))
+        lost += hosts.HOSTS[host].lost if off else _env_lost()
         if off and sota is False and "sota" in t["lanes"]:
             skipped.append({"what": "sota", "why": "--no-sota"})
     if tier == "lean":  # the report must say which axes never ran
@@ -629,22 +629,22 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
         elif lane == "sota":
             text = "SOTA lane. " + ("Navigation preference: %s\n" % hint if hint else "") + "Inventory: " + json.dumps(
                 [{k: v for k, v in i.items() if k not in ("path", "line")} for i in inventory], sort_keys=True, separators=(",", ":"))
-            calls.append({"lane": lane, "axis": report.LANE_AXIS[lane], "agent": hosts.agent(who, lane), "model": fm, "effort": fe,
-                          "input": None, "shard": None, "prompt": hosts.prompt(who, lane, text)})
+            calls.append({"lane": lane, "axis": report.LANE_AXIS[lane], "agent": hosts.agent(host_keys, lane), "model": fm, "effort": fe,
+                          "input": None, "shard": None, "prompt": hosts.prompt(host_keys, lane, text)})
         else:
             for sh in (shards if lane in ("defects", "standards") else None) or [None]:
                 path = os.path.join(sh["run"] if sh else run, "inputs", lane + ".md")
                 _put_nav(path, hint)
                 lm, le = lane_me.get(lane, (fm, fe))
                 text = "%s lane%s. Input: %s" % (lane.capitalize(), ", shard %d" % sh["id"] if sh else "", path)
-                calls.append({"lane": lane, "axis": report.LANE_AXIS[lane], "agent": "main-thread" if serial else hosts.agent(who, LANE_AGENT[lane]),
+                calls.append({"lane": lane, "axis": report.LANE_AXIS[lane], "agent": "main-thread" if serial else hosts.agent(host_keys, LANE_AGENT[lane]),
                               "model": None if serial else lm, "effort": None if serial else le, "input": path,
                               "shard": sh["id"] if sh else None,
-                              "prompt": text if serial else hosts.prompt(who, LANE_AGENT[lane], text)})
+                              "prompt": text if serial else hosts.prompt(host_keys, LANE_AGENT[lane], text)})
     ver = {"model": vm, "effort": ve}
-    doc = {"version": 1, "agent_prefix": who.get("agent_prefix", "review-code"), "tier": tier, "mode": "serial" if serial else "parallel", "calls": calls,
-           "verifier": dict(ver, agent=hosts.agent(who, "verifier")),
-           "spec_verifier": dict(ver, agent=hosts.agent(who, "spec-verifier")),
+    doc = {"version": 1, "agent_prefix": host_keys.get("agent_prefix", "review-code"), "tier": tier, "mode": "serial" if serial else "parallel", "calls": calls,
+           "verifier": dict(ver, agent=hosts.agent(host_keys, "verifier")),
+           "spec_verifier": dict(ver, agent=hosts.agent(host_keys, "spec-verifier")),
            "caps": dict(caps, wave_size=wave),
            "max_turns": {} if off else dict(MAX_TURNS),
            "packs": [{"name": n, "path": os.path.join("inputs", "packs", n + ".md"), "files": f} for n, f in packs],

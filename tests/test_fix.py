@@ -24,6 +24,7 @@ import fix  # noqa: E402
 import gitfix  # noqa: E402
 from gitfix import cli, lines  # noqa: E402
 import target  # noqa: E402
+from test_target import read_only_git  # noqa: E402
 
 BASE = {"src/calc.py": "def load():\n    return 1\n"}
 FEAT = "def load():\n    return 1\n\ndef add(a, b):\n    return a - b\n"  # add is lines 4 and 5
@@ -915,6 +916,19 @@ class Scope(Base):
         self.assertEqual(self.state(run)["halted"], "reverted-violation")
         self.assertEqual(self.begin(run)[2], {"status": "refuse", "reason": "halted"})
         return f
+
+
+class ReadOnlyGitRestores(Scope):
+    def test_a_file_the_tests_changed_is_restored_without_writing_the_git_folder(self):  # review-code-105
+        read_only_git(self, self.repo)
+        with open(os.path.join(self.repo, ".git", "index"), "rb") as fh:
+            index = fh.read()
+        self.arm()
+        run, _ = self.ready()
+        self.go(run, self.probe("open('src/other.py', 'w').write('tests wrote this')"))
+        self.assertEqual(slurp(self.p("src/other.py")), OTHER.encode())
+        self.assertEqual(slurp(os.path.join(self.repo, ".git", "index")), index)
+        self.assertEqual(self.git("status", "--porcelain"), "")
 
 
 class FinishScope(Scope):

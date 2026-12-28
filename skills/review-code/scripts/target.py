@@ -74,13 +74,19 @@ def require_utf8(texts, reason: str, detail: str) -> None:
 _NO_FILTERS: dict = {}  # cwd -> its GIT_CONFIG_* entries (_no_filters); cleared after an outside command (repro._execute)
 
 
+def _uid() -> int:
+    return getattr(os, "getuid", int)()
+
+
+def _private_path() -> str:
+    return os.path.join(tempfile.gettempdir(), "review-code-%d" % _uid())
+
+
 def _private_root(create: bool = False) -> Optional[str]:
     """<temp>/review-code-<uid>, used when the git directory is read-only: a real 0700 directory of this user, or None."""
-    uid = getattr(os, "getuid", int)()
-    temp = tempfile.gettempdir()
-    if os.path.realpath(temp) == os.path.realpath(os.curdir):  # no temp folder is writable: never use the working tree
+    if os.path.realpath(tempfile.gettempdir()) == os.path.realpath(os.curdir):  # no temp folder is writable: never use the working tree
         return None
-    root = os.path.join(temp, "review-code-%d" % uid)
+    root = _private_path()
     if create:
         try:
             os.mkdir(root, 0o700)
@@ -90,21 +96,20 @@ def _private_root(create: bool = False) -> Optional[str]:
         st = os.lstat(root)
     except OSError:
         return None
-    return root if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077 else None
+    return root if stat.S_ISDIR(st.st_mode) and st.st_uid == _uid() and not st.st_mode & 0o077 else None
 
 
 def _run_base(root: Optional[str]) -> str:
     """<private root>/review-code, or Refuse when there is no private root."""
     if root is None:
         raise Refuse("run-dir-unwritable", "the git directory is read-only and %s cannot be used as a private folder: "
-                     "remove it, set TMPDIR, or allow writes to the git directory"
-                     % os.path.join(tempfile.gettempdir(), "review-code-%d" % getattr(os, "getuid", int)()))
+                     "remove it, set TMPDIR, or allow writes to the git directory" % _private_path())
     base = os.path.join(root, "review-code")
     os.makedirs(base, mode=0o700, exist_ok=True)
     return base
 
 
-_OBJECTS: dict = {}  # cwd -> the object-folder env entries (_objects); None: read-only and no private folder
+_OBJECTS: dict = {}  # cwd -> (object-folder env entries, private folder or None); None: read-only and no private folder
 
 
 def _objects(cwd: str) -> Optional[dict]:
@@ -112,28 +117,27 @@ def _objects(cwd: str) -> Optional[dict]:
     folder too, when it exists, so a step outside the sandbox still finds what a step inside it stored."""
     if cwd not in _OBJECTS:
         _OBJECTS[cwd] = _find_objects(cwd)
-    env = _OBJECTS[cwd]
-    private = (env or {}).get("_private")
+    env, private = _OBJECTS[cwd] or (None, None)
     if private:
         try:
             os.utime(private)  # it ages from its last use
         except OSError:
             pass
-    return None if env is None else {k: v for k, v in env.items() if k != "_private"}
+    return env
 
 
-def _find_objects(cwd: str) -> Optional[dict]:
+def _find_objects(cwd: str) -> Optional[tuple]:
     p = subprocess.run(_GIT + ["rev-parse", "--git-path", "objects"], cwd=cwd,  # not _run: it calls _env
                        env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0"),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if p.returncode != 0:
-        return {}
+        return {}, None
     out = os.fsdecode(p.stdout)
     real = os.path.abspath(os.path.join(cwd, out[:-1] if out.endswith("\n") else out))
     readonly = not os.access(real, os.W_OK)
     root = _private_root(create=readonly)
     if root is None:
-        return None if readonly else {}
+        return None if readonly else ({}, None)
     private = os.path.join(root, "review-code", "objects")
     try:
         # unused past the retention period, so no kept run needs it; removed here, before anything is stored in it
@@ -144,15 +148,15 @@ def _find_objects(cwd: str) -> Optional[dict]:
     if readonly:
         os.makedirs(private, mode=0o700, exist_ok=True)
     elif not os.path.isdir(private):
-        return {}
+        return {}, None
     alt = real if readonly else private
     if os.pathsep in alt or alt.startswith('"'):
         alt = os.fsdecode(_c_quoted(alt))  # git splits the list at os.pathsep and unquotes a C-quoted entry
     theirs = os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-    env = {"_private": private, "GIT_ALTERNATE_OBJECT_DIRECTORIES": alt + (os.pathsep + theirs if theirs else "")}
+    env = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": alt + (os.pathsep + theirs if theirs else "")}
     if readonly:
         env["GIT_OBJECT_DIRECTORY"] = private
-    return env
+    return env, private
 
 
 def _own(cwd: str) -> dict:
@@ -164,6 +168,19 @@ def _own(cwd: str) -> dict:
     if not env or "GIT_OBJECT_DIRECTORY" in env:
         return {}
     return {"GIT_ALTERNATE_OBJECT_DIRECTORIES": os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")}
+
+
+def index_env(cwd: str, scratch: str) -> dict:
+    """Env overrides of a call that rewrites the index (`git restore --staged`). A read-only git directory cannot take
+    the index lock, and nothing can stage there, so the call gets a copy of the index in `scratch` (gh#105)."""
+    if "GIT_OBJECT_DIRECTORY" not in (_objects(cwd) or {}):  # _find_objects holds the read-only check
+        return {}
+    real = os.path.join(cwd, _rev_path("--git-path", cwd, "index"))
+    copy = os.path.join(scratch, "index")
+    st = os.stat(real)
+    shutil.copyfile(real, copy)
+    os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))  # a newer mtime would let git take a racy entry for unchanged
+    return {"GIT_INDEX_FILE": copy}
 
 
 def _env(cwd: str) -> dict:
