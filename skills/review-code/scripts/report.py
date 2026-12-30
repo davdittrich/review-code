@@ -48,7 +48,7 @@ writes the report to a file and prints it, bounded):
                                    writes <run>/report.txt, .json or .sarif and prints it when within target.MAX_PREVIEW
                                    characters (text adds `full report: <path>`); longer text prints the unindented lines, cut
                                    there; longer json or sarif prints one line {status, report, verdict, findings, not_run}
-    report.py status   --run DIR   read-only: ids, spec_ids, verify_calls, lane_state, missing_lanes, missing_batches, confirmed,
+    report.py status   --run DIR   read-only: ids, spec_ids, verify_calls, lane_state, uninspected {lane: [changed files no reply of it inspected]}, missing_lanes, missing_batches, confirmed,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict)
     report.py discard  --run DIR   removes candidates.json, verdicts.json, agents.json, handoff/, replies/, repro/ and report.{txt,json,sarif} (a re-plan starts clean;
                                    the captures are kept until --agent consumes them or they age out)
@@ -67,7 +67,7 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
   existing), fix, reason, axis (defects|standards|spec), source_lane (the --lane of the ingest, never model output). A file name that holds a hidden character stays raw in findings[].path and evidence[].path (a machine key); the text report and hidden_content show it escaped.
 Document also: not_run[] (closed words: a lane name with optional @shard, `shard N`, `repro`, `serial`; from plan skipped[] entries, lanes not complete, serial mode, and repro when trust is not own or a finding has no repro outcome while the ledger lists tests or config).
 A Standards `convention` item also carries rule and rule_source. A `nit` item (only under --nit; plan.json nit) also carries basis (rule|norm for Standards, evidence for Defects and Spec: its category); a norm item carries norm_for, norm_against, norm_glob and norm{for, against, total}, counted by the skill over the pinned tree. The document carries nit (the nit count) only under --nit. Only under plan.json sweep (true), a finding whose first quoted line (8 characters or more) also occurs in the pinned tree outside the diff carries same_class [{path, line, text}] (5 at most, sorted) and same_class_omitted (the rest), found by git grep -F at report time; no verdict reads them. Under --strict (plan.json strict, not serial) it also carries strict (true) and inferred (the count of class-inferred findings). skipped[] lists what plan.json left out.
-Document also: summary[{lane, text}] (model-written change summary, sorted by shard, untrusted), lean_lines (sum of end_line - line + 1 over verified lean findings, an estimate), lanes{lane: complete|incomplete|not-ingested} (incomplete = the reply had no `inspected` line; not-ingested = plan.json called it, no reply was ingested), merged (candidates
+Document also: summary[{lane, text}] (model-written change summary, sorted by shard, untrusted), lean_lines (sum of end_line - line + 1 over verified lean findings, an estimate), lanes{lane: complete|incomplete|not-ingested} (incomplete = the reply had no `inspected` line, or on a diff target a Defects, Standards or Spec lane has a changed file unread; coverage{lane: {inspected, changed}} counts those, only when non-empty; not-ingested = plan.json called it, no reply was ingested), merged (candidates
 folded into a same-axis neighbour or one with the same id; a lane line is `duplicate` only when its id, title, trigger and line repeat an accepted one), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
 every non-SOTA candidate; spec_ids holds the Spec candidates for review-code:spec-verifier; SOTA candidates are in
 neither), dropped, handoff, lanes, merged, repaired, rejected
@@ -1293,6 +1293,8 @@ def status(run):
     return {"status": "ok", "blocked": blocked, "lost": gone, "lost_total": sum(gone.values()), "rejected": rej, "rejected_batches": rejb, "rejected_total": sum(rej.values()) + sum(rejb.values()),
             "attempts": {n: {"attempts": k, "lost": cnt["lost"].get(n, 0)} for n, k in sorted(cnt["attempts"].items())},
             "repaired": repaired, "repaired_total": sum(repaired.values()),
+            "uninspected": {n: [sanitize.escape_line(p) for p in v["uninspected"]]
+                            for n, v in sorted(cand.get("lanes", {}).items()) if v.get("uninspected")},
             "no_verdict": _no_verdict(run, cand, ver), "ids": [c["id"] for c in queue if c["axis"] != "spec"],
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "verify_calls": calls, "lane_state": state,
             "merged_from": {c["id"]: [dict(m, trigger=sanitize.escape_line(m["trigger"])) for m in c["merged_from"]]
@@ -1426,6 +1428,53 @@ def _declined(o, ctx, copied):
     return good, bad
 
 
+def _diff_names(run):
+    """{a name a lane may give: the change's name} of each file in change.diff, as shown; the old name of a rename maps
+    to the new one. Empty for a path or repo target, whose change.diff is empty."""
+    try:
+        with open(os.path.join(run, "change.diff"), encoding="utf-8", errors="replace", newline="") as fh:
+            diff = fh.read()
+    except FileNotFoundError:
+        return {}
+    pairs = [(target.shown(new), target.shown(old)) for new, old, _ in sanitize.sections(diff)]
+    names = {old: new for new, old in pairs}
+    names.update((new, new) for new, _ in pairs)
+    for k, v in list(names.items()):
+        names.setdefault(sanitize.escape_line(k), v)  # status lists a name in this form, so a lane may echo it
+    return names
+
+
+def _coverage(run, tj, key, areas):
+    """(changed file count, the changed files no reply of this lane inspected) for a Defects, Standards or Spec lane of a
+    diff target, else None. Only an included file with a section in change.diff counts."""
+    lane, _, shard = key.partition("@")
+    if tj["kind"] in WHOLE or lane not in ("defects", "standards", "spec"):
+        return None
+    inc = tj["included"]
+    if shard:
+        with contextlib.suppress(target.Refuse, KeyError):  # an unreadable shard list holds the lane to the whole run's
+            inc = target.load_json(os.path.join(run, "shards", shard), "target.json")["included"]
+    changed, have = set(_diff_names(run).values()), {target.shown(a) for a in areas}
+    need = [p for p in inc if p in changed]
+    return len(need), [p for p in need if p not in have]
+
+
+def _same(c):
+    """What makes two candidates of one lane the same finding: one id may carry two, which _dedupe folds."""
+    return c["id"], c["title"], c["trigger"], c["line"]
+
+
+def _add(new, prior):
+    """Fold the stored lane `prior` into the reply `new`: nothing of the earlier replies is dropped, a repeat is one."""
+    have = {_same(c) for c in prior["candidates"]}
+    new["candidates"] = sorted(prior["candidates"] + [c for c in new["candidates"] if _same(c) not in have], key=lambda c: c["id"])
+    new["declined"] = prior["declined"] + [d for d in new["declined"] if d not in prior["declined"]]
+    new["dropped"] = {k: prior["dropped"][k] + n for k, n in new["dropped"].items()}
+    new["complete"] = True
+    if prior.get("summary"):
+        new["summary"] = prior["summary"]
+
+
 def _read_lane(text, lane, run, shard=None):
     kept, areas, invalid, ignored, complete, declined, rejected, repaired = {}, [], 0, 0, False, [], [], 0  # kept: (id, title, trigger, line) -> candidate
     summary = None
@@ -1440,7 +1489,8 @@ def _read_lane(text, lane, run, shard=None):
     nit_mode = ("only" if pl.get("tier") == "lean" else True) if pl.get("nit") else False  # --nit --lean reports nits only
     parsed = list(_objects(text))  # read once: the paths of every line go into one ls-tree and one cat-file
     roots = [r for r in (target.root_of(target.load_json(run, "target.json")).rstrip(os.sep), os.path.join(base, "tree")) if r]
-    unmatched = 0  # inspected entries that name no pinned file
+    unmatched = 0  # inspected entries that name no pinned or changed file
+    changed = _diff_names(run)  # a deleted file and the old name of a rename are not pinned
     cited, named = set(), set()
     for _, o, _ in parsed:
         if o is None:
@@ -1483,7 +1533,7 @@ def _read_lane(text, lane, run, shard=None):
                         esc = {k: v[0] for k, v in by.items() if len(v) == 1}
                 # each form _names yields: a pinned name, else an escaped echo (esc holds pinned files only), the first hit wins
                 for a in got:
-                    areas += next(([q] for s in _names(a, roots) for q in [_norm(s) if _norm(s) in pin.files else (esc or {}).get(s)] if q), [])
+                    areas += next(([q] for s in _names(a, roots) for q in [_norm(s) if _norm(s) in pin.files else (esc or {}).get(s) or changed.get(target.shown(_norm(s) or ""))] if q), [])
                 unmatched += given - (len(areas) - before)
             if "declined" in o and lane == "spec":
                 good, bad = _declined(o, ctx, copied)
@@ -1504,7 +1554,7 @@ def _read_lane(text, lane, run, shard=None):
         hits = {k: copied(c[k], [(c["path"], _quote_rows(c["rows"], c["quote"]))]) for k in ("title", "trigger", "fix")} if c is not None and copied else {}
         if any(hits.values()):  # CTX-03: the count of the worst field and every field's positions, never its text
             c, check = None, _copy_reason(max(map(len, hits.values())), hits)
-        same = c and (c["id"], c["title"], c["trigger"], c["line"])  # one id may carry two findings; _dedupe folds them
+        same = c and _same(c)
         if c is None or same in kept:
             if c is None:
                 invalid += 1
@@ -1636,7 +1686,10 @@ def _ingest(run, text, lane, shard):
     lanes = lanes if isinstance(lanes, dict) else {}
     key = lane if shard is None else "%s@%d" % (lane, shard)
     new = _read_lane(text, lane, run, shard)
-    if (lanes.get(key, {}).get("complete") is True and new.get("complete") is not True
+    prior = lanes.get(key)
+    # a stored lane that only misses files is added to, never replaced: the resumed agent may send only what is left
+    add = bool(prior and prior.get("uninspected")) and not os.path.exists(os.path.join(run, "rejected", key + ".txt"))
+    if (not add and lanes.get(key, {}).get("complete") is True and new.get("complete") is not True
             and (new["candidates"] or new["rejected"])):  # a partial retry of findings would lose the rest
         _counts(run, key)  # a refused retry is still a try
         raise target.Refuse("no-inspected-line", "the reply has findings but no inspected line, so it would replace the complete "
@@ -1644,6 +1697,14 @@ def _ingest(run, text, lane, shard):
     lanes[key] = new  # a re-ingest replaces only that lane
     rejected, repaired, disp = lanes[key].pop("rejected"), lanes[key].pop("repaired"), lanes[key].pop("dispositions")
     unmatched = lanes[key].pop("unmatched")  # a count only: an entry's text may hold spec text or a hidden character
+    tj = target.load_json(run, "target.json")
+    if prior:  # inspected names of all tries of a lane add up
+        new["inspected"] = prior["inspected"] + [a for a in new["inspected"] if a not in prior["inspected"]]
+    if add:
+        _add(new, prior)
+    cov = _coverage(run, tj, key, new["inspected"]) if new["complete"] else None
+    if cov:
+        new["changed"], new["uninspected"] = cov
     every = [c for n in sorted(lanes) for c in lanes[n]["candidates"]]
     cands, merged = _dedupe([c for c in every if "downgraded" not in c])  # a claims-missing one never absorbs a real one
     real = {x["id"] for x in cands}
@@ -1655,7 +1716,6 @@ def _ingest(run, text, lane, shard):
     dropped = {k: sum(v["dropped"][k] for v in lanes.values()) for k in ("invalid", "do_not_flag")}
     packs = _packs(run)
     refs = {sh: _refs(run, sh) for sh in {c.get("shard") for c in queue}}
-    tj = target.load_json(run, "target.json")
     diff, root = ledger.difference_path(tj), target.root_of(tj)
     plan = _plan(run)
     strict = plan.get("strict") is True and plan.get("mode") != "serial"  # serial: nothing to lift, no verifier
@@ -1676,10 +1736,11 @@ def _ingest(run, text, lane, shard):
         target.write_private(os.path.join(hand, c["id"] + ".md"), t)
     _reject(run, key, rejected)
     lost = [(why, ln) for why, ln, _, _ in rejected if why not in nit.REFUSED]  # the rejected file and the disposition keep a refused nit
-    _counts(run, key, len(lost), {key: repaired}, lambda n: n == key or n == "serial" or n.startswith("batch-"),
+    _counts(run, key, len(lost), {key: repaired + (_counts(run)["repaired"].get(key, 0) if add else 0)}, lambda n: n == key or n == "serial" or n.startswith("batch-"),
             [_lost_id(ln, lane) for _, ln in lost], {c["id"] for c in lanes[key]["candidates"]},
             lanes[key].get("complete") is True)
-    state = {n: "complete" if lanes[n].get("complete") is True else "incomplete" for n in sorted(lanes)}
+    state = {n: "complete" if lanes[n].get("complete") is True and not lanes[n].get("uninspected") else "incomplete"
+             for n in sorted(lanes)}
     _put(os.path.join(run, "candidates.json"), json.dumps(
         {"candidates": cands, "dropped": dropped, "inspected": [a for n in sorted(lanes) for a in lanes[n]["inspected"]],
          "lanes": lanes, "lane_state": state, "merged": merged, "doomed_ids": sorted(doomed),
@@ -2049,6 +2110,10 @@ def _build(run):
         doc["strict"], doc["inferred"] = True, sum(1 for i in findings if i["evidence_class"] == STRICT_CLASS)
     elif plan.get("strict") is True:
         doc["lost_guarantees"].append("--strict ignored: serial mode self-scores every candidate")
+    cov = {n: {"inspected": v["changed"] - len(v["uninspected"]), "changed": v["changed"]}
+           for n, v in cand.get("lanes", {}).items() if "changed" in v}
+    if cov:  # diff targets only
+        doc["coverage"] = cov
     cut = _history_cut(led)
     if cut:  # what history.build's caps left out of the files lanes were told to read
         doc["history_cut"] = cut
@@ -2180,8 +2245,10 @@ def _text(doc):
     out += ["shards reviewed: " + ", ".join("%d (%s files)" % (n, sh["files"].get(str(n), "?")) for n in sh["reviewed"])] if sh["reviewed"] else []
     out += ["shard skipped: %s (%s)%s" % (e(x.get("what")), e(x.get("why")), " %s files" % x["files"] if _int(x.get("files")) else "")
             for x in doc["skipped"] if _shard_skip(x)]  # legacy plans, from before the shard cap went (gh#71)
-    out += ["lane %s incomplete: reply had no inspected line" % e(n) for n, v in sorted(doc["lanes"].items())
+    seen = {n: "%d of %d changed files inspected" % (c["inspected"], c["changed"]) for n, c in doc.get("coverage", {}).items()}
+    out += ["lane %s incomplete: %s" % (e(n), seen.get(n, "reply had no inspected line")) for n, v in sorted(doc["lanes"].items())
             if v == "incomplete"]
+    out += ["lane %s: %s" % (e(n), seen[n]) for n, v in sorted(doc["lanes"].items()) if v == "complete" and n in seen]
     out += ["lane %s not-ingested: its reply was never ingested" % e(n) for n, v in sorted(doc["lanes"].items())
             if v == "not-ingested"]
     out += ["Not run: " + ", ".join(doc["not_run"])] if doc["not_run"] else []

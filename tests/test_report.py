@@ -865,6 +865,46 @@ class MultiLane(Lanes):
         self.assertEqual(sorted(os.listdir(out["handoff"])), sorted(i + ".md" for i in out["ids"]))
 
 
+class Coverage(Lanes):
+    base_files = dict(BASE, **{"src/other.py": "x = 1\n"})
+    feat_files = {"src/calc.py": FEAT, "src/other.py": "x = 2  # noqa\n"}
+
+    def status(self):
+        return json.loads(self.rep("status")[1])
+
+    def stored(self):
+        with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
+            return json.load(fh)["lanes"]["defects"]
+
+    def test_a_lane_stays_incomplete_while_a_changed_file_is_unread(self):
+        (kept,) = self.lane("defects", CAND, {"inspected": ["src/calc.py"]})["ids"]
+        st = self.status()
+        self.assertEqual((st["uninspected"], st["lane_state"], st["blocked"]),
+                         ({"defects": ["src/other.py"]}, {"defects": "incomplete"}, None))
+        self.verdicts(verdict(("return a - b", 5), "refuted"))
+        self.assertEqual(self.doc()["verdict"], "Needs discussion")
+        text = self.rep("render")[1]
+        self.assertIn("lane defects incomplete: 1 of 2 changed files inspected", text)
+        self.assertLess(text.index("changed files inspected"), text.index("Not run:"))
+        os.remove(os.path.join(self.run_dir, "verdicts.json"))
+        shutil.rmtree(os.path.join(self.run_dir, "replies"))
+        out = self.lane("defects", {"inspected": ["src/other.py"]})
+        self.assertEqual((out["ids"], out["lanes"]), ([kept], {"defects": "complete"}))
+        self.assertEqual(self.status()["uninspected"], {})
+        self.assertIn("lane defects: 2 of 2 changed files inspected", self.rep("render")[1])
+
+    def test_an_added_reply_keeps_every_finding_of_the_first(self):
+        twin = dict(CAND, title="other", trigger="t2")  # one id, two findings
+        hushed = dict(CAND, path="src/other.py", line=1, quote="x = 2")
+        self.lane("defects", CAND, hushed, {"summary": "first"}, {"inspected": ["src/calc.py"]})
+        first = self.stored()
+        self.assertEqual(self.lane("defects", CAND, twin)["lane_dropped"]["do_not_flag"], 1)  # no inspected line: an added reply replaces nothing, so it is taken
+        got = self.stored()
+        self.assertEqual(([c["title"] for c in got["candidates"]], got["complete"], got["inspected"], got["summary"]),
+                         ([first["candidates"][0]["title"], "other"], True, ["src/calc.py"], "first"))
+        self.assertEqual(self.status()["uninspected"], {"defects": ["src/other.py"]})
+
+
 class RepoTarget(Base):
     pin_args = ["--repo"]
 
@@ -1621,7 +1661,7 @@ class SpecAxis(Base):
     def test_single_declined_entry_without_outer_list(self):  # gh#111
         rows, inner, opn, _ = self.spec_rows()
         entry = {"spec_line": inner, "why": "tests cover it"}
-        out = self.lane({"declined": entry}, {"inspected": []})
+        out = self.lane({"declined": entry}, {"inspected": ["src/calc.py"]})
         self.assertEqual(out["dropped"]["invalid"], 0)
         self.assertEqual(out["dispositions"][0]["disposition"], "accepted")
         self.assertEqual(self.doc()["declined"], [entry])
@@ -1632,7 +1672,7 @@ class SpecAxis(Base):
             ({"spec_line": inner, "why": "y" * 301}, "declined-invalid:too-long"),
             ({"spec_line": inner, "why": rows[inner - 1]}, "declined-invalid:copied-from-spec:10:why@1=1-10"),
         ):
-            out = self.lane({"declined": bad}, {"inspected": []})
+            out = self.lane({"declined": bad}, {"inspected": ["src/calc.py"]})
             self.assertEqual(out["lane_dropped"]["invalid"], 1, bad)
             self.assertEqual([r["check"] for r in out["rejected"]], [reason])
             self.assertEqual(out["dispositions"][0]["disposition"], "rejected")
@@ -2370,8 +2410,8 @@ class Shards(Lanes):
         self.assertIn("shard 3", self.doc()["not_run"])  # the closed word post.py's guard and prior.py still accept
 
     def test_a_run_with_a_skipped_shard_never_reports_the_all_clear(self):  # review-code-5jeu
-        self.shard(1, {"inspected": ["src/only.py"]})
-        self.shard(2, {"inspected": ["src/calc.py"]})
+        self.shard(1, {"inspected": ["src/calc.py", "src/only.py"]})
+        self.shard(2, {"inspected": ["src/calc.py", "src/only.py"]})
         self.assertEqual(set(self.doc()["lanes"].values()), {"complete"})  # so only the skipped shard can block the all-clear
         self.assertEqual(self.doc()["verdict"], "Needs discussion")
         rc, text = self.rep("render")
@@ -2398,14 +2438,14 @@ class Shards(Lanes):
     def all_but(self, *lost):
         for lane, n in (("defects", 1), ("defects", 2), ("standards", 1), ("standards", 2)):
             if "%s@%d" % (lane, n) not in lost:
-                self.shard(n, {"inspected": ["src/calc.py"]}, lane=lane)
+                self.shard(n, {"inspected": ["src/calc.py", "src/only.py"]}, lane=lane)
 
     def test_a_lost_standards_shard_lane_alone_reads_needs_discussion(self):  # gh#71
         keys = ("defects@1", "defects@2", "standards@1", "standards@2")
         self.plan_calls(*keys)
         self.all_but("standards@2")
         self.assertEqual(self.doc()["verdict"], "Needs discussion")
-        self.shard(2, {"inspected": ["src/calc.py"]}, lane="standards")
+        self.shard(2, {"inspected": ["src/calc.py", "src/only.py"]}, lane="standards")
         self.assertEqual(self.doc()["verdict"], "No blocking findings")
 
     def test_a_lost_sota_lane_alone_changes_nothing(self):  # gh#71
@@ -4039,6 +4079,20 @@ class InspectedNames(Lanes):  # review-code-wcmq.9: a lane writes the repository
         out, areas = self.read("src/odd (1).py", "tree/x.py")
         self.assertEqual((sorted(areas), out.get("inspected_unmatched")), (["src/odd (1).py", "tree/x.py"], 0))
 
+
+    def test_a_deleted_file_and_an_old_name_are_credited(self):
+        old = "".join("v%d = %d\n" % (i, i) for i in range(20))
+        self.git("checkout", "-q", "main")
+        gitfix.commit(self.repo, {"src/gone.py": "a = 1\n", "src/old.py": old}, "more base")
+        self.git("checkout", "-q", "feat")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.git("rm", "-q", "src/gone.py")
+        self.git("mv", "src/old.py", "src/new.py")
+        self.git("commit", "-qm", "delete and rename")
+        self.run_dir = self.pin(self.pin_args)
+        out, areas = self.read("src/calc.py", "src/gone.py", "src/old.py (diff only)")
+        self.assertEqual((areas, out["inspected_unmatched"]), (["src/calc.py", "src/gone.py", "src/new.py"], 0))
+        self.assertNotIn("src/new.py", json.loads(self.rep("status")[1])["uninspected"].get("defects", []))
 
     def test_an_entry_of_many_note_openers_builds_only_the_three_cuts_it_keeps(self):  # PR #100: one candidate per match was built, then cut to three
         entry = " (" * 20000 + ")"

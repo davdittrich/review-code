@@ -996,6 +996,48 @@ class Shards(ShardBase):
         self.assertNotIn("shard skipped", out)
 
 
+class DiffShards(ShardBase):
+    pin_args = ["main"]
+    base_files = dict({"m/f%02d.py" % i: "x = 1\n" for i in range(41)}, **{"gone.py": "old = 1\n", "old.py": PAD})
+    feat_files = {"m/f%02d.py" % i: "x = 2\n" for i in range(41)}
+
+    def setUp(self):
+        super().setUp()
+        self.git("rm", "-q", "gone.py")
+        self.git("mv", "old.py", "new.py")
+        self.git("commit", "-qm", "delete and rename")
+        self.run_dir = self.pin(self.pin_args)
+
+    def test_a_diff_over_the_file_cap_is_sharded_with_its_own_hunks(self):
+        import plan as mod
+        import sanitize
+        p = self.run_plan(shard_bytes=mod.SHARD_BYTES)
+        included = self.read_json("target.json")["included"]
+        files = [f for s in p["shards"] for f in s["files"]]
+        self.assertEqual((sorted(files), len(p["shards"]) > 1, p["confirm"]), (sorted(included), True, True))
+        self.assertLessEqual(max(len(s["files"]) for s in p["shards"]), mod.MAX_TURNS["finder"])
+        texts = []
+        for s in p["shards"]:
+            own = [(n, t) for n, _, t in sanitize.sections(self.read_text("shards", str(s["id"]), "change.diff"))]
+            self.assertEqual(sorted(n for n, _ in own), s["files"])
+            texts += [t for _, t in own]
+        self.assertEqual(sorted(texts), sorted(t for _, _, t in sanitize.sections(self.read_text("change.diff"))))
+
+    def test_a_diff_in_one_deep_directory_is_cut_by_bytes_too(self):
+        import plan as mod
+        size = {"a/b/f%d.py" % i: 60 for i in range(4)}
+        with mock.patch.object(mod, "SHARD_BYTES", 130):
+            self.assertEqual([len(g) for g in mod._groups(sorted(size), size, 40)], [2, 2])
+
+    def test_a_shard_build_makes_no_forge_call(self):
+        import ledger
+        import plan as mod
+        with mock.patch.object(ledger, "_gather_spec", side_effect=AssertionError("forge")), \
+                mock.patch.object(ledger, "_commit_messages", side_effect=AssertionError("log")):
+            p = self.run_plan(shard_bytes=mod.SHARD_BYTES)
+        self.assertGreater(len(p["shards"]), 1)
+
+
 class Inventory(Fixture):
     feat_files = {"src/calc.py": tr.FEAT + "import requests\n", "requirements.txt": "flask==2.0\n"}
 

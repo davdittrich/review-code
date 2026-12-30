@@ -488,7 +488,7 @@ class SharedPhrases(unittest.TestCase):
     READERS = NAV_LANES + ("spec-finder",)
     # The cap is the real total of the six reader prompts: slack would let a clause in unpaid. Raised as the evidence clause and
     # inspected-line text grew; the owner allows net added text (review-code-wcmq).
-    READER_BYTES = 38609
+    READER_BYTES = 38810
 
     def text(self, name):
         return "\n".join(parts(name)[1])

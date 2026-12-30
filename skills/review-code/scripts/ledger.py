@@ -1123,7 +1123,7 @@ def _find_list(paths, what):
     return out + "\n(+%d more %s files not listed: search the repository for them)" % (len(paths) - CAP_FIND, what) if len(paths) > CAP_FIND else out
 
 
-def build(run: str, spec: Optional[str] = None, spec_paths=(), nit: bool = False, rubrics=()) -> dict:
+def build(run: str, spec: Optional[str] = None, spec_paths=(), nit: bool = False, rubrics=(), spec_text: bool = True) -> dict:
     # the run path goes into the lane inputs as UTF-8 text; a lone surrogate (a non-UTF-8 git dir name) cannot
     target.require_utf8([run], "non-utf8-name", "the run directory path is not valid UTF-8")
     try:
@@ -1148,9 +1148,13 @@ def build(run: str, spec: Optional[str] = None, spec_paths=(), nit: bool = False
     rubric_entries = _rubrics(run, rubrics, repo) if rubrics else _recorded_rubrics(run)
     conventions = conventions + rubric_entries
 
-    messages = _commit_messages(repo, tj["commits"])
+    messages = _commit_messages(repo, tj["commits"]) if spec_text else []
     tree_ls = head_ls if head_ls is not None else target.tree_listing(head, repo)
-    sources, capped["issues"], sections, found_spec, adr_only = _gather_spec(tj, spec, tree_ls, messages, spec_paths)
+    if spec_text:
+        sources, capped["issues"], sections, found_spec, adr_only = _gather_spec(tj, spec, tree_ls, messages, spec_paths)
+    else:  # a shard: no lane reads its spec.md, and every shard would repeat each forge call
+        sources, capped["issues"], found_spec, adr_only = [], False, False, False
+        sections = {"pr": [], "issues": [], "files": [], "adrs": []}
     spec_status = "found" if found_spec else "none"
 
     led = {

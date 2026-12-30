@@ -140,6 +140,8 @@ class Grammar(tp.Base):
 class Rereview(tp.Base):
     """Two files, two runs on two heads (a rebase between them), one fake forge that keeps its reviews across both."""
 
+    inspected = ["src/calc.py", "src/util.py"]
+
     def setUp(self):
         self._td = __import__("tempfile").TemporaryDirectory()
         self.addCleanup(self._td.cleanup)

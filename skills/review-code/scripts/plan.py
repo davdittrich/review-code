@@ -272,18 +272,19 @@ def _install_packs(run, packs, nit=None, strict=None):
         ("Nit mode", nit), ("Strict mode", strict)])
 
 
-# Module shards (path and repo targets). 400000 bytes is about 100k tokens at 4 bytes per token, which leaves room in
+# Module shards. 400000 bytes is about 100k tokens at 4 bytes per token, which leaves room in
 # a 200k-token lane context for the ledger, the diff and the lane's output.
 SHARD_BYTES = 400000
 CHURN_DAYS = 180  # about two release cycles
 CHURN_COMMITS = 5000  # shortcut: only the last 5000 commits count, upgrade when a monorepo needs more
 
 
-def _groups(files, size):
+def _groups(files, size, cap=None):
     """Ordered file lists: top-level directory groups (root files form "."), a group above SHARD_BYTES split by its
     second path component, a group over ledger.CAP_FIND paths cut into runs of at most that many in path order, small groups packed
     first-fit decreasing up to SHARD_BYTES and CAP_FIND paths (shards ordered by first path), so no shard's input list is cut off.
-    shortcut: one level of byte split only, so a single huge directory below that stays one shard; upgrade when one appears."""
+    A diff gives its own path `cap`, and its runs also end at SHARD_BYTES, so only a single larger file exceeds that.
+    shortcut: one level of byte split only for a path or repo target, so a single huge directory below that stays one shard; upgrade when one appears."""
     by = {}
     for p in sorted(files):
         by.setdefault(p.split("/")[0] if "/" in p else ".", []).append(p)
@@ -297,8 +298,17 @@ def _groups(files, size):
             groups += [sub[k] for k in sorted(sub)]
         else:
             groups.append(by[top])
-    cap = ledger.CAP_FIND
-    groups = [g[i:i + cap] for g in groups for i in range(0, len(g), cap)]
+    room = SHARD_BYTES if cap else float("inf")
+    cap, runs = cap or ledger.CAP_FIND, []
+    for g in groups:
+        n = 0
+        for i, p in enumerate(g):
+            if i == 0 or len(runs[-1]) == cap or n + size[p] > room:
+                runs.append([])
+                n = 0
+            runs[-1].append(p)
+            n += size[p]
+    groups = runs
     bins = []  # first-fit decreasing: a small group fills an earlier gap, so fewer shards (each pays a fixed start)
     for g in sorted(groups, key=lambda g: -sum(size[p] for p in g)):
         n = sum(size[p] for p in g)
@@ -338,19 +348,27 @@ def _rank_shards(tj, led, groups, stats):
     return sorted(ranked, key=lambda r: (-r[0], r[1][0]))
 
 
-def _build_shard(run, tj, i, files, trust, packs, nit=None, tools=(), strict=None):
-    """<run>/shards/<i>/: target.json for its files, empty change.diff, own ledger and tree, the run's trust answer,
+def _diff_parts(run, included):
+    """[(included name or None, text)] of each file section of change.diff; None: a section of no included file."""
+    with open(os.path.join(run, "change.diff"), encoding="utf-8", errors="replace", newline="") as fh:
+        diff, inc = fh.read(), set(included)
+    return [(next((n for n in (target.shown(p) for p in (new, old) if p) if n in inc), None), text)
+            for new, old, text in sanitize.sections(diff)]
+
+
+def _build_shard(run, tj, i, files, trust, packs, nit=None, tools=(), strict=None, parts=()):
+    """<run>/shards/<i>/: target.json for its files, change.diff with their sections and those of no included file, own ledger and tree, the run's trust answer,
     and the global packs that match its files."""
     d = os.path.join(run, "shards", str(i))
     os.makedirs(d, mode=0o700)
     target.write_private(os.path.join(d, "target.json"), json.dumps(dict(tj, included=files, run=d), sort_keys=True, indent=2))
-    target.write_private(os.path.join(d, "change.diff"), "")
+    mine = set(files)
+    target.write_private(os.path.join(d, "change.diff"), "".join(t for n, t in parts if n is None or n in mine))
     ledger.copy_rubrics(run, d)  # gh#83: the run's rubric copies and hashes, so a shard's rule check finds them
-    ledger.build(d, nit=bool(nit))
+    ledger.build(d, nit=bool(nit), spec_text=False)
     if trust in ledger.TRUST_VALUES:
         ledger.trust_set(d, trust)
     ledger.tools_set(d, tools)
-    mine = set(files)
     _install_packs(d, [(n, [f for f in fs if f in mine]) for n, fs in packs if mine & set(fs)], nit, strict)
     return d
 
@@ -603,10 +621,21 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     packs, dropped = ranked[:caps["max_packs"]], ranked[caps["max_packs"]:]
     skipped += [{"what": "pack " + n, "why": "pack cap"} for n, _ in dropped]
     nit_text = ((NIT_MODE + NIT_ONLY) if tier == "lean" else NIT_MODE) if nit else None
-    groups = None
+    parts = []
     if tj["kind"] in ledger.WHOLE:
         stats = {p: (blobs[p][0] if p in blobs else 0, counts.get(p)) for p in tj["included"]}  # (bytes, lines or None) as pinned
         groups = _groups(tj["included"], {p: v[0] for p, v in stats.items()})
+    else:  # a diff: sized by its sections of change.diff, and at most as many files as a finder has turns
+        parts = _diff_parts(run, tj["included"])
+        size = dict.fromkeys(tj["included"], 0)
+        for n, text in parts:
+            if n is not None:
+                size[n] += len(text.encode("utf-8"))
+        groups = _groups(tj["included"], size, MAX_TURNS["finder"])
+        if len(groups) > 1:
+            counts = _heads(tj, blobs)[1]
+            stats = {p: (size[p], counts.get(p)) for p in tj["included"]}
+    if tj["kind"] in ledger.WHOLE:
         big = max(map(len, groups), default=0)  # review-code-1117: refuse before any pack or shard directory is written
         for lane in ("defects", "standards"):
             if lane in lanes and big > ledger.CAP_FIND:
@@ -614,13 +643,12 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     strict_text = STRICT_MODE if strict and not serial else None
     _install_packs(run, packs, nit_text, strict_text)
     shards = []
-    if groups is not None:
-        if len(groups) > 1:  # one group is the parent run itself
-            shutil.rmtree(os.path.join(run, "shards"), ignore_errors=True)
-            os.makedirs(os.path.join(run, "shards"), mode=0o700)
-            for i, (risk, files) in enumerate(_rank_shards(tj, led, groups, stats), 1):
-                shards.append({"id": i, "run": _build_shard(run, tj, i, files, ledger.stored_trust(led), packs, nit_text, tools, strict_text),
-                               "files": files, "risk": round(risk, 3)})
+    if len(groups) > 1:  # one group is the parent run itself
+        shutil.rmtree(os.path.join(run, "shards"), ignore_errors=True)
+        os.makedirs(os.path.join(run, "shards"), mode=0o700)
+        for i, (risk, files) in enumerate(_rank_shards(tj, led, groups, stats), 1):
+            shards.append({"id": i, "run": _build_shard(run, tj, i, files, ledger.stored_trust(led), packs, nit_text, tools, strict_text, parts),
+                           "files": files, "risk": round(risk, 3)})
     for lane in lanes:
         if lane == "spec" and spec_none:
             skipped.append({"what": "spec", "why": "no spec"})
@@ -650,7 +678,7 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
            "packs": [{"name": n, "path": os.path.join("inputs", "packs", n + ".md"), "files": f} for n, f in packs],
            "shards": shards, "skipped": skipped, "lost_guarantees": lost, "tools": sorted(tools),
            "lost_capabilities": ["%s: %s" % (t, TOOLS[t]["loss"]) for t in _selectable() if t not in tools],
-           "sota_inventory": inventory, "preview": [], "confirm": tier == "deep" or tj["kind"] in ledger.WHOLE, "ai": ai,
+           "sota_inventory": inventory, "preview": [], "confirm": tier == "deep" or tj["kind"] in ledger.WHOLE or bool(shards), "ai": ai,
            "effective_overrides": {k: v for k, v in sorted(cfg.items())  # the declared default is no override
                                    if k != "default_tier" or not (flag_tier or v == DEFAULT_TIER)}}
     if off:  # absent for Claude Code, so its plan.json stays byte-identical

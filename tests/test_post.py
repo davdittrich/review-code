@@ -214,11 +214,13 @@ class Base(unittest.TestCase):
                   "trigger": "trigger %d" % n, "quote": row(n), "fix": fix or "fix %d" % n} for n, cat in specs]
         return self.ingest(cands, {n: (n, row(n)) for n, _ in specs}, unverifiable)
 
+    inspected = ["src/calc.py"]  # every changed file of the fixture
+
     def ingest(self, cands, cites, unverifiable=()):
         """cands: full candidate objects; cites: {line: (line, quote)} the one-line evidence per candidate. Ids by line."""
         cli("report.py", ["discard", "--run", self.run_dir], self.repo, self.tmp)  # a lane ingest after verdicts refuses (review-code-edk)
         rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp,
-                           lines(*cands, {"inspected": ["src/calc.py"]}))
+                           lines(*cands, {"inspected": self.inspected}))
         self.assertEqual((rc, err), (0, ""), out)
         ids = {c["line"]: fid(c["path"], c["category"], c["quote"]) for c in cands}
         verdicts = [{"id": ids[n], "verdict": "unverifiable", "reason": "r"} if n in unverifiable else

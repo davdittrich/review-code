@@ -298,6 +298,30 @@ def _hdr_path(s: str, prefix: str) -> Optional[str]:
     return s[len(prefix):] if s.startswith(prefix) else s
 
 
+def sections(diff: str):
+    """(new path, old path, text) per file of a unified diff; the texts join back to it. The paths come from the file's
+    header: walk yields nothing for a pure rename, a mode change or an empty file."""
+    for text in re.split(r"(?m)^(?=diff --git )", diff):
+        if not text:
+            continue
+        head = text.split("\n@@ ")[0].split("\n")
+        rest = head[0][len("diff --git "):]
+        quoted = re.match(r'"(?:[^"\\]|\\.)*"', rest)
+        cut = quoted.end() if quoted else len(rest) // 2  # without a rename the two halves are equal, spaces or not
+        old, new = _hdr_path(rest[:cut], "a/"), _hdr_path(rest[cut + 1:], "b/")
+        for ln in head[1:]:
+            key, _, val = ln.partition(" ")
+            if ln.startswith(("rename from ", "copy from ")):
+                old = unquote_path(ln.split(" ", 2)[2])
+            elif ln.startswith(("rename to ", "copy to ")):
+                new = unquote_path(ln.split(" ", 2)[2])
+            elif key == "---":
+                old = _hdr_path(val, "a/") or old
+            elif key == "+++":
+                new = _hdr_path(val, "b/") or new
+        yield new, old, text
+
+
 def strip_hidden_diff(diff: str, full: Optional[str] = None) -> Tuple[str, List[dict]]:
     """Apply strip_hidden to the lines of every prose or markup file in a unified diff, keeping every line
     and its prefix. `full` is the same diff with the whole file as context (git diff -U999999): it gives each

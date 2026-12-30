@@ -689,5 +689,17 @@ class TestInvisibleScanCost(unittest.TestCase):
             self.assertEqual(m.call_count, 2 * reps)  # the e-acute and the ZWSP only
 
 
+class Sections(unittest.TestCase):
+    def test_sections_name_renamed_deleted_empty_and_mode_only_files(self):
+        diff = ("diff --git a/o ld.py b/n ew.py\nsimilarity index 100%\nrename from o ld.py\nrename to n ew.py\n"
+                "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\nindex 1..0\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-diff --git a/x b/x\n"
+                "diff --git a/e b/c b/e b/c\nnew file mode 100644\nindex 0..e\n"
+                'diff --git "a/t\\tb" "b/t\\tb"\nold mode 100644\nnew mode 100755\n')
+        got = list(sanitize.sections(diff))
+        self.assertEqual([(n, o) for n, o, _ in got], [("n ew.py", "o ld.py"), ("gone.py", "gone.py"), ("e b/c", "e b/c"), ("t\tb", "t\tb")])
+        self.assertEqual("".join(t for _, _, t in got), diff)
+        self.assertEqual(list(sanitize.sections("")), [])
+
+
 if __name__ == "__main__":
     unittest.main()
