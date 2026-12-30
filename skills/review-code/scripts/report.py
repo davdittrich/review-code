@@ -68,7 +68,7 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
 Document also: not_run[] (closed words: a lane name with optional @shard, `shard N`, `repro`, `serial`; from plan skipped[] entries, lanes not complete, serial mode, and repro when trust is not own or a finding has no repro outcome while the ledger lists tests or config).
 A Standards `convention` item also carries rule and rule_source. A `nit` item (only under --nit; plan.json nit) also carries basis (rule|norm for Standards, evidence for Defects and Spec: its category); a norm item carries norm_for, norm_against, norm_glob and norm{for, against, total}, counted by the skill over the pinned tree. The document carries nit (the nit count) only under --nit. Only under plan.json sweep (true), a finding whose first quoted line (8 characters or more) also occurs in the pinned tree outside the diff carries same_class [{path, line, text}] (5 at most, sorted) and same_class_omitted (the rest), found by git grep -F at report time; no verdict reads them. Under --strict (plan.json strict, not serial) it also carries strict (true) and inferred (the count of class-inferred findings). skipped[] lists what plan.json left out.
 Document also: summary[{lane, text}] (model-written change summary, sorted by shard, untrusted), lean_lines (sum of end_line - line + 1 over verified lean findings, an estimate), lanes{lane: complete|incomplete|not-ingested} (incomplete = the reply had no `inspected` line, or on a diff target a Defects, Standards or Spec lane has a changed file unread; coverage{lane: {inspected, changed}} counts those, only when non-empty; not-ingested = plan.json called it, no reply was ingested), merged (candidates
-folded into a same-axis neighbour or one with the same id; a lane line is `duplicate` only when its id, title, trigger and line repeat an accepted one), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
+folded into a same-axis neighbour or one with the same id; a lane line is `duplicate` only when its id, title, trigger and line repeat an accepted one), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried; of two findings on one quote, a retry with one recovers one), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
 every non-SOTA candidate; spec_ids holds the Spec candidates for review-code:spec-verifier; SOTA candidates are in
 neither), dropped, handoff, lanes, merged, repaired, rejected
 [{lane, index (1-based row of that lane's rejected file), check}], never the wire line. A candidates.json from before
@@ -983,6 +983,33 @@ def _sources(x):
     return x
 
 
+def _lost_ids(lines, lane, cands):
+    """(the id of each lost wire line, the ids `cands` carry), for _counts. One id may name several findings of a lane, so the
+    distinct (title, trigger) of an id are numbered, those of the accepted candidates `cands` first: X, X#2, X#3. A retry that
+    carries one of two then recovers one. A line that names no id gives None; a line whose finding `cands` holds is not lost."""
+    seen, found, out = {}, set(), []
+
+    def nth(i, title, trigger):
+        keys, k = seen.setdefault(i, []), json.dumps([title, trigger])  # JSON: a rejected line's title may be a list
+        if k not in keys:
+            keys.append(k)
+        n = keys.index(k) + 1
+        return i if n == 1 else "%s#%d" % (i, n)
+
+    for c in cands:
+        found.add(nth(c["id"], c["title"], c["trigger"]))
+    for ln in lines:
+        i = _lost_id(ln, lane)
+        if i is None:
+            out.append(None)
+            continue
+        o = _parse(ln, _loads)[1]
+        said = [(k, o[k]) for k in ("title", "trigger") if isinstance(o.get(k), str)]
+        if not any(c["id"] == i and all(c[k] == v for k, v in said) for c in cands):
+            out.append(nth(i, o.get("title"), o.get("trigger")))
+    return out, found
+
+
 def _candidate(o, pin, lane, base, ctx=None, nit_mode=False):
     """(candidate, None), or (None, the failing check): cites and a norm count are judged in the pinned tree `pin`."""
     for k in CANDIDATE_REQUIRED:
@@ -1201,7 +1228,7 @@ def _counts(run, name=None, lost=0, repaired=None, drop=lambda n: False, ids=Non
     discard resets them, except that a lane ingest moves a lost line to recovered once its finding id arrives (a lost line
     that named no id: once a complete retry of the lane loses no such line again); repaired is the latest reading of each name, replaced by `repaired` after `drop` removes the
     names it covers. A lane ingest passes `ids`, the finding id of each line it lost (None when the line named none),
-    and `found`, the ids it accepted: a lost line whose id is in `found` moves from lost to recovered. Returns the
+    and `found`, the ids it accepted, both as _lost_ids numbers them: a lost line whose id is in `found` moves from lost to recovered. Returns the
     stored counters."""
     path = os.path.join(run, "counters.json")
     try:
@@ -1751,8 +1778,9 @@ def _ingest(run, text, lane, shard):
     _reject(run, key, rejected)
     _unread(run, key, new.get("uninspected"))
     lost = [(why, ln) for why, ln, _, _ in rejected if why not in nit.REFUSED]  # the rejected file and the disposition keep a refused nit
-    _counts(run, key, len(lost), {key: repaired + (_counts(run)["repaired"].get(key, 0) if add else 0)}, lambda n: n == key or n == "serial" or n.startswith("batch-"),
-            [_lost_id(ln, lane) for _, ln in lost], {c["id"] for c in lanes[key]["candidates"]},
+    ids, found = _lost_ids([ln for _, ln in lost], lane, lanes[key]["candidates"])
+    _counts(run, key, len(ids), {key: repaired + (_counts(run)["repaired"].get(key, 0) if add else 0)}, lambda n: n == key or n == "serial" or n.startswith("batch-"),
+            ids, found,
             lanes[key].get("complete") is True)
     state = {n: "complete" if lanes[n].get("complete") is True and not lanes[n].get("uninspected") else "incomplete"
              for n in sorted(lanes)}

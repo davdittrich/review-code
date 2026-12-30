@@ -2644,6 +2644,19 @@ class LostRecovery(Lanes):  # gh-14: a lost line counts as recovered only when t
         self.assertEqual((d["lost"], d.get("recovered")), ({"standards": 2}, None))  # losses add up while a retry loses lines
 
 
+    def test_a_second_finding_on_one_quote_left_out_of_the_retry_stays_lost(self):
+        a, b = CAND, dict(CAND, title="status unchecked", trigger="a 500 passes")  # one path, category and quote: one id
+        bad = dict(b, severity="urgent")
+        for first, retry, lost in (((a, bad), (a,), {"defects": 1}), ((a, bad), (dict(a, title="reworded"),), {"defects": 1}),
+                                   ((a, bad), (a, b), None), ((dict(a, severity="urgent"), bad), (a,), {"defects": 1}),
+                                   ((bad, b), (b,), None), ((dict(b, trigger=None), b), (b,), None)):
+            with self.subTest(first=first, retry=retry):
+                self.rep("discard")
+                self.lane("defects", *first, self.INS)
+                self.lane("defects", *retry, self.INS)
+                self.assertEqual(self.doc().get("lost"), lost)
+
+
 class RuleMarkdown(Lanes):  # gh-14: convention files are Markdown, the lane quotes the rendered rule
     base_files = dict(BASE, **{"REVIEW.md": "Never **subtract** where the __name__ says add, see [the guide](docs/g.md).\n"})
     feat_files = {"src/calc.py": FEAT}
