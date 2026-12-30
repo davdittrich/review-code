@@ -65,7 +65,7 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
 Document also: not_run[] (closed words: a lane name with optional @shard, `shard N`, `repro`, `serial`; from plan skipped[] entries, lanes not complete, serial mode, and repro when trust is not own or a finding has no repro outcome while the ledger lists tests or config).
 A Standards `convention` item also carries rule and rule_source. A `nit` item (only under --nit; plan.json nit) also carries basis (rule|norm for Standards, evidence for Defects and Spec: its category); a norm item carries norm_for, norm_against, norm_glob and norm{for, against, total}, counted by the skill over the pinned tree. The document carries nit (the nit count) only under --nit. Only under plan.json sweep (true), a finding whose first quoted line (8 characters or more) also occurs in the pinned tree outside the diff carries same_class [{path, line, text}] (5 at most, sorted) and same_class_omitted (the rest), found by git grep -F at report time; no verdict reads them. Under --strict (plan.json strict, not serial) it also carries strict (true) and inferred (the count of class-inferred findings). skipped[] lists what plan.json left out.
 Document also: summary[{lane, text}] (model-written change summary, sorted by shard, untrusted), lean_lines (sum of end_line - line + 1 over verified lean findings, an estimate), lanes{lane: complete|incomplete|not-ingested} (incomplete = the reply had no `inspected` line; not-ingested = plan.json called it, no reply was ingested), merged (candidates
-folded into a same-axis neighbour), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
+folded into a same-axis neighbour or one with the same id; a lane line is `duplicate` only when its id, title, trigger and line repeat an accepted one), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
 every non-SOTA candidate; spec_ids holds the Spec candidates for review-code:spec-verifier; SOTA candidates are in
 neither), dropped, handoff, lanes, merged, repaired, rejected
 [{lane, index (1-based row of that lane's rejected file), check}], never the wire line. A candidates.json from before
@@ -1308,13 +1308,16 @@ def _dedupe(cands):
     """(survivors, merged count). Per axis, candidates on one path and category whose ranges lie within 2 lines merge;
     the more severe survives, then the longer trigger, then the smaller id. A wrong merge hides a finding and a missed
     one shows two, so categories and axes never merge. One id (shards whose trees share a referenced file) always
-    merges first, wherever its lines are: the more severe, then the longer trigger, then the lower line and shard."""
-    best, merged = {}, 0
+    merges first, wherever its lines are: the more severe, then the longer trigger, then the lower line and shard; one
+    whose trigger or line differs from the survivor's is listed in merged_from under that same id."""
+    best, folded, merged = {}, {}, 0
     for c in sorted(cands, key=lambda c: (SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["line"],
                                           c.get("shard") or 0)):
         k = (c["axis"], c["path"], c["category"], c["id"])  # the id is a 40-bit hash: never merge across its inputs
         merged += k in best
-        best.setdefault(k, c)
+        first = best.setdefault(k, c)
+        if (c["line"], c["trigger"]) != (first["line"], first["trigger"]):
+            folded.setdefault(k, {})[c["line"], c["trigger"]] = c  # keyed: a repeat from another shard is one row
     out = []
     ordered = sorted(best.values(), key=lambda c: (c["axis"], c["path"], c["category"], c["line"], c["end_line"], c["id"]))
     i = 0
@@ -1325,9 +1328,10 @@ def _dedupe(cands):
             end, j = max(end, ordered[j]["end_line"]), j + 1
         group = ordered[i:j]
         win = min(group, key=lambda c: (SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["id"]))
+        away = [c for c in group if c is not win] + [f for c in group for f in folded.get((c["axis"], c["path"], c["category"], c["id"]), {}).values()]
         out.append(dict(win, also_found_by=sorted({c["source_lane"] for c in group} - {win["source_lane"]}),
                         merged_from=[{"id": c["id"], "line": c["line"], "end_line": c["end_line"], "trigger": c["trigger"][:MERGED_TRIGGER]}
-                                     for c in sorted(group, key=lambda c: (c["line"], c["id"])) if c is not win]))
+                                     for c in sorted(away, key=lambda c: (c["line"], c["id"]))]))
         merged, i = merged + len(group) - 1, j
     return sorted(out, key=lambda c: c["id"]), merged
 
@@ -1396,7 +1400,7 @@ def _declined(o, ctx, copied):
 
 
 def _read_lane(text, lane, run, shard=None):
-    kept, areas, invalid, ignored, complete, declined, rejected, repaired = {}, [], 0, 0, False, [], [], 0
+    kept, areas, invalid, ignored, complete, declined, rejected, repaired = {}, [], 0, 0, False, [], [], 0  # kept: (id, title, trigger, line) -> candidate
     summary = None
     disp = []
     ctx = _spec_lines(run) if lane == "spec" else _inventory(run) if lane == "sota" else None
@@ -1473,7 +1477,8 @@ def _read_lane(text, lane, run, shard=None):
         dup = max((copied(c[k], [(c["path"], _quote_rows(c["rows"], c["quote"]))]) for k in ("title", "trigger", "fix")), default=0) if c is not None and copied else 0
         if dup:  # CTX-03: the count of the worst field, never its text
             c, check = None, "copied-from-spec:%d" % dup
-        if c is None or c["id"] in kept:
+        same = c and (c["id"], c["title"], c["trigger"], c["line"])  # one id may carry two findings; _dedupe folds them
+        if c is None or same in kept:
             if c is None:
                 invalid += 1
                 rejected.append((why or check, ln, n, spec_lane))
@@ -1487,7 +1492,7 @@ def _read_lane(text, lane, run, shard=None):
             if any(_norm(name) in pin.files for name in _claimed(c)):
                 c["downgraded"] = "claims-missing"  # the pinned tree has what the finding calls missing: no verifier call
             disp.append(_disp(n, c["id"], "downgraded" if "downgraded" in c else "accepted", c.get("downgraded", ok)))
-            kept[c["id"]] = dict(c, shard=shard) if shard is not None else c
+            kept[same] = dict(c, shard=shard) if shard is not None else c
     return {"candidates": sorted(kept.values(), key=lambda c: c["id"]), "inspected": areas, "complete": complete,
             **({"summary": summary} if summary else {}), "declined": declined, "dropped": {"invalid": invalid, "do_not_flag": ignored}, "rejected": rejected,
             "repaired": repaired, "dispositions": disp, "unmatched": unmatched}
@@ -1614,8 +1619,10 @@ def _ingest(run, text, lane, shard):
     unmatched = lanes[key].pop("unmatched")  # a count only: an entry's text may hold spec text or a hidden character
     every = [c for n in sorted(lanes) for c in lanes[n]["candidates"]]
     cands, merged = _dedupe([c for c in every if "downgraded" not in c])  # a claims-missing one never absorbs a real one
-    down = {c["id"]: c for c in every if "downgraded" in c and c["id"] not in {x["id"] for x in cands}}
-    cands = sorted(cands + list(down.values()), key=lambda c: c["id"])
+    real = {x["id"] for x in cands}
+    down, more = _dedupe([c for c in every if "downgraded" in c and c["id"] not in real])
+    merged += more
+    cands = sorted(cands + down, key=lambda c: c["id"])
     doomed = _doomed(run, cands)
     queue = _queue(cands, doomed)
     dropped = {k: sum(v["dropped"][k] for v in lanes.values()) for k in ("invalid", "do_not_flag")}

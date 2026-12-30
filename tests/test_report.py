@@ -2244,6 +2244,14 @@ class Shards(Lanes):
             (c,) = json.load(fh)["candidates"]
         self.assertEqual((c["line"], c["shard"], c["severity"]), (5, 2, "blocking"))
 
+    def test_one_id_from_two_shards_lists_the_other_trigger(self):
+        self.shard(1, mc(3))
+        out = self.shard(2, mc(3, trigger="t2"))
+        self.assertEqual((len(out["ids"]), out["merged"]), (1, 1))
+        with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
+            (c,) = json.load(fh)["candidates"]
+        self.assertEqual([(m["id"], m["trigger"]) for m in c["merged_from"]], [(c["id"], "t2")])
+
     def test_a_shard_cite_is_checked_in_the_pinned_tree_not_the_shard_copy(self):  # gh#50: shards share the pinned tree
         self.assertEqual(self.shard(1, mc(3))["dropped"]["invalid"], 0)
         out = self.shard(2, mc(3))
@@ -3745,6 +3753,26 @@ class Dispositions(Lanes):
         self.assertEqual([(d["disposition"], d["reason"]) for d in out["dispositions"]],
                          [("accepted", None), ("rejected", "duplicate"), ("accepted", None), ("rejected", "bad-summary"),
                           ("accepted", None)])
+
+    def test_a_second_finding_on_one_quote_is_merged_and_printed(self):
+        other = mc(3, title="status unchecked", trigger="a 500 passes")  # shorter, so the first one survives
+        out = self.lane("defects", mc(3), other, mc(3), self.INS)
+        self.assertEqual([(d["disposition"], d["reason"]) for d in out["dispositions"]][:3],
+                         [("accepted", None), ("accepted", None), ("rejected", "duplicate")])
+        self.assertEqual(out["merged"], 1)
+        (i,) = out["ids"]
+        with open(os.path.join(out["handoff"], i + ".md"), encoding="utf-8") as fh:
+            handoff = fh.read()
+        self.assertIn("merged: %s at" % i, handoff)
+        self.assertIn("a 500 passes", handoff)
+        self.assertIn("    merged: [%s] src/calc.py:3  a 500 passes\n" % i, self.rep("render")[1])
+
+    def test_a_second_claims_missing_finding_on_one_quote_is_merged(self):
+        gone = dict(title="src/calc.py is missing")  # the pinned tree has it
+        out = self.lane("defects", mc(3, **gone), mc(3, trigger="a 500 passes", **gone), self.INS)
+        self.assertEqual([d["reason"] for d in out["dispositions"]][:2], ["claims-missing", "claims-missing"])
+        self.assertEqual(out["merged"], 1)
+        self.assertIn("a 500 passes", self.rep("render")[1])
 
     def test_the_lanes_own_counts_match_its_rejected_rows(self):  # gh#18: no stale cumulative count beside rejected []
         self.lane("standards", mc(3), self.INS)  # invalid in the Standards lane (a Defects category)
