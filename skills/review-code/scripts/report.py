@@ -18,7 +18,7 @@ Ingest and verdicts stdout carry `dispositions`, one row {index, id|null, dispos
 (prose is skipped): accepted, rejected or downgraded, with a key of REASONS (the closed reason -> retry hint table; the two copy keys end in `:N:field=a-b`) or
 null. Cumulative figures stay cumulative: `dropped` sums every stored lane (`lane_dropped` is the ingested lane's own
 count) and verdicts.json holds every stored batch. Ingest stdout also carries `inspected_unmatched`, the count of this call's `inspected`
-entries that name no pinned file once a trailing ` (note)`, the checkout root or `tree/` is read off (run files and files outside the tree stay out of the areas). In `verdicts` stdout, confirmed, refuted and unverifiable are
+entries that name no pinned or changed file once a trailing ` (note)`, the checkout root or `tree/` is read off (run files and files outside the tree stay out of the areas). In `verdicts` stdout, confirmed, refuted and unverifiable are
 cumulative over the stored batches (`cumulative` names them); `batch_ids` names the ids this call covers (every queued id for
 a serial reply); `no_verdict` lists queued ids with no stored verdict. `rejected` [{batch, index, check}] lists this call's
 rejected lines, never the wire line.
@@ -1427,15 +1427,19 @@ def _declined(o, ctx, copied):
     return good, bad
 
 
+def diff_sections(run):
+    """[(new name, old name, text)] of each file section of change.diff, names as shown."""
+    with open(os.path.join(run, "change.diff"), encoding="utf-8", errors="replace", newline="") as fh:
+        return [(target.shown(new), target.shown(old), text) for new, old, text in sanitize.sections(fh.read())]
+
+
 def _diff_names(run):
     """{a name a lane may give: the change's name} of each file in change.diff, as shown; the old name of a rename maps
     to the new one. Empty for a path or repo target, whose change.diff is empty."""
     try:
-        with open(os.path.join(run, "change.diff"), encoding="utf-8", errors="replace", newline="") as fh:
-            diff = fh.read()
+        pairs = [(new, old) for new, old, _ in diff_sections(run)]
     except FileNotFoundError:
         return {}
-    pairs = [(target.shown(new), target.shown(old)) for new, old, _ in sanitize.sections(diff)]
     names = {old: new for new, old in pairs}
     names.update((new, new) for new, _ in pairs)
     for k, v in list(names.items()):
