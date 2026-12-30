@@ -191,6 +191,14 @@ class Driver(unittest.TestCase):
         self.assertEqual(len(ev.extract_doc(text)["findings"]), 1)
         self.assertIsNone(ev.extract_doc("no json here"))
 
+    def test_extract_doc_reads_the_report_file_named_by_a_status_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "report.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(doc(f(10)), fh)
+            line = json.dumps({"status": "ok", "report": path, "verdict": "x", "findings": 1, "not_run": []})
+            self.assertEqual(len(ev.extract_doc(line)["findings"]), 1)
+
     def test_rescore_canned_documents(self):
         with tempfile.TemporaryDirectory() as tmp:
             case = ev.load_cases("defects-py-seeded")["defects-py-seeded"]

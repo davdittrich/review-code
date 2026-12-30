@@ -363,6 +363,34 @@ class Renders(Base):
         self.assertTrue(outs[0].isascii() and outs[0].endswith("}\n"))
         self.assertEqual(outs[0].count("\n"), 1)  # compact: one line
 
+    def test_a_long_report_goes_to_a_file_and_prints_a_bounded_summary(self):
+        self.seed()
+        full = report.render(self.run_dir, "text")
+        path = os.path.join(self.run_dir, "report.txt")
+        with mock.patch.object(report.target, "MAX_PREVIEW", 1200):
+            out = report.render(self.run_dir, "text")
+        self.assertLessEqual(len(out), 1200)
+        self.assertIn("\nNot run: repro\n", out)
+        self.assertNotIn("    trigger: ", out)
+        self.assertRegex(out, r"\nshortened: \d+ of \d+ lines shown\nfull report: %s\n$" % re.escape(path))
+        with open(path, encoding="utf-8") as fh:
+            saved = fh.read()
+        self.assertGreater(len(saved), 1200)
+        self.assertEqual(full, saved + "full report: %s\n" % path)
+
+    def test_a_long_json_report_prints_one_status_line(self):
+        self.seed()
+        path = os.path.join(self.run_dir, "report.json")
+        full = report.render(self.run_dir, "json")
+        with mock.patch.object(report.target, "MAX_PREVIEW", 200 + len(path)):
+            out = report.render(self.run_dir, "json")
+        self.assertEqual(out.count("\n"), 1)
+        got = json.loads(out)
+        self.assertEqual(got, {"status": "ok", "report": path, "verdict": json.loads(full)["verdict"], "findings": 2,
+                               "not_run": ["repro"]})
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), full)
+
     def test_sarif_is_one_line(self):
         self.seed()
         self.assertEqual(self.rep("render", extra=["--format", "sarif"])[1].count("\n"), 1)
@@ -3410,8 +3438,11 @@ class Gate(Base):
 
     def test_discard_removes_rejected(self):
         self.ingest("[[\"truncated\", \"x", {"inspected": ["src/calc.py"]})
+        for fmt in ("text", "json", "sarif"):
+            self.rep("render", extra=["--format", fmt])
         self.rep("discard")
         self.assertFalse(os.path.exists(os.path.join(self.run_dir, "rejected")))
+        self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith("report.")], [])
 
 
 QBASE = {"src/calc.py": "def load():\n    return 1\n"}

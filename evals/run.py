@@ -215,6 +215,12 @@ def extract_doc(text):
             obj, _ = dec.raw_decode(text, m.start())
         except ValueError:
             continue
+        if isinstance(obj, dict) and os.path.basename(str(obj.get("report"))) == "report.json":  # a long report: status line
+            try:
+                with open(str(obj["report"]), encoding="utf-8") as fh:
+                    obj = json.load(fh)
+            except (OSError, ValueError):
+                continue
         if isinstance(obj, dict) and isinstance(obj.get("findings"), list) and "schema_version" in obj:
             found = obj
     return found

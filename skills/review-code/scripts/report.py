@@ -25,7 +25,7 @@ rejected lines, never the wire line.
 
 Stdlib only, Python 3.9 grammar. The LLM supplies claims and verdicts; this script derives id, evidence class, score,
 origin, severity cap and order. Subcommands (stdin is JSON lines; stdout is one JSON status line, except `render`, which
-prints the report):
+writes the report to a file and prints it, bounded):
 
     report.py ingest   --run DIR [--lane defects|standards|spec|sota] [--shard N] [--agent ID]
                                    candidate lines + one ["inspected", [path, ...]] pair line (SOTA: item numbers); Defects lane only: one ["summary", text] pair (text up to SUMMARY_MAX characters), alone on its line or glued as the first pair of the first finding line; the first wins, and a later, over-long or blank separate one gets disposition rejected `bad-summary` (no rejected row, not counted in dropped); one `</message>` ending the whole reply is dropped;
@@ -45,9 +45,12 @@ prints the report):
                                    `inspected` line for an already complete lane is refused no-inspected-line and still counts
                                    as a try. A successful call consumes the capture; verdicts needs --batch.
     report.py render   --run DIR [--format text|json|sarif]
+                                   writes <run>/report.txt, .json or .sarif and prints it when within target.MAX_PREVIEW
+                                   characters (text adds `full report: <path>`); longer text prints the unindented lines, cut
+                                   there; longer json or sarif prints one line {status, report, verdict, findings, not_run}
     report.py status   --run DIR   read-only: ids, spec_ids, verify_calls, lane_state, missing_lanes, missing_batches, confirmed,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict)
-    report.py discard  --run DIR   removes candidates.json, verdicts.json, agents.json, handoff/, replies/ and repro/ (a re-plan starts clean;
+    report.py discard  --run DIR   removes candidates.json, verdicts.json, agents.json, handoff/, replies/, repro/ and report.{txt,json,sarif} (a re-plan starts clean;
                                    the captures are kept until --agent consumes them or they age out)
 
 Document (json output; no run path, no timestamps, so it is byte-reproducible):
@@ -1890,7 +1893,7 @@ def _discard(run):
     """Remove the derived files of a run so a re-plan starts clean; captures are left alone."""
     for d in ("handoff", "repro", "replies", "rejected"):
         shutil.rmtree(os.path.join(run, d), ignore_errors=True)
-    for f in ("candidates.json", "verdicts.json", "counters.json", "agents.json"):
+    for f in ("candidates.json", "verdicts.json", "counters.json", "agents.json", "report.txt", "report.json", "report.sarif"):
         if os.path.exists(os.path.join(run, f)):
             os.remove(os.path.join(run, f))
     return {"status": "ok"}
@@ -2255,12 +2258,39 @@ def _integrity(run, tj):
         return None
 
 
+def _shortened(body, n_summary, tail):
+    """The lines of the escaped text report that are not indented (header, section heads, first line of each entry), cut
+    at target.MAX_PREVIEW. Change summaries go first when the header alone would not fit, so `Not run:` stays."""
+    lines = body.split("\n")[:-1]
+    keep = [x for x in lines if not x.startswith("    ")]
+    room = target.MAX_PREVIEW - len(tail) - len("shortened: %d of %d lines shown\n" % (len(lines), len(lines)))
+    if sum(len(x) + 1 for x in keep[:keep.index("")]) > room:
+        del keep[1:1 + n_summary]
+    out = []
+    for x in keep:
+        room -= len(x) + 1
+        if room < 0:
+            break
+        out.append(x)
+    return "".join(x + "\n" for x in out) + "shortened: %d of %d lines shown\n" % (len(out), len(lines)) + tail
+
+
 def render(run, fmt):
+    """Write the whole report to <run>/report.txt, .json or .sarif and return what to print, at most
+    target.MAX_PREVIEW characters: the report (text adds its path), else a shortened text or one status line."""
     doc = build(run)
     doc["integrity"] = _integrity(run, target.load_target(run))  # render only: post.py's build runs no status
+    body = _text(doc) if fmt == "text" else json.dumps(
+        _sarif(doc) if fmt == "sarif" else doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+    path = os.path.join(run, "report." + ("txt" if fmt == "text" else fmt))
+    target.write_private(path, body)
     if fmt == "text":
-        return _text(doc)
-    return json.dumps(_sarif(doc) if fmt == "sarif" else doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+        tail = "full report: %s\n" % path
+        return body + tail if len(body + tail) <= target.MAX_PREVIEW else _shortened(body, len(doc["summary"]), tail)
+    if len(body) <= target.MAX_PREVIEW:
+        return body
+    return json.dumps({"status": "ok", "report": path, "verdict": doc["verdict"], "findings": len(doc["findings"]),
+                       "not_run": doc["not_run"]}, sort_keys=True) + "\n"
 
 
 def _usage():
