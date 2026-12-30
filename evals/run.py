@@ -377,7 +377,7 @@ def rescore(path, names, cases, lane):
         for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
             with open(os.path.join(d, fn), encoding="utf-8") as fh:
                 raw = json.load(fh)
-            scores.append(score(extract_doc(raw.get("text", "")), cases[n], lane))
+            scores.append(score(raw.get("doc") or extract_doc(raw.get("text", "")), cases[n], lane))
         out[n] = scores
     return out
 
@@ -400,11 +400,12 @@ def run_cases(names, cases, runs, lane, stamp):
                     raw["text"], raw["cost"] = run_claude(repo, plugin, cases[n], bool(lane))
                 except Exception as e:  # an errored run is excluded from n and flagged
                     raw["text"], raw["cost"], raw["error"] = "", None, str(e)
+                raw["doc"] = extract_doc(raw["text"])  # a long report lies in repo, which is deleted at the end
                 d = os.path.join(OUT, stamp, n)
                 os.makedirs(d, exist_ok=True)
                 with open(os.path.join(d, "run%d.json" % i), "w", encoding="utf-8") as fh:
                     json.dump(raw, fh, indent=1)
-                scores_by[n].append(score(extract_doc(raw["text"]), cases[n], lane))
+                scores_by[n].append(score(raw["doc"], cases[n], lane))
                 costs[n] = None if costs[n] is None or raw["cost"] is None else costs[n] + raw["cost"]
     return scores_by, costs
 

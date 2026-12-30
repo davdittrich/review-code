@@ -46,11 +46,11 @@ writes the report to a file and prints it, bounded):
                                    as a try. A successful call consumes the capture; verdicts needs --batch.
     report.py render   --run DIR [--format text|json|sarif]
                                    writes <run>/report.txt, .json or .sarif and prints it when within target.MAX_PREVIEW
-                                   characters (text adds `full report: <path>`); longer text prints the unindented lines, cut
+                                   characters (text adds `full report: <path>`); longer text prints the unindented lines, then the nit places that fit, cut
                                    there; longer json or sarif prints one line {status, report, verdict, findings, not_run}
-    report.py status   --run DIR   read-only: ids, spec_ids, verify_calls, lane_state, uninspected {lane: [changed files no reply of it inspected]}, missing_lanes, missing_batches, confirmed,
+    report.py status   --run DIR   read-only: ids, spec_ids, verify_calls, lane_state, uninspected {lane: count of changed files no reply of it inspected; their names are in <run>/uninspected/<lane>.txt}, missing_lanes, missing_batches, confirmed,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict)
-    report.py discard  --run DIR   removes candidates.json, verdicts.json, agents.json, handoff/, replies/, repro/ and report.{txt,json,sarif} (a re-plan starts clean;
+    report.py discard  --run DIR   removes candidates.json, verdicts.json, agents.json, handoff/, replies/, repro/, rejected/, uninspected/ and report.{txt,json,sarif} (a re-plan starts clean;
                                    the captures are kept until --agent consumes them or they age out)
 
 Document (json output; no run path, no timestamps, so it is byte-reproducible):
@@ -1293,8 +1293,7 @@ def status(run):
     return {"status": "ok", "blocked": blocked, "lost": gone, "lost_total": sum(gone.values()), "rejected": rej, "rejected_batches": rejb, "rejected_total": sum(rej.values()) + sum(rejb.values()),
             "attempts": {n: {"attempts": k, "lost": cnt["lost"].get(n, 0)} for n, k in sorted(cnt["attempts"].items())},
             "repaired": repaired, "repaired_total": sum(repaired.values()),
-            "uninspected": {n: [sanitize.escape_line(p) for p in v["uninspected"]]
-                            for n, v in sorted(cand.get("lanes", {}).items()) if v.get("uninspected")},
+            "uninspected": {n: len(v["uninspected"]) for n, v in sorted(cand.get("lanes", {}).items()) if v.get("uninspected")},
             "no_verdict": _no_verdict(run, cand, ver), "ids": [c["id"] for c in queue if c["axis"] != "spec"],
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "verify_calls": calls, "lane_state": state,
             "merged_from": {c["id"]: [dict(m, trigger=sanitize.escape_line(m["trigger"])) for m in c["merged_from"]]
@@ -1440,7 +1439,7 @@ def _diff_names(run):
     names = {old: new for new, old in pairs}
     names.update((new, new) for new, _ in pairs)
     for k, v in list(names.items()):
-        names.setdefault(sanitize.escape_line(k), v)  # status lists a name in this form, so a lane may echo it
+        names.setdefault(sanitize.escape_line(k), v)  # uninspected/ lists a name in this form, so a lane may echo it
     return names
 
 
@@ -1575,6 +1574,17 @@ def _read_lane(text, lane, run, shard=None):
             "repaired": repaired, "dispositions": disp, "unmatched": unmatched}
 
 
+def _unread(run, name, paths):
+    """<run>/uninspected/<name>.txt holds the changed files the lane has not inspected, one escaped name per line; removed
+    when none is left. A file, not stdout: a large diff's names would push the rest of `status` out of the shell's limit."""
+    path = os.path.join(run, "uninspected", name + ".txt")
+    if paths:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        _put(path, "".join(sanitize.escape_line(p) + "\n" for p in paths))
+    elif os.path.exists(path):
+        os.remove(path)
+
+
 def _reject(run, name, rows):
     """<run>/rejected/<name>.txt holds one `reason line` row per rejected wire line, replaced whole by a re-ingest of
     the same lane or batch and removed when none is left. Rows are (reason, line, n, red): n is the line's position among
@@ -1688,7 +1698,7 @@ def _ingest(run, text, lane, shard):
     new = _read_lane(text, lane, run, shard)
     prior = lanes.get(key)
     # a stored lane that only misses files is added to, never replaced: the resumed agent may send only what is left
-    add = bool(prior and prior.get("uninspected")) and not os.path.exists(os.path.join(run, "rejected", key + ".txt"))
+    add = bool(prior and prior.get("uninspected")) and key not in _rejected(run)[0]
     if (not add and lanes.get(key, {}).get("complete") is True and new.get("complete") is not True
             and (new["candidates"] or new["rejected"])):  # a partial retry of findings would lose the rest
         _counts(run, key)  # a refused retry is still a try
@@ -1735,6 +1745,7 @@ def _ingest(run, text, lane, shard):
     for c, t in zip(queue, texts):
         target.write_private(os.path.join(hand, c["id"] + ".md"), t)
     _reject(run, key, rejected)
+    _unread(run, key, new.get("uninspected"))
     lost = [(why, ln) for why, ln, _, _ in rejected if why not in nit.REFUSED]  # the rejected file and the disposition keep a refused nit
     _counts(run, key, len(lost), {key: repaired + (_counts(run)["repaired"].get(key, 0) if add else 0)}, lambda n: n == key or n == "serial" or n.startswith("batch-"),
             [_lost_id(ln, lane) for _, ln in lost], {c["id"] for c in lanes[key]["candidates"]},
@@ -1952,7 +1963,7 @@ def discard(run):
 
 def _discard(run):
     """Remove the derived files of a run so a re-plan starts clean; captures are left alone."""
-    for d in ("handoff", "repro", "replies", "rejected"):
+    for d in ("handoff", "repro", "replies", "rejected", "uninspected"):
         shutil.rmtree(os.path.join(run, d), ignore_errors=True)
     for f in ("candidates.json", "verdicts.json", "counters.json", "agents.json", "report.txt", "report.json", "report.sarif"):
         if os.path.exists(os.path.join(run, f)):
@@ -2327,19 +2338,25 @@ def _integrity(run, tj):
 
 def _shortened(body, n_summary, tail):
     """The lines of the escaped text report that are not indented (header, section heads, first line of each entry), cut
-    at target.MAX_PREVIEW. Change summaries go first when the header alone would not fit, so `Not run:` stays."""
-    lines = body.split("\n")[:-1]
-    keep = [x for x in lines if not x.startswith("    ")]
+    at target.MAX_PREVIEW, plus the nit places that still fit. Change summaries go first when the header alone would not
+    fit, so `Not run:` stays."""
+    lines, keep, nits, head = body.split("\n")[:-1], [], [], ""
+    for i, x in enumerate(lines):
+        if x.startswith("    "):
+            nits += [i] if head == "Nits" else []
+        else:
+            keep.append(i)
+            head = head if x.startswith("- ") else x
     room = target.MAX_PREVIEW - len(tail) - len("shortened: %d of %d lines shown\n" % (len(lines), len(lines)))
-    if sum(len(x) + 1 for x in keep[:keep.index("")]) > room:
+    if sum(len(x) + 1 for x in lines[:lines.index("")]) > room:
         del keep[1:1 + n_summary]
     out = []
-    for x in keep:
-        room -= len(x) + 1
+    for i in keep + nits:
+        room -= len(lines[i]) + 1
         if room < 0:
             break
-        out.append(x)
-    return "".join(x + "\n" for x in out) + "shortened: %d of %d lines shown\n" % (len(out), len(lines)) + tail
+        out.append(i)
+    return "".join(lines[i] + "\n" for i in sorted(out)) + "shortened: %d of %d lines shown\n" % (len(out), len(lines)) + tail
 
 
 def render(run, fmt):

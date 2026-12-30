@@ -199,6 +199,18 @@ class Driver(unittest.TestCase):
             line = json.dumps({"status": "ok", "report": path, "verdict": "x", "findings": 1, "not_run": []})
             self.assertEqual(len(ev.extract_doc(line)["findings"]), 1)
 
+    def test_a_long_report_can_be_rescored_after_its_repository_is_gone(self):
+        def reply(repo, *_):
+            path = os.path.join(repo, "report.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(doc(f(10)), fh)
+            return json.dumps({"status": "ok", "report": path, "findings": 1}), None
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ev, "OUT", tmp), \
+                mock.patch.object(ev, "copy_plugin"), mock.patch.object(ev, "build_repo"), mock.patch.object(ev, "run_claude", reply):
+            live, _ = ev.run_cases(["c"], {"c": CASE}, 1, None, "s")
+            self.assertIsNotNone(live["c"][0])
+            self.assertEqual(ev.rescore(os.path.join(tmp, "s"), ["c"], {"c": CASE}, None), live)
+
     def test_rescore_canned_documents(self):
         with tempfile.TemporaryDirectory() as tmp:
             case = ev.load_cases("defects-py-seeded")["defects-py-seeded"]

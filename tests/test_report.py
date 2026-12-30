@@ -876,11 +876,16 @@ class Coverage(Lanes):
         with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
             return json.load(fh)["lanes"]["defects"]
 
+    def unread(self):
+        with open(os.path.join(self.run_dir, "uninspected", "defects.txt"), encoding="utf-8") as fh:
+            return fh.read()
+
     def test_a_lane_stays_incomplete_while_a_changed_file_is_unread(self):
         (kept,) = self.lane("defects", CAND, {"inspected": ["src/calc.py"]})["ids"]
         st = self.status()
         self.assertEqual((st["uninspected"], st["lane_state"], st["blocked"]),
-                         ({"defects": ["src/other.py"]}, {"defects": "incomplete"}, None))
+                         ({"defects": 1}, {"defects": "incomplete"}, None))
+        self.assertEqual(self.unread(), "src/other.py\n")
         self.verdicts(verdict(("return a - b", 5), "refuted"))
         self.assertEqual(self.doc()["verdict"], "Needs discussion")
         text = self.rep("render")[1]
@@ -891,6 +896,7 @@ class Coverage(Lanes):
         out = self.lane("defects", {"inspected": ["src/other.py"]})
         self.assertEqual((out["ids"], out["lanes"]), ([kept], {"defects": "complete"}))
         self.assertEqual(self.status()["uninspected"], {})
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "uninspected", "defects.txt")))
         self.assertIn("lane defects: 2 of 2 changed files inspected", self.rep("render")[1])
 
     def test_an_added_reply_keeps_every_finding_of_the_first(self):
@@ -902,7 +908,13 @@ class Coverage(Lanes):
         got = self.stored()
         self.assertEqual(([c["title"] for c in got["candidates"]], got["complete"], got["inspected"], got["summary"]),
                          ([first["candidates"][0]["title"], "other"], True, ["src/calc.py"], "first"))
-        self.assertEqual(self.status()["uninspected"], {"defects": ["src/other.py"]})
+        self.assertEqual((self.status()["uninspected"], self.unread()), ({"defects": 1}, "src/other.py\n"))
+
+    def test_a_refused_nit_does_not_replace_the_first_reply(self):
+        nit_line = dict(CAND, severity="nit", line=2, quote="return 1", title="style")
+        out = self.lane("defects", CAND, nit_line, {"inspected": ["src/calc.py"]})
+        self.assertEqual(([r["check"] for r in out["rejected"]], self.status()["rejected"]), (["nit-not-enabled"], {}))
+        self.assertEqual(self.lane("defects", {"inspected": ["src/other.py"]})["ids"], out["ids"])
 
 
 class RepoTarget(Base):
@@ -3478,10 +3490,12 @@ class Gate(Base):
 
     def test_discard_removes_rejected(self):
         self.ingest("[[\"truncated\", \"x", {"inspected": ["src/calc.py"]})
+        os.makedirs(os.path.join(self.run_dir, "uninspected"))
         for fmt in ("text", "json", "sarif"):
             self.rep("render", extra=["--format", fmt])
         self.rep("discard")
         self.assertFalse(os.path.exists(os.path.join(self.run_dir, "rejected")))
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "uninspected")))
         self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith("report.")], [])
 
 
@@ -4092,7 +4106,8 @@ class InspectedNames(Lanes):  # review-code-wcmq.9: a lane writes the repository
         self.run_dir = self.pin(self.pin_args)
         out, areas = self.read("src/calc.py", "src/gone.py", "src/old.py (diff only)")
         self.assertEqual((areas, out["inspected_unmatched"]), (["src/calc.py", "src/gone.py", "src/new.py"], 0))
-        self.assertNotIn("src/new.py", json.loads(self.rep("status")[1])["uninspected"].get("defects", []))
+        with open(os.path.join(self.run_dir, "uninspected", "defects.txt"), encoding="utf-8") as fh:
+            self.assertNotIn("src/new.py", fh.read())
 
     def test_an_entry_of_many_note_openers_builds_only_the_three_cuts_it_keeps(self):  # PR #100: one candidate per match was built, then cut to three
         entry = " (" * 20000 + ")"

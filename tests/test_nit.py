@@ -406,6 +406,18 @@ class Render(NitBase):
         self.assertIn("(+2 more rules not shown)", text)
         self.assertIn("2 findings", text)
 
+    def test_a_shortened_report_keeps_the_nit_places(self):
+        d = self.doc_with(2, per_rule=3)
+        d["findings"].append(dict(d["findings"][0], id="F-spec", axis="spec", severity="required", trigger="t" * 400))
+        body, place = report._text(d), "    %s:%d  " % (d["findings"][0]["path"], d["findings"][0]["line"])
+        for limit, places in ((len(body) - 300, 6), (sum(len(x) + 1 for x in body.split("\n") if not x.startswith("    ")) + 60 + len(place) * 3, None)):
+            with mock.patch.object(report.target, "MAX_PREVIEW", limit):
+                out = report._shortened(body, len(d["summary"]), "")
+            self.assertLessEqual(len(out), limit)
+            self.assertIn("- [F-spec]", out)  # a nit place never pushes a finding out
+            got = sum(ln.startswith("    %s:" % d["findings"][0]["path"]) for ln in out.splitlines())
+            self.assertTrue(got == places if places else got < 6, out)
+
     def test_no_nit_section_without_nits(self):
         d = self.doc_with(1)
         d["findings"] = []
