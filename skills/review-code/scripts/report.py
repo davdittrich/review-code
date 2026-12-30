@@ -11,11 +11,11 @@ closers is closed and counts as `repaired`.
 
 Gate: every rejected line is kept as `<reason> <line>` (a spec-axis line: `<reason> index <i>`, <i> its place among the reply's wire lines as in `dispositions[].index`) in <run>/rejected/<lane or batch>.txt (batch-K, serial), replaced by a
 re-ingest of the same lane or batch. A lane line's reason is `invalid-json[:bad-escape]`, `retired-object-form`, or
-`failed-validation:<check>` (see REASONS; the two copy checks end in `:N`, a word count). `status` shows rejected, rejected_total and no_verdict; `render` shows a Warning
+`failed-validation:<check>` (see REASONS; the two copy checks end in `:N:field=a-b`, a word count and positions). `status` shows rejected, rejected_total and no_verdict; `render` shows a Warning
 section and does not go above Needs discussion while either is nonzero.
 
 Ingest and verdicts stdout carry `dispositions`, one row {index, id|null, disposition, reason} per wire line of that call
-(prose is skipped): accepted, rejected or downgraded, with a key of REASONS (the closed reason -> retry hint table; the two copy keys end in `:N`) or
+(prose is skipped): accepted, rejected or downgraded, with a key of REASONS (the closed reason -> retry hint table; the two copy keys end in `:N:field=a-b`) or
 null. Cumulative figures stay cumulative: `dropped` sums every stored lane (`lane_dropped` is the ingested lane's own
 count) and verdicts.json holds every stored batch. Ingest stdout also carries `inspected_unmatched`, the count of this call's `inspected`
 entries that name no pinned file once a trailing ` (note)`, the checkout root or `tree/` is read off (run files and files outside the tree stay out of the areas). In `verdicts` stdout, confirmed, refuted and unverifiable are
@@ -74,7 +74,9 @@ gh#73 may list capped_ids: those render as unverifiable with reason verifier-cap
 Spec lane: a line cites inputs/spec.md by `spec_line` only, kept when that line lies strictly inside an
 UNTRUSTED block. A spec-lane title, trigger, fix or declined why, or a spec verdict reason, that holds SPEC_RUN
 consecutive words of spec text counts invalid (verdicts: the line is dropped), unless the cited lines (never a decision
-record or spec file, except for a verdict cite's own quote) hold the same run, a code quote; the check is `copied-from-spec:N`, N the count of words in such runs,
+record or spec file, except for a verdict cite's own quote) hold the same run, a code quote; the check is `copied-from-spec:N:field=a-b,c-d;field=a-b`, N the count of words in such runs (lane line: the worst field's; verdict: summed
+over its strings), then every failing field (title, trigger, fix, why@K for the K-th declined entry, reason, evidence, else other) with the
+1-based positions of those words as _words splits the field's own text (strings sharing a field are merged),
 never the text, so no output carries such a run; a paraphrase passes, and the main thread relays the raw replies (untrusted-input.md Known limits). A `["declined", [[["spec_line", n], ["why", text]], ...]]` trailer (spec lane
 only) is validated the same way. Document keys: declined[{spec_line, why}]; items carry spec_line, shard (shard runs)
 and sources (SOTA). A SOTA line names a plan.json sota_inventory `item` number (its path and line come from there;
@@ -148,6 +150,12 @@ ID_FULL = re.compile(ID_RE)
 LINT_IGNORE = re.compile(r"noqa|type: ?ignore|pylint: ?disable|eslint-disable|@ts-ignore|@ts-expect-error|nolint|NOSONAR|"
                          r"rubocop: ?disable|#\[allow\(|@SuppressWarnings|nosec", re.IGNORECASE)
 WHOLE = ledger.WHOLE  # targets that are not a change: every finding is `existing`
+# The only field names a copy reason may hold (a key an agent sends can itself be spec text), and the whole suffix after
+# `copied-from-spec`: _disp and _MARKED accept nothing looser, since an agent can send a reason in a `redacted` line.
+_FIELDS = ("title", "trigger", "fix", "why", "reason", "evidence", "other")
+_AT = r"(?:why@[0-9]+|%s)=[0-9]+-[0-9]+(?:,[0-9]+-[0-9]+)*" % "|".join(_FIELDS)
+_COPY_TAIL = r":[0-9]+(?::%s(?:;%s)*)?" % (_AT, _AT)
+
 # The one closed table of reasons: reason -> retry hint. It feeds the rejected files, the disposition rows of `ingest` and
 # `verdicts`, and the capture reader's refusals. _disp and _refuse look a reason up here, so an emitted reason
 # missing from the table is a KeyError (a test drives it).
@@ -161,10 +169,10 @@ REASONS = {
     "sota-invalid": "cite a checklist item, its name as the quote and 1 to 5 https sources",
     "declined-invalid:bad-entry": "send each declined entry as spec_line (inside an UNTRUSTED block) and a why",
     "declined-invalid:too-long": "keep a declined why to 300 characters",
-    # a copy reason ends in `:N`, the count of its words in a run of SPEC_RUN copied from the spec, never the text; a run the
-    # cited lines also hold is the quote of a code finding and is not counted (GitHub #62)
-    "declined-invalid:copied-from-spec": "reword the declined why: N of its words sit in a run copied from the spec",
-    "copied-from-spec": "reword the text: N of its words sit in a run copied from the spec and not in the cited lines",
+    # a copy reason ends in `:N:field=a-b` (_copy_reason): the count and positions of its words in a run of SPEC_RUN copied
+    # from the spec, never the text; a run the cited lines also hold is the quote of a code finding and is not counted (GitHub #62)
+    "declined-invalid:copied-from-spec": "reword the declined why: N of its words, at the positions given, sit in a run copied from the spec",
+    "copied-from-spec": "reword the text: N of its words, at the positions given per field, sit in a run copied from the spec and not in the cited lines",
     "path-not-in-tree": "cite a file that is in the reviewed content (the pinned tree)",
     "path-too-long": "cite a path of fewer than 4096 bytes: the skill looks up no longer one in the pinned tree",
     "quote-from-checkout": "quote the reviewed content (the pinned tree; tree/ for a checkout-difference file): the checkout's copy of the file holds the quote, the reviewed version does not",
@@ -207,10 +215,26 @@ REASONS = {
 
 def _disp(index, id, disposition, reason=None):
     """One disposition row: the `index`th wire line of a call, the finding id it names (or None), what became of it
-    (accepted, rejected or downgraded) and why (a REASONS key, a copy key with a `:N` count, or None for a plain accept)."""
-    if reason is not None and re.sub(r"(?<=copied-from-spec):\d+\Z", "", reason) not in REASONS:
+    (accepted, rejected or downgraded) and why (a REASONS key, a copy key with its _COPY_TAIL, or None for a plain accept)."""
+    if reason is not None and re.sub(r"(?<=copied-from-spec)%s\Z" % _COPY_TAIL, "", reason) not in REASONS:
         raise KeyError("reason missing from REASONS: %r" % (reason,))
     return {"index": index, "id": id, "disposition": disposition, "reason": reason}
+
+
+def _copy_reason(n, hits):
+    """`copied-from-spec:N:field=a-b,c-d;...`: `hits` maps a field name (_FIELDS or why@K, never a key as sent) to the
+    0-based positions of its copied words, printed 1-based; a field without any is left out."""
+    at = []
+    for field, got in hits.items():
+        runs = []
+        for i in sorted(got):
+            if runs and runs[-1][1] == i:
+                runs[-1][1] = i + 1
+            else:
+                runs.append([i + 1, i + 1])
+        if runs:
+            at.append("%s=%s" % (field, ",".join("%d-%d" % tuple(r) for r in runs)))
+    return "copied-from-spec:%d:%s" % (n, ";".join(at))
 
 
 def _shard_skip(x):
@@ -685,7 +709,7 @@ def _parse(ln, load):
 
 _INSPECTED = re.compile(r'\s*\[\s*\[\s*"(?:inspected|summary)"')  # a lane's attestation or summary line: the only lines _parse closes
 _WIRE = re.compile(r'\s*(\{|\[\s*[\["])')  # the start of a wire line; any other line of a reply is prose
-_MARKED = re.compile(r"copied-from-spec:\d+|bad-type|invalid-json(?::bad-escape)?|retired-object-form|other-batch|unknown-id|duplicate")  # reasons a stored marker may carry
+_MARKED = re.compile(r"copied-from-spec" + _COPY_TAIL + r"|bad-type|invalid-json(?::bad-escape)?|retired-object-form|other-batch|unknown-id|duplicate")  # reasons a stored marker may carry
 
 
 _KEPT = ("other-batch", "unknown-id", "duplicate")  # verdict lines dropped before the copy guard: no rejected row, so no spec check
@@ -878,8 +902,8 @@ def _spec_copy(run, prep):
     inputs/spec.md and the ledger's ref sets, and this call reads nothing; the function it returns takes the reply's pin, the
     indexed decision records `adr` (gh#57), which the pin reads one at a time after the reply's own cites in the same
     ls-tree and cat-file (review-code-1zqz), and the strings of the reply (`said`). That gives the predicate: True when a string holds
-    SPEC_RUN consecutive words (case and punctuation ignored) of either text, and the predicate returns how many of the
-    string's words sit in such runs (0: none; the count may leave, the text never, CTX-03). A run the string's `cites` (pairs of
+    SPEC_RUN consecutive words (case and punctuation ignored) of either text, and the predicate returns the 0-based positions of
+    the string's words that sit in such runs (empty: none; positions may leave, the text never, CTX-03). A run the string's `cites` (pairs of
     path and cited lines) also hold is ignored, a spec finding's quote being code (GitHub #62); a cite into a decision
     record or a spec file earns no such exemption, or a line could cite the spec itself, except for the quote of a verdict's
     own validated cite, which the lane path never checks (`quote=True`, review-code-slwe).
@@ -927,7 +951,7 @@ def _spec_copy(run, prep):
             for i in range(len(w) - SPEC_RUN + 1):
                 if tuple(w[i:i + SPEC_RUN]) in hit:
                     got.update(range(i, i + SPEC_RUN))
-            return len(got)
+            return got
         return copied
     return with_records
 
@@ -1386,14 +1410,14 @@ def _declined(o, ctx, copied):
     if not isinstance(entries, list):
         return [], ["declined-invalid:bad-entry"]
     good, bad = [], []
-    for d in entries:
+    for k, d in enumerate(entries, 1):
         if not (isinstance(d, dict) and _int(d.get("spec_line")) and d["spec_line"] in ctx and isinstance(d.get("why"), str)
                 and _ws(d["why"])):
             bad.append("declined-invalid:bad-entry")
         elif len(d["why"]) > 300:
             bad.append("declined-invalid:too-long")
-        elif n := copied(d["why"]):
-            bad.append("declined-invalid:copied-from-spec:%d" % n)
+        elif got := copied(d["why"]):
+            bad.append("declined-invalid:" + _copy_reason(len(got), {"why@%d" % k: got}))
         else:
             good.append({"spec_line": d["spec_line"], "why": _ws(d["why"])})
     return good, bad
@@ -1474,9 +1498,9 @@ def _read_lane(text, lane, run, shard=None):
         if fixed and o is not None and _hostile(pin, o.get("path")):  # dc5
             o = {k: v for k, v in o.items() if k not in CANDIDATE_OPTIONAL}
         c, check = _candidate(o, pin, lane, base, ctx, nit_mode) if o is not None else (None, "sota-invalid")
-        dup = max((copied(c[k], [(c["path"], _quote_rows(c["rows"], c["quote"]))]) for k in ("title", "trigger", "fix")), default=0) if c is not None and copied else 0
-        if dup:  # CTX-03: the count of the worst field, never its text
-            c, check = None, "copied-from-spec:%d" % dup
+        hits = {k: copied(c[k], [(c["path"], _quote_rows(c["rows"], c["quote"]))]) for k in ("title", "trigger", "fix")} if c is not None and copied else {}
+        if any(hits.values()):  # CTX-03: the count of the worst field and every field's positions, never its text
+            c, check = None, _copy_reason(max(map(len, hits.values())), hits)
         same = c and (c["id"], c["title"], c["trigger"], c["line"])  # one id may carry two findings; _dedupe folds them
         if c is None or same in kept:
             if c is None:
@@ -1726,10 +1750,18 @@ def _one(parsed, allowed, cand_ids, pin, spec, copied, got, paths):
         ok_ev = [isinstance(r, dict) and rows.get(id(e)) is not None and isinstance(r.get("path"), str) for r, e in zip(rev, ev)] if isinstance(rev, list) else []
         body = dict(raw, evidence=[{k: v for k, v in r.items() if k not in ("path", "quote")} if ok else r
                                    for r, ok in zip(rev, ok_ev)]) if ok_ev else raw
-        dup = sum(copied(x, pairs) for x in _leaves(body, True)) + sum(copied(e["quote"], pairs, True) for e, ok in zip(ev, ok_ev) if ok) if o["id"] in spec else 0
-        if dup:  # CTX-03: the line is dropped; the count of its words in a copied run, never the text
-            bad.append(("copied-from-spec:%d" % dup, ln, n, True))
-            disp.append(_disp(n, o["id"], "rejected", "copied-from-spec:%d" % dup))
+        dup, hits = 0, {}
+        if o["id"] in spec:
+            found = [(k if k in _FIELDS else "other", copied(x, pairs)) for k, v in body.items() for x in _leaves({k: v}, True)]
+            found += [("evidence", copied(e["quote"], pairs, True)) for e, ok in zip(ev, ok_ev) if ok]
+            for field, words in found:
+                if words:
+                    dup += len(words)
+                    hits.setdefault(field, set()).update(words)
+        if dup:  # CTX-03: the line is dropped; the count and positions of its words in a copied run, never the text
+            why = _copy_reason(dup, hits)
+            bad.append((why, ln, n, True))
+            disp.append(_disp(n, o["id"], "rejected", why))
             continue
         kind, down = o["verdict"], None  # a downgrade is a verdict that cannot stand as sent, and says why
         if kind == "refuted":

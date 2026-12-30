@@ -983,13 +983,13 @@ class SpecAdrCite(Base):
 
     def test_a_title_copying_six_words_of_a_record_body_is_rejected_a_paraphrase_passes(self):
         out = self.lane(line=3, quote="The adder MUST-RETURN-INT.", title="The adder MUST-RETURN-INT Calls pass ints")
-        self.assertEqual(([r["check"] for r in out["rejected"]], out["spec_ids"]), (["copied-from-spec:8"], []))
+        self.assertEqual(([r["check"] for r in out["rejected"]], out["spec_ids"]), (["copied-from-spec:8:title=1-8"], []))
         out = self.lane(line=3, quote="The adder MUST-RETURN-INT.", title="Adders are meant to give whole numbers")
         self.assertEqual((len(out["spec_ids"]), out["rejected"]), (1, []))
 
     def test_a_cite_into_the_record_itself_earns_no_exemption(self):  # GitHub #62: the cited lines may not launder the spec
         out = self.lane(line=3, end_line=4, quote="The adder MUST-RETURN-INT.", title="The adder MUST-RETURN-INT Calls pass ints")
-        self.assertEqual(([r["check"] for r in out["rejected"]], out["spec_ids"]), (["copied-from-spec:8"], []))
+        self.assertEqual(([r["check"] for r in out["rejected"]], out["spec_ids"]), (["copied-from-spec:8:title=1-8"], []))
 
     def traced_spec_ingest(self, n):
         repo = gitfix.make_repo(os.path.join(self.tmp, "n%d" % n))
@@ -1027,7 +1027,7 @@ class SpecAdrCite(Base):
         rc, out = self.rep("ingest", lines(dict(CAND, category="spec-wrong", spec_line=row)), extra=["--lane", "spec"])
         (sid,) = json.loads(out)["spec_ids"]  # it cites src/calc.py: only the records' own read brings the record's words
         out = self.verdicts({"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": "The adder MUST-RETURN-INT Calls pass ints"})
-        self.assertEqual(([d["reason"] for d in out["dispositions"]], out["no_verdict"]), (["copied-from-spec:8"], [sid]))
+        self.assertEqual(([d["reason"] for d in out["dispositions"]], out["no_verdict"]), (["copied-from-spec:8:reason=1-8"], [sid]))
         out = self.verdicts({"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": "Adders are meant to give whole numbers"})
         self.assertEqual(out["confirmed"], [sid])
 
@@ -1120,7 +1120,7 @@ class SpecAdrHiddenName(Base):
     def test_a_why_copying_a_hidden_named_record_is_rejected(self):
         refs = [x["ref"] for x in tp.load(self.run_dir, "ledger.json")["spec"]["sources"] if x["kind"] == "adr"]
         self.assertEqual(refs, [self.SHOWN])
-        self.assertEqual(self.lane("The adder MUST-RETURN-INT Calls pass ints"), ["declined-invalid:copied-from-spec:8"])
+        self.assertEqual(self.lane("The adder MUST-RETURN-INT Calls pass ints"), ["declined-invalid:copied-from-spec:8:why@1=1-8"])
         self.assertEqual(self.lane("Adders are meant to give whole numbers"), [])
 
 
@@ -1172,7 +1172,7 @@ class SpecAdrHiddenName(Base):
         with open(os.path.join(self.run_dir, "marks.json"), "w", encoding="utf-8") as fh:
             fh.write('{"tree": 1')
         self.assertEqual(self.traced_ingest(2), 1)
-        self.assertEqual(self.lane("The adder MUST-RETURN-INT Calls pass ints"), ["declined-invalid:copied-from-spec:8"])
+        self.assertEqual(self.lane("The adder MUST-RETURN-INT Calls pass ints"), ["declined-invalid:copied-from-spec:8:why@1=1-8"])
 
 
 class NestedRunFile(Base):
@@ -1233,7 +1233,7 @@ class SpecAdrOversize(_SpecAdrUnreadable):
         rc, out = self.call(["ingest", "--run", self.run_dir, "--lane", "spec"], reply, cap)
         self.assertEqual((rc, out["status"], out["reason"]), (1, "refuse", "record-unreadable"))
         rc, out = self.call(["ingest", "--run", self.run_dir, "--lane", "spec"], reply, len(self.BODY))  # the control: read whole
-        self.assertEqual((rc, [r["check"] for r in out["rejected"]]), (0, ["declined-invalid:copied-from-spec:8"]))
+        self.assertEqual((rc, [r["check"] for r in out["rejected"]]), (0, ["declined-invalid:copied-from-spec:8:why@1=1-8"]))
         rc, out = self.rep("ingest", lines(dict(CAND, category="spec-wrong", spec_line=self.row()), {"inspected": []}),
                            extra=["--lane", "spec"])
         self.assertEqual(rc, 0, out)
@@ -1319,7 +1319,7 @@ class SpecAdrGuardMemory(_SpecAdrRecords):
         _, rows = self.records(30)
         last = rows["docs/adr/0029-a.md"].split("\n")[1].split()
         _, got = self.guard_peak(30, " ".join(last[100:106]))
-        self.assertEqual(got, ["declined-invalid:copied-from-spec:6"])
+        self.assertEqual(got, ["declined-invalid:copied-from-spec:6:why@1=1-6"])
 
     def test_a_string_the_reply_did_not_hold_is_still_checked_against_every_record(self):
         _, rows = self.records(30)
@@ -1327,7 +1327,7 @@ class SpecAdrGuardMemory(_SpecAdrRecords):
         with gitfix.isolated(self.tmp):
             pin = report._Pinned(self.run_dir, rows, rows)
             copied = report._spec_copy(self.run_dir, report._spec_prep(self.run_dir, report._spec_lines(self.run_dir)))(pin, list(rows), ["unrelated words only here"])
-        self.assertEqual((copied(copy), copied("Adders are meant to give whole numbers")), (6, 0))
+        self.assertEqual((len(copied(copy)), len(copied("Adders are meant to give whole numbers"))), (6, 0))
 
 
 class SpecIngestMemory(_SpecAdrRecords):
@@ -1423,7 +1423,7 @@ class SpecAdrInPlace(Base):
             row = [n for n, r in enumerate(fh.read().split("\n"), 1) if r.startswith("<<<UNTRUSTED-")][0] + 1
         rc, out = self.rep("ingest", lines({"declined": [{"spec_line": row, "why": self.WHY}]}, {"inspected": []}), extra=["--lane", "spec"])
         self.assertEqual(rc, 0, out)
-        self.assertEqual([r["check"] for r in json.loads(out)["rejected"]], ["declined-invalid:copied-from-spec:8"])
+        self.assertEqual([r["check"] for r in json.loads(out)["rejected"]], ["declined-invalid:copied-from-spec:8:why@1=1-8"])
 
 
 class SpecAdrDeletedInPlace(SpecAdrInPlace):
@@ -1473,7 +1473,7 @@ class SpecAdrHiddenDecoy(SpecAdrHiddenName):
     base_files = dict(BASE, **{SpecAdrHiddenName.RAW: SpecAdrHiddenName.BODY, SpecAdrHiddenName.SHOWN: "# Decoy\n\nnothing here\n"})
 
     def test_a_why_copying_a_hidden_named_record_is_rejected(self):
-        self.assertEqual(self.lane("The adder MUST-RETURN-INT Calls pass ints"), ["declined-invalid:copied-from-spec:8"])
+        self.assertEqual(self.lane("The adder MUST-RETURN-INT Calls pass ints"), ["declined-invalid:copied-from-spec:8:why@1=1-8"])
 
 
 class SpecAxis(Base):
@@ -1534,7 +1534,40 @@ class SpecAxis(Base):
     def test_text_copied_from_the_spec_is_rejected_as_copied(self):
         rows, inner, opn, cls = self.spec_rows()
         out = self.lane(self.spec(inner, title=rows[inner - 1]))
-        self.assertEqual([r["check"] for r in out["rejected"]], ["copied-from-spec:10"])
+        self.assertEqual([r["check"] for r in out["rejected"]], ["copied-from-spec:10:title=1-10"])
+
+    def test_a_copied_rejection_names_field_and_word_positions(self):
+        rows, inner, _, _ = self.spec_rows()
+        copy = rows[inner - 1]  # 10 words
+        out = self.lane(self.spec(inner, title="x y z " + copy, trigger=copy + " zz qq " + copy, fix="a " + copy),
+                        {"declined": [{"spec_line": inner, "why": "covered"}, {"spec_line": inner, "why": "so " + copy}]},
+                        {"inspected": []})
+        lane = "copied-from-spec:20:title=4-13;trigger=1-10,13-22;fix=2-11"
+        why = "declined-invalid:copied-from-spec:10:why@2=2-11"
+        self.assertEqual([r["check"] for r in out["rejected"]], [lane, why])
+        self.assertEqual([d["reason"] for d in out["dispositions"]], [lane, why, None])
+        self.assertEqual(self.rejected_text(), "failed-validation:%s index 1\nfailed-validation:%s index 2\n" % (lane, why))
+        self.assertNotIn(CANARY, json.dumps(out))
+
+    def test_a_copied_verdict_names_only_known_fields(self):
+        rows, inner, _, _ = self.spec_rows()
+        copy = rows[inner - 1]
+        (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
+        rc, out = self.rep("verdicts", lines({"id": sid, "verdict": "confirmed", "evidence": [dict(CITE, **{copy: "r"})],
+                                             "reason": "x y z " + copy, copy: "r"}))
+        want = "copied-from-spec:30:evidence=1-10;reason=4-13;other=1-10"
+        self.assertEqual((rc, [r["check"] for r in json.loads(out)["rejected"]]), (0, [want]))
+        self.assertNotIn(CANARY, out)
+        self.assertEqual(self.rejected_text(), "failed-validation:%s index 1\n" % want)
+        self.assertFalse([n for n, b in self.snapshot().items() if CANARY.encode() in b and not n.startswith("inputs")])
+        # a redacted marker is agent input: only the closed shape is printed, old markers without positions still match
+        for marker in (want, "copied-from-spec:10", "declined-invalid:x", "copied-from-spec:1:%s=1-6" % CANARY,
+                       "copied-from-spec:1:title=1-6;" + copy, "copied-from-spec:1:title=" + copy):
+            out = self.verdicts('[["redacted", %s]]' % json.dumps(marker))
+            ok = marker in (want, "copied-from-spec:10")
+            self.assertEqual([d["reason"] for d in out["dispositions"]], [marker if ok else "bad-type"])
+        for loose in ("copied-from-spec:1:%s=1-6" % CANARY, "copied-from-spec:1:title=1-6 " + CANARY):
+            self.assertRaises(KeyError, report._disp, 1, None, "rejected", loose)
 
     def test_spec_line_is_required_and_defects_never_carries_it(self):
         rows, inner, _, _ = self.spec_rows()
@@ -1569,7 +1602,7 @@ class SpecAxis(Base):
             ({"spec_line": opn, "why": "not checkable"}, "declined-invalid:bad-entry"),
             ({"spec_line": inner}, "declined-invalid:bad-entry"),
             ({"spec_line": inner, "why": "y" * 301}, "declined-invalid:too-long"),
-            ({"spec_line": inner, "why": rows[inner - 1]}, "declined-invalid:copied-from-spec:10"),
+            ({"spec_line": inner, "why": rows[inner - 1]}, "declined-invalid:copied-from-spec:10:why@1=1-10"),
         ):
             out = self.lane({"declined": bad}, {"inspected": []})
             self.assertEqual(out["lane_dropped"]["invalid"], 1, bad)
@@ -1586,7 +1619,7 @@ class SpecAxis(Base):
                         {"inspected": []})
         self.assertEqual(out["lane_dropped"]["invalid"], 3)
         self.assertEqual([r["check"] for r in out["rejected"]],
-                         ["declined-invalid:bad-entry", "declined-invalid:too-long", "declined-invalid:copied-from-spec:10"])
+                         ["declined-invalid:bad-entry", "declined-invalid:too-long", "declined-invalid:copied-from-spec:10:why@4=1-10"])
         (d1, d2) = out["dispositions"]
         self.assertEqual((d1["disposition"], d1["reason"]), ("downgraded", "declined-invalid:bad-entry"))  # the good entry is kept
         self.assertEqual(d2["disposition"], "accepted")
@@ -1662,7 +1695,7 @@ class SpecAxis(Base):
         (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
         out = self.verdicts({"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": rows[inner - 1]})
         self.assertEqual(([(d["disposition"], d["reason"]) for d in out["dispositions"]], out["no_verdict"]),
-                         ([("rejected", "copied-from-spec:10")], [sid]))
+                         ([("rejected", "copied-from-spec:10:reason=1-10")], [sid]))
         out = self.verdicts({"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": "the adder breaks the stated rule"})
         self.assertEqual(([d["reason"] for d in out["dispositions"]], out["confirmed"]), ([None], [sid]))  # a paraphrase stands
 
@@ -1671,12 +1704,12 @@ class SpecAxis(Base):
         copy = rows[inner - 1]
         (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
         bad_cite = {"path": "src/calc.py", "line": 1, "quote": copy}  # fails _cited: the line keeps it as sent
-        for name, line in (("extra key", {"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": "r", "note": copy}),
-                           ("uncited quote", {"id": sid, "verdict": "confirmed", "evidence": [CITE, bad_cite], "reason": "r"}),
-                           ("list reason", {"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": [copy]})):
+        for name, line, field in (("extra key", {"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": "r", "note": copy}, "other"),
+                           ("uncited quote", {"id": sid, "verdict": "confirmed", "evidence": [CITE, bad_cite], "reason": "r"}, "evidence"),
+                           ("list reason", {"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": [copy]}, "reason")):
             out = self.verdicts(line)
             self.assertEqual(([(d["disposition"], d["reason"]) for d in out["dispositions"]], out["no_verdict"]),
-                             ([("rejected", "copied-from-spec:10")], [sid]), name)
+                             ([("rejected", "copied-from-spec:10:%s=1-10" % field)], [sid]), name)
             self.assertFalse([n for n, b in self.snapshot().items() if CANARY.encode() in b and not n.startswith("inputs")], name)
 
     def test_spec_text_used_as_a_key_of_a_verdict_line_is_rejected_and_never_stored(self):  # review-code-dcul
@@ -1684,11 +1717,11 @@ class SpecAxis(Base):
         copy = rows[inner - 1]
         (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
         base = {"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": "r"}
-        for name, line in (("top-level key", dict(base, **{copy: "x"})),
-                           ("evidence-entry key", dict(base, evidence=[dict(CITE, **{copy: "x"})]))):
+        for name, line, field in (("top-level key", dict(base, **{copy: "x"}), "other"),
+                           ("evidence-entry key", dict(base, evidence=[dict(CITE, **{copy: "x"})]), "evidence")):
             out = self.verdicts(line)
             self.assertEqual(([(d["disposition"], d["reason"]) for d in out["dispositions"]], out["no_verdict"]),
-                             ([("rejected", "copied-from-spec:10")], [sid]), name)
+                             ([("rejected", "copied-from-spec:10:%s=1-10" % field)], [sid]), name)
             self.assertFalse([n for n, b in self.snapshot().items() if CANARY.encode() in b and not n.startswith("inputs")], name)
         out = self.verdicts(dict(base, note="r", evidence=[dict(CITE, note="r")]))  # control: an ordinary key stands
         self.assertEqual(([d["reason"] for d in out["dispositions"]], out["confirmed"]), ([None], [sid]))
@@ -1698,12 +1731,12 @@ class SpecAxis(Base):
         self.assertEqual(cli("plan.py", ["plan", "--run", self.run_dir], self.repo, self.tmp)[0], 0)
         (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
         rc, out = self.rep("verdicts", lines({"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": rows[inner - 1]}), extra=["--batch", "1"])
-        self.assertEqual((rc, [r["check"] for r in json.loads(out)["rejected"]]), (0, ["copied-from-spec:10"]))
+        self.assertEqual((rc, [r["check"] for r in json.loads(out)["rejected"]]), (0, ["copied-from-spec:10:reason=1-10"]))
         with open(os.path.join(self.run_dir, "rejected", "batch-1.txt"), encoding="utf-8") as fh:
-            self.assertEqual(fh.read(), "failed-validation:copied-from-spec:10 index 1\n")  # review-code-65qz: never the line
+            self.assertEqual(fh.read(), "failed-validation:copied-from-spec:10:reason=1-10 index 1\n")  # review-code-65qz: never the line
         self.assertEqual(json.loads(self.rep("status")[1])["rejected_batches"], {"1": 1})
         self.assertNotIn(CANARY, out)
-        self.assertEqual(self.rejected_text(), "failed-validation:copied-from-spec:10 index 1\n")
+        self.assertEqual(self.rejected_text(), "failed-validation:copied-from-spec:10:reason=1-10 index 1\n")
 
     def rejected_text(self):
         d = os.path.join(self.run_dir, "rejected")
@@ -1717,7 +1750,7 @@ class SpecAxis(Base):
         rows, inner, _, _ = self.spec_rows()
         rc, out = self.rep("ingest", lines(self.spec(inner, title=rows[inner - 1]), {"inspected": ["src/calc.py"]}), extra=["--lane", "spec"])
         self.assertNotIn(CANARY, out)
-        self.assertEqual(self.rejected_text(), "failed-validation:copied-from-spec:10 index 1\n")
+        self.assertEqual(self.rejected_text(), "failed-validation:copied-from-spec:10:title=1-10 index 1\n")
         rc, st = self.rep("status")
         self.assertEqual((json.loads(st)["rejected_total"], CANARY in st), (1, False))
 
@@ -1727,7 +1760,7 @@ class SpecAxis(Base):
         copy = {"spec_line": inner, "why": rows[inner - 1]}
         self.rep("ingest", lines({"declined": [bad, copy]}, {"inspected": ["src/calc.py"]}), extra=["--lane", "spec"])
         self.assertEqual(self.rejected_text(), "failed-validation:declined-invalid:bad-entry index 1\n"
-                                               "failed-validation:declined-invalid:copied-from-spec:10 index 1\n")  # both rows name the one wire line
+                                               "failed-validation:declined-invalid:copied-from-spec:10:why@2=1-10 index 1\n")  # both rows name the one wire line
 
     def test_every_rejected_spec_axis_row_stores_an_index_never_the_line(self):  # review-code-bine
         rows, inner, _, _ = self.spec_rows()
@@ -1749,12 +1782,12 @@ class SpecAxis(Base):
         rows, inner, _, _ = self.spec_rows()
         copy = rows[inner - 1]
         out = self.lane("prose", {"inspected": ["src/calc.py"]}, "prose", self.spec(inner, title=copy))  # wire line 2, row 1, text line 4
-        self.assertEqual(([r["index"] for r in out["rejected"]], self.rejected_text()), ([1], "failed-validation:copied-from-spec:10 index 2\n"))
+        self.assertEqual(([r["index"] for r in out["rejected"]], self.rejected_text()), ([1], "failed-validation:copied-from-spec:10:title=1-10 index 2\n"))
         (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
         unknown = [["id", "F-0000000000"], ["verdict", "confirmed"]]
         rc, vout = self.rep("verdicts", lines("prose", unknown, "prose", {"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": copy}))
         self.assertEqual([r["index"] for r in json.loads(vout)["rejected"]], [1])
-        self.assertEqual(self.rejected_text(), "failed-validation:copied-from-spec:10 index 2\n")
+        self.assertEqual(self.rejected_text(), "failed-validation:copied-from-spec:10:reason=1-10 index 2\n")
 
     def test_the_stored_spec_batch_reply_holds_no_spec_text_and_replays_the_same_row(self):  # review-code-ye7t
         rows, inner, _, _ = self.spec_rows()
@@ -1769,9 +1802,9 @@ class SpecAxis(Base):
         reply = lines("prose " + copy, {"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": copy},
                       '[["id", "%s"], ["verdict", "nope"], ["reason", "%s"]]' % (sid, copy))
         rc, out = self.rep("verdicts", reply, extra=["--batch", sb])
-        self.assertEqual((rc, [r["check"] for r in json.loads(out)["rejected"]]), (0, ["copied-from-spec:10", "bad-type"]))
+        self.assertEqual((rc, [r["check"] for r in json.loads(out)["rejected"]]), (0, ["copied-from-spec:10:reason=1-10", "bad-type"]))
         rows_now = self.rejected_text()
-        self.assertEqual(rows_now, "failed-validation:copied-from-spec:10 index 1\nfailed-validation:bad-type index 2\n")
+        self.assertEqual(rows_now, "failed-validation:copied-from-spec:10:reason=1-10 index 1\nfailed-validation:bad-type index 2\n")
         rc, out = self.rep("verdicts", lines({"id": fid_, "verdict": "confirmed", "evidence": [CITE], "reason": "r"}), extra=["--batch", db])
         self.assertEqual(rc, 0, out)  # the other batch's call judges the stored spec batch again
         after = self.snapshot()
@@ -1794,10 +1827,10 @@ class SpecAxis(Base):
         reply = lines(dict(mine, reason=copy), dict(mine, reason="the adder breaks the stated rule"), dict(mine, reason=copy),
                       dict(mine, id="F-0000000000", reason=copy))  # copy-dropped, accepted, duplicate, other-batch
         rc, out = self.rep("verdicts", reply, extra=["--batch", sb])
-        self.assertEqual((rc, [d["reason"] for d in json.loads(out)["dispositions"]]), (0, ["copied-from-spec:10", None, "duplicate", "other-batch"]))
+        self.assertEqual((rc, [d["reason"] for d in json.loads(out)["dispositions"]]), (0, ["copied-from-spec:10:reason=1-10", None, "duplicate", "other-batch"]))
         rc, out = self.rep("verdicts", lines({"id": fid_, "verdict": "confirmed", "evidence": [CITE], "reason": "r"}), extra=["--batch", db])
         self.assertEqual(rc, 0, out)
-        self.assertEqual(self.rejected_text(), "failed-validation:copied-from-spec:10 index 1\n")
+        self.assertEqual(self.rejected_text(), "failed-validation:copied-from-spec:10:reason=1-10 index 1\n")
         st = json.loads(self.rep("status")[1])
         self.assertEqual((st["rejected_batches"], st["no_verdict"]), ({sb: 1}, []))
         after = self.snapshot()
@@ -1912,7 +1945,7 @@ class SpecCodeRun(Base):
     def test_a_title_copying_spec_words_the_cited_lines_lack_is_rejected_with_the_count_only(self):
         _, inner, _, _ = self.spec_rows()
         out = self.lane(self.spec(inner, title=self.LIT, **{k: v for k, v in self.ELSE.items()}), {"inspected": ["src/calc.py"]})
-        self.assertEqual(([r["check"] for r in out["rejected"]], out["spec_ids"]), (["copied-from-spec:%d" % self.n()], []))
+        self.assertEqual(([r["check"] for r in out["rejected"]], out["spec_ids"]), (["copied-from-spec:%d:title=1-%d" % (self.n(), self.n())], []))
         self.assertNotIn("adder", self.masked(json.dumps(out)).lower())
         self.assertNotIn(CANARY, json.dumps(out))
 
@@ -1920,7 +1953,7 @@ class SpecCodeRun(Base):
         _, inner, _, _ = self.spec_rows()
         wide = dict(self.ELSE, end_line=5)  # lines 4-5, the quote on line 4, the run on line 5
         out = self.lane(self.spec(inner, title=self.LIT, **wide), {"inspected": ["src/calc.py"]})
-        self.assertEqual(([r["check"] for r in out["rejected"]], out["spec_ids"]), (["copied-from-spec:%d" % self.n()], []))
+        self.assertEqual(([r["check"] for r in out["rejected"]], out["spec_ids"]), (["copied-from-spec:%d:title=1-%d" % (self.n(), self.n())], []))
         wide = dict(self.HERE, line=4, end_line=5)  # the quote is the line holding the run
         out = self.lane(self.spec(inner, title=self.LIT, **wide), {"inspected": ["src/calc.py"]})
         self.assertEqual((len(out["spec_ids"]), out["rejected"]), (1, []))
@@ -1928,7 +1961,7 @@ class SpecCodeRun(Base):
     def test_a_declined_why_is_judged_by_the_same_count_rule(self):
         _, inner, _, _ = self.spec_rows()
         out = self.lane({"declined": [{"spec_line": inner, "why": self.LIT}]}, {"inspected": []})
-        self.assertEqual([r["check"] for r in out["rejected"]], ["declined-invalid:copied-from-spec:%d" % self.n()])
+        self.assertEqual([r["check"] for r in out["rejected"]], ["declined-invalid:copied-from-spec:%d:why@1=1-%d" % (self.n(), self.n())])
 
     def test_a_verdict_reason_is_ignored_when_the_cited_lines_hold_the_run_else_dropped_with_the_count(self):
         _, inner, _, _ = self.spec_rows()
@@ -1938,7 +1971,7 @@ class SpecCodeRun(Base):
         self.rep("discard")
         (sid,) = self.lane(self.spec(inner, title="paraphrase"), {"inspected": ["src/calc.py"]})["spec_ids"]
         out = self.verdicts({"id": sid, "verdict": "confirmed", "evidence": [self.ELSE], "reason": self.LIT})
-        self.assertEqual(([d["reason"] for d in out["dispositions"]], out["no_verdict"]), (["copied-from-spec:%d" % self.n()], [sid]))
+        self.assertEqual(([d["reason"] for d in out["dispositions"]], out["no_verdict"]), (["copied-from-spec:%d:reason=1-%d" % (self.n(), self.n())], [sid]))
 
 
 class SpecVerdictCites(Base):
@@ -1963,11 +1996,11 @@ class SpecVerdictCites(Base):
         self.rep("discard")
         sid = self.sid()
         ok, why = self.judged(sid, reason="see " + self.DEEP + " for it")
-        self.assertEqual((ok, why), (False, ["copied-from-spec:11"]))
+        self.assertEqual((ok, why), (False, ["copied-from-spec:11:reason=1-11"]))
         self.rep("discard")
         sid = self.sid()
         ok, why = self.judged(sid, evidence=[dict(self.DEEPCITE, quote="not in the file")])  # a cite that fails validation keeps its path checked
-        self.assertEqual((ok, why), (False, ["copied-from-spec:8"]))
+        self.assertEqual((ok, why), (False, ["copied-from-spec:8:evidence=1-8"]))
 
 
 class SpecVerdictRepairedCites(Base):
@@ -1994,7 +2027,7 @@ class SpecVerdictRepairedCites(Base):
     def test_a_quote_whose_cite_failed_validation_stays_rejected(self):
         sid, ln = self.line("x " + self.LIT)
         out = self.verdicts(ln)
-        self.assertEqual(([d["reason"] for d in out["dispositions"]], out["no_verdict"]), (["copied-from-spec:11"], [sid]))
+        self.assertEqual(([d["reason"] for d in out["dispositions"]], out["no_verdict"]), (["copied-from-spec:11:evidence=2-12"], [sid]))
 
 
 class SpecVerdictHiddenQuote(Base):
@@ -2033,7 +2066,7 @@ class SpecVerdictAdrQuote(Base):
         self.rep("discard")
         (sid,) = self.lane(line=3, quote=self.LINE)["spec_ids"]
         out = self.verdicts({"id": sid, "verdict": "confirmed", "evidence": [cite], "reason": self.LINE})
-        self.assertEqual(([d["reason"] for d in out["dispositions"]], out["no_verdict"]), (["copied-from-spec:%d" % n], [sid]))
+        self.assertEqual(([d["reason"] for d in out["dispositions"]], out["no_verdict"]), (["copied-from-spec:%d:reason=1-%d" % (n, n)], [sid]))
 
 
 class SpecVerdictHiddenQuoteInSpec(SpecVerdictHiddenQuote):
@@ -2060,7 +2093,7 @@ class SpecFileCite(Base):
         out = self.lane(dict(CAND, category="spec-wrong", spec_line=inner, path=self.SPEC, line=1, quote=self.LIT, title=self.LIT),
                         {"inspected": [self.SPEC]})
         self.assertEqual(([r["check"] for r in out["rejected"]], out["spec_ids"]),
-                         (["copied-from-spec:%d" % len(report._words(self.LIT))], []))
+                         (["copied-from-spec:%d:title=1-%d" % ((len(report._words(self.LIT)),) * 2)], []))
         self.assertNotIn(CANARY, json.dumps(out))
 
 
