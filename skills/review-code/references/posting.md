@@ -98,7 +98,7 @@ Bare URLs and commit SHAs still autolink (links, not pings).
 | `glab-failed` | The same for `glab` (a call over 120 seconds gives `detail` `timeout`) | Check `glab auth status` and network |
 | `no-identity` | `GET /user` did not return a login or id (a GitHub App token has none) | Use a user token |
 | `closed` | The PR or MR is closed | Reopen it or stop |
-| `merged` | The PR or MR is merged | Stop |
+| `merged` | The PR or MR is merged | Stop; a review without `--comment` reads the merge commit |
 | `locked` | The MR is locked | Wait until it is unlocked |
 | `draft` | The PR or MR is a draft | Mark it ready for review |
 | `diff-unavailable` | The forge could not return the diff (for example a very large PR) | Nothing is posted with unchecked anchors, and there is no body-only fallback |

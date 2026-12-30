@@ -292,6 +292,7 @@ class Phase5Procedure(unittest.TestCase):
         step1 = self.text.split("\n1. Target.", 1)[1].split("\n2. Ledger.", 1)[0]
         self.assertIn("`--comment`", step1)
         self.assertIn("applies only to PR and MR targets", step1)
+        self.assertIn("`merged` is true and `--comment` was removed", " ".join(step1.split()))
 
     def test_submit_is_not_pre_approved(self):
         fm = self.text.split("\n---", 1)[0]
@@ -730,7 +731,7 @@ class PostingDocs(unittest.TestCase):
     def test_skill_shape(self):
         self.assertLess(len(self.read(SKILL).splitlines()), 500)
         # gh#48: byte ceilings pinned at the current sizes; raised as clauses grew, and the owner allows net added text (review-code-wcmq)
-        self.assertLessEqual(os.path.getsize(SKILL), 22999)
+        self.assertLessEqual(os.path.getsize(SKILL), 23166)
         self.assertLessEqual(os.path.getsize(os.path.join(self.REFS, "lanes.md")), 16421)
 
     def test_agents_resolve_relative_paths_against_the_named_root(self):  # gh#89

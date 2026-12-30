@@ -96,6 +96,42 @@ class PRWorld(Base):
     def gh(self, **kw):
         return mock.Mock(return_value=self.payload(**kw))
 
+    def land(self, how, branch="main", extra=False, sync=True):
+        """Lands the pr branch on `branch` of the remote as the forge would and returns the merge commit."""
+        src = os.path.join(self.tmp, "src")
+        def run(*a):
+            return gitfix.run(["git"] + list(a), src).strip()
+        if extra:
+            run("checkout", "-q", "pr")
+            gitfix.commit(src, {"src/%s.py" % branch: "z = 1\n"}, "feat: more")
+            if extra == "synced":  # the head is then a merge of main into the pull request
+                run("merge", "-q", "--no-ff", "-m", "merge main", "main")
+            self.pr = run("rev-parse", "HEAD")
+            run("push", "-q", self.bare, "+pr:refs/pull/7/head")
+        run("checkout", "-q", "-B", branch, "main")
+        if how == "merge":
+            run("merge", "-q", "--no-ff", "-m", "Merge pull request #7", "pr")
+        elif how == "squash":
+            run("merge", "-q", "--squash", "pr")
+            run("commit", "-q", "-m", "feat: pr (#7)")
+        else:  # rebase; --keep-redundant-commits is not needed: every commit changes a file
+            run("cherry-pick", *run("rev-list", "--reverse", "--no-merges", "main..pr").split())
+        landed = run("rev-parse", "HEAD")
+        run("push", "-q", self.bare, branch)
+        if sync:  # gh#49: the checkout is on the default branch at its live tip
+            self.git("fetch", "-q", "--refmap=", "origin", "+refs/heads/main:refs/sync-tip")
+            self.git("merge", "-q", "--ff-only", "refs/sync-tip")
+            self.git("update-ref", "-d", "refs/sync-tip")
+        return landed
+
+    def assert_landed(self, rc, out, landed):
+        parent = gitfix.run(["git", "rev-parse", landed + "^1"], os.path.join(self.tmp, "src")).strip()
+        self.assertEqual((rc, out.get("status"), out.get("merged")), (0, "ok", True), out)
+        self.assertEqual((out["head_sha"], out["base_sha"], out["merge_base"]), (landed, parent, parent))
+        t = load(out["run"])
+        self.assertIs(t["merged"], True)
+        self.assertEqual(sorted(t["included"]), sorted(["src/cfg.py", "src/" + CANARY_NAME + ".py"]))
+
     def has_pr_objects(self):
         return subprocess.call(["git", "cat-file", "-e", self.pr + "^{commit}"], cwd=self.repo,
                                stderr=subprocess.DEVNULL) == 0
@@ -163,6 +199,28 @@ class TestPR(PRWorld):
 
     def test_eligibility_merged(self):
         self._skip("merged", state="MERGED")
+
+    def test_a_merged_pr_is_reviewed_at_its_merge_commit(self):
+        # baseRefOid stays at the old main: the first parent, not it, is the base
+        for how, branch in (("squash", "stack"), ("merge", "main")):
+            with self.subTest(how):
+                landed = self.land(how, branch)
+                if branch != "main":  # deleted after a stacked merge
+                    gitfix.run(["git", "update-ref", "-d", "refs/heads/" + branch], self.bare)
+                rc, out = call(["7", "--since-last"], self.repo, self.tmp, gh=self.gh(
+                    state="MERGED", mergeCommit={"oid": landed}, baseRefName=branch))
+                self.assert_landed(rc, out, landed)
+                self.assertEqual(out["since_last"], "full review: the change is merged")
+
+    def test_a_rebase_merged_pr_of_two_commits_refuses(self):
+        for extra, branch in ((True, "stack"), ("synced", "side")):
+            with self.subTest(extra):
+                landed = self.land("rebase", branch, extra=extra)
+                before = self.run_dirs()
+                rc, out = call(["7"], self.repo, self.tmp, gh=self.gh(state="MERGED", mergeCommit={"oid": landed}, baseRefName=branch))
+                self.assertEqual((rc, out["status"], out["reason"]), (1, "refuse", "merged-rebase"), out)
+                self.assertIn("A..B", out["detail"])
+                self.assertEqual(self.run_dirs(), before)
 
     def test_eligibility_draft(self):
         self._skip("draft", isDraft=True)
@@ -830,6 +888,14 @@ class TestMR(PRWorld):
         self.assertEqual(out["reason"], "glab-failed")
         rc, out = call(["https://gitlab.com/other/x/-/merge_requests/5"], self.repo, self.tmp)
         self.assertEqual(out["reason"], "no-upstream-remote")
+
+    def test_a_merged_mr_is_reviewed_at_its_merge_commit(self):
+        for how, field in (("squash", "squash_commit_sha"), ("merge", "merge_commit_sha")):
+            with self.subTest(how):
+                landed = self.land(how, how)
+                kw = {"merge_commit_sha": None, "squash_commit_sha": None, field: landed}
+                rc, out = call(["!5"], self.repo, self.tmp, glab=self.mr(state="merged", target_branch=how, **kw))
+                self.assert_landed(rc, out, landed)
 
     def test_mr_glab_missing(self):
         with mock.patch.dict(os.environ, {"PATH": ""}):

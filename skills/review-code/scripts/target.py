@@ -30,7 +30,7 @@ import sanitize
 
 MAX_PREVIEW = 25000  # Claude Code saves Bash output over 30000 characters (its default) to a file, unseen by the user
 STDOUT_KEYS = {"status", "reason", "detail", "kind", "base_sha", "head_sha", "merge_base", "number", "run",
-               "included_count", "excluded_count", "untracked_count", "candidates", "since_last"}
+               "included_count", "excluded_count", "untracked_count", "candidates", "since_last", "merged"}
 # No hook or fsmonitor program from the repository runs (SC5); names arrive unquoted, so escape_for_code covers them.
 _GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]
 _WIDE = "--unified=999999"
@@ -51,7 +51,7 @@ PR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/pull/([0-9]+)(?:[/?#].*)?", re.S)
 MR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/-/merge_requests/([0-9]+)(?:[/?#].*)?", re.S)
 _DIGITS = re.compile(r"[0-9]+")
 _REMOTE_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?[:/](.+?)/?", re.I | re.S)
-_PR_FIELDS = "state,isDraft,baseRefOid,headRefOid,baseRefName,url,number"
+_PR_FIELDS = "state,isDraft,baseRefOid,headRefOid,baseRefName,url,number,mergeCommit"
 
 
 class Refuse(Exception):
@@ -647,12 +647,15 @@ def _view_pr(cand: dict, cwd: str) -> dict:
         ok = False
     if not ok:  # the reason reaches stdout, so it never comes from the forge's own text
         raise Refuse("gh-failed", "gh reported invalid pull request fields")
-    if state != "OPEN":
+    mc = j.get("mergeCommit")
+    merged = mc.get("oid") if state == "MERGED" and isinstance(mc, dict) else None
+    merged = merged if _oid_ok(merged) else None
+    if state != "OPEN" and not merged:
         raise Refuse(state.lower(), "the pull request is " + state.lower())
     if j.get("isDraft"):
         raise Refuse("draft", "the author must mark it ready for review")
     return {"base": j["baseRefOid"], "head": j["headRefOid"], "branch": j["baseRefName"], "url": j["url"],
-            "key": _forge_key(m.group(1), m.group(2)), "ref": "refs/pull/%d/head" % cand["number"], "notes": []}
+            "key": _forge_key(m.group(1), m.group(2)), "ref": "refs/pull/%d/head" % cand["number"], "notes": [], "merged": merged}
 
 
 def _view_mr(cand: dict, cwd: str) -> dict:
@@ -665,13 +668,15 @@ def _view_mr(cand: dict, cwd: str) -> dict:
         ok = False
     if not ok:
         raise Refuse("glab-failed", "glab reported invalid merge request fields")
-    if state != "opened":
+    merged = (j.get("merge_commit_sha") or j.get("squash_commit_sha")) if state == "merged" else None
+    merged = merged if _oid_ok(merged) else None
+    if state != "opened" and not merged:
         raise Refuse(state, "the merge request is " + state)
     if j.get("draft") or j.get("work_in_progress"):
         raise Refuse("draft", "the author must mark it ready for review")
     return {"base": refs["base_sha"], "head": refs["head_sha"], "branch": j["target_branch"], "url": j["web_url"],
             "key": _forge_key(m.group(1), m.group(2)), "ref": "refs/merge-requests/%d/head" % cand["number"],
-            "notes": ["merge request reading is untested against a live glab"]}
+            "notes": ["merge request reading is untested against a live glab"], "merged": merged}
 
 
 def _fetch(remote: str, refspecs: List[str], cwd: str) -> None:
@@ -826,6 +831,23 @@ def _gate(remote: Optional[str], fork: Optional[str], cwd: str) -> None:
         "a linked worktree, " if linked else "", _q(on) if on else "a detached HEAD", dist, tip[:12], _q(remote), _q(branch)))
 
 
+def _landed_base(merged: str, head: str, cwd: str) -> str:
+    """The first parent of the merge commit. A rebase merge refuses: its merge commit is only the last of the change's
+    commits (one parent, the message of the newest non-merge commit of `head`, and more than one such commit)."""
+    if not _have(merged, cwd):
+        raise Refuse("fetch-failed", "the merge commit is unavailable")
+    parents = git(["rev-list", "--parents", "--max-count=1", merged], cwd).split()[1:]
+    if not parents or not _have(parents[0], cwd):  # a shallow clone cuts the parents off
+        raise Refuse("fetch-failed", "the base commit is unavailable")
+    if len(parents) == 1:
+        own = git(["rev-list", "--no-merges", "--topo-order", parents[0] + ".." + head], cwd).split()
+        # the raw commit object: log.showSignature cannot add to it
+        if len(own) > 1 and len({git(["cat-file", "commit", c], cwd).partition("\n\n")[2] for c in (merged, own[0])}) == 1:
+            raise Refuse("merged-rebase", "this was rebase merged, so the merge commit holds only its last commit; "
+                                          "give the range of the landed commits (A..B) as the target")
+    return parents[0]
+
+
 def _plan_forge(cand: dict, cwd: str, since_last: bool = False) -> dict:
     if cand.get("repo_key") and not any(k == cand["repo_key"] for _, k in _remotes(cwd)):
         raise Refuse("no-upstream-remote", "no configured remote matches the pull request's base repository")
@@ -833,12 +855,16 @@ def _plan_forge(cand: dict, cwd: str, since_last: bool = False) -> dict:
     remote = next((n for n, k in _remotes(cwd) if k == info["key"]), None)
     if remote is None:
         raise Refuse("no-upstream-remote", "no configured remote matches the pull request's base repository")
-    if info["head"] != _head_oid(cwd):
+    merged = info["merged"]
+    if (merged or info["head"]) != _head_oid(cwd):
         parent = _parent_key(cand["kind"], info, cwd)
         _gate(next((n for n, k in _remotes(cwd) if k == parent), None) if parent else remote, remote if parent else None, cwd)
-    _fetch(remote, [info["ref"], "refs/heads/" + info["branch"]], cwd)
+    # a merged change's base branch may be deleted (a stacked merge), so its merge commit is fetched instead
+    _fetch(remote, [info["ref"], merged or "refs/heads/" + info["branch"]], cwd)
     if not _have(info["head"], cwd):
         raise Refuse("head-moved", "the pull request head changed after it was read")
+    if merged:  # review what landed; baseRefOid is often older than the first parent
+        info.update(base=_landed_base(merged, info["head"], cwd), head=merged)
     if not _have(info["base"], cwd):
         _fetch(remote, [info["base"]], cwd)
         if not _have(info["base"], cwd):
@@ -847,7 +873,9 @@ def _plan_forge(cand: dict, cwd: str, since_last: bool = False) -> dict:
     if not mb:
         raise Refuse("bad-ref", "no common ancestor")
     note = since = None
-    if since_last:  # review only what changed since the poster's last review, or all of it, and say which
+    if since_last and merged:
+        note = "full review: the change is merged"
+    elif since_last:  # review only what changed since the poster's last review, or all of it, and say which
         last = _last_review_head(info, cwd)
         if last is None:
             note = "full review: no earlier review of this pull request by you could be read"
@@ -859,7 +887,7 @@ def _plan_forge(cand: dict, cwd: str, since_last: bool = False) -> dict:
             since = last  # only the diff range starts here; rules and context stay on the true merge base
             note = "reviewing since your last review, %s..%s" % (last[:12], info["head"][:12])
     plan = _plan_revs(info["base"], info["head"], mb, cwd, since)
-    plan.update(number=cand["number"], url=info["url"], notes=info["notes"] + ([note] if note else []), since_last=note)
+    plan.update(number=cand["number"], url=info["url"], notes=info["notes"] + ([note] if note else []), since_last=note, merged=bool(merged))
     return plan
 
 
@@ -1520,7 +1548,7 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
         "difference_list": list_path, "pinned_tree": pt["pinned_tree"], "pinned_head": pt["pinned_head"], "checkout_head": pt["checkout_head"],
         "difference": diff_path, "difference_count": len(pt["paths"]), "integrity": integ,
         "version": 1, "kind": kind, "repo": top, "root": root, "run": run, "arg": shown(candidate.get("arg", "")),
-        "number": plan.get("number"), "since_last": plan.get("since_last"), "url": shown(plan["url"]) if plan.get("url") else plan.get("url"),  # 6xl.85
+        "number": plan.get("number"), "since_last": plan.get("since_last"), "merged": plan.get("merged", False), "url": shown(plan["url"]) if plan.get("url") else plan.get("url"),  # 6xl.85
         "base_sha": plan["base"], "head_sha": plan["head"], "merge_base": plan["mb"],
         "diff_base": plan.get("diff_base"),
         # a tracked entry in the snapshot's status, itemised or capped (87o1.9), is dirty already; only a clean one needs --ignore-submodules=none
@@ -1585,7 +1613,8 @@ def main(argv: List[str], cwd: Optional[str] = None) -> int:
     emit({"status": "ok", "kind": rec["kind"], "base_sha": rec["base_sha"], "head_sha": rec["head_sha"],
           "merge_base": rec["merge_base"], "number": rec["number"], "run": rec["run"],
           "included_count": len(rec["included"]), "excluded_count": len(rec["excluded"]),
-          "untracked_count": len(rec["untracked"]), **({"since_last": rec["since_last"]} if rec["since_last"] else {})})
+          "untracked_count": len(rec["untracked"]), **({"merged": True} if rec["merged"] else {}),
+          **({"since_last": rec["since_last"]} if rec["since_last"] else {})})
     return 0
 
 

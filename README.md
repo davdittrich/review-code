@@ -17,7 +17,7 @@ To install from a local checkout instead, use `claude plugin marketplace add /pa
 
 The repository is its own marketplace (`.claude-plugin/marketplace.json`, source `./`).
 
-Invoke by asking for a code review (the skill auto-triggers) or with `/review-code`. Path targets are relative to the current directory; `.` at the repository top level means the whole repository, and in a subdirectory that directory. Other targets are a PR or MR number or URL, one commit (its id followed by `^!`), a range (`A..B` or `A...B`), `--staged`, `--unstaged` and `--repo`. The skill never asks for a spec: it finds one (see Spec discovery).
+Invoke by asking for a code review (the skill auto-triggers) or with `/review-code`. Path targets are relative to the current directory; `.` at the repository top level means the whole repository, and in a subdirectory that directory. Other targets are a PR or MR number or URL, one commit (its id followed by `^!`), a range (`A..B` or `A...B`), `--staged`, `--unstaged` and `--repo`. A merged PR or MR is reviewed at its merge commit against that commit's first parent, with a synced main checkout; `--comment` cannot post to it, and a rebase merge of several commits refuses (give the range instead). The skill never asks for a spec: it finds one (see Spec discovery).
 
 ## Other hosts
 

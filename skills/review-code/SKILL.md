@@ -103,14 +103,16 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
      list the readings.
    - `refuse` with `no-target`: ask once (AskUserQuestion) what to review.
    - Any other `skip` or `refuse`: state `reason` and `detail` and stop (`skip` is not an error: closed,
-     merged, draft or empty). User fixes: `checkout-not-synced`, sync the main checkout; `no-upstream-remote`, add an
+     merged without a merge commit, draft or empty). User fixes: `checkout-not-synced`, sync the main checkout; `no-upstream-remote`, add an
      upstream remote; `remote-unreachable`, check access.
    - `ok`: state the `kind`, the pinned refs (`merge_base...head_sha` for diff kinds; `HEAD <sha>` plus
      "working tree" for staged, unstaged and worktree; `HEAD <sha>` for path and repo), the included
      and excluded counts and the `run` path. Do not read `target.json` yet: file names and notes come
      from the change and wait until trust is recorded (step 4). When `--comment` was removed and the
      `kind` is neither `pr` nor `mr`, state "`--comment` applies only to PR and MR targets; run the review
-     again without it for a terminal, JSON or SARIF report" and stop before any lane runs. When `--fix` was
+     again without it for a terminal, JSON or SARIF report" and stop before any lane runs. When `merged` is
+     true and `--comment` was removed, state "`--comment` cannot post to a merged PR or MR; run the review again
+     without it" and stop before any lane runs. When `--fix` was
      removed and the `kind` is `staged`, `unstaged` or `worktree`, state "`--fix` needs committed code:
      commit the change, then run the review again" and stop before any lane runs.
    - The command fails because `python3` is missing, or prints `python-too-old`: say so and follow
