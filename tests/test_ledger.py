@@ -159,9 +159,28 @@ class Categories(Base):
             self.assertIn("## Included files\n", text, kind)
             self.assertIn('\n- "src/a.py"\n', text, kind)
             self.assertIn("every line of an included file is under review", text, kind)
+            self.assertIn("Read the files a requirement needs, not each one;", text, kind)  # one call for the whole tree
+            self.assertNotIn("Read each file", text, kind)
+            self.assertNotIn("smells.md", text, kind)  # an input of the Standards lane only
         self.branch({"src/a.py": "x = 2\n"})
         self.build()
         self.assertNotIn("## Included files", self.read("inputs/spec.md"))
+
+    def test_every_lane_input_names_a_link_it_must_not_read(self):  # a lane that opens the link reads a file of the host
+        os.symlink(os.path.join(self.tmp, "secret.txt"), os.path.join(self.repo, "Dockerfile"))
+        self.g("add", "Dockerfile")
+        self.base({"src/a.py": "x = 1\n"})
+        self.g("checkout", "-q", "-b", "feat")
+        os.symlink(os.path.join(self.tmp, "secret.txt"), os.path.join(self.repo, "leak"))
+        self.g("add", "leak")
+        gitfix.commit(self.repo, {"src/a.py": "x = 2\n"}, "feat")
+        for kind in ("repo", "branch", "unstaged"):  # a tree listing and a working tree
+            self.build(kind=kind, included=["leak", "src/a.py"])
+            self.assertNotIn("Dockerfile", self.read("ledger.json") + self.read("inputs/defects.md"), kind)  # unchanged: in no Skipped list
+            for f in ("defects", "spec", "spec-find", "standards"):
+                text = self.read("inputs/%s.md" % f)
+                self.assertEqual(text.count("Never read a path listed under Skipped, in the repository or anywhere else"), 1, (kind, f))
+                self.assertIn('\n- "leak": symlink\n', text, (kind, f))
 
     def test_both_included_file_lists_are_capped(self):  # review-code-5jeu
         names = ["src/f%03d.py" % i for i in range(ledger.CAP_FIND + 5)]
