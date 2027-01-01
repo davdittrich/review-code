@@ -49,14 +49,16 @@ writes the report to a file and prints it, bounded):
                                    characters (text adds `full report: <path>`); longer text prints the unindented lines, then the nit places that fit, cut
                                    there; longer json or sarif prints one line {status, report, verdict, findings, not_run}
     report.py status   --run DIR   read-only: ids, spec_ids, verify_calls, lane_state, uninspected {lane: count of changed files no reply of it inspected; their names are in <run>/uninspected/<lane>.txt}, missing_lanes, missing_batches, confirmed,
-                                   rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict)
+                                   rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict),
+                                   dropped_findings (the refuted findings known so far, as in the report, escaped)
     report.py discard  --run DIR   removes candidates.json, verdicts.json, agents.json, handoff/, replies/, repro/, rejected/, uninspected/ and report.{txt,json,sarif} (a re-plan starts clean;
                                    the captures are kept until --agent consumes them or they age out)
 
 Document (json output; no run path, no timestamps, so it is byte-reproducible):
   schema_version, target{kind, head_sha, merge_base, label, not_a_change}, trust (own|external), verdict,
   findings[] (class reproduced|traced), unverifiable[] (class inferred|speculative), dropped{refuted,
-  do_not_flag, invalid}, inspected{files, ledger_counts, areas}, and, only when non-empty, hidden_content[{file, line|null,
+  do_not_flag, invalid}, dropped_findings[{id, path, line, title, severity, reason}] (the refuted findings and the minor ones on
+  unchanged lines; no verdict, SARIF, fix or comment reads them), inspected{files, ledger_counts, areas}, and, only when non-empty, hidden_content[{file, line|null,
   kind, length or codepoints, name, signal (removed text spans only)}] (notes, not findings; capped at 40) with
   hidden_content_omitted, and hidden_routine[{file, count, kinds}]: the removed spans that carry no signal, counted per file,
   so hidden_content plus the counts always sum to the ledger's records; `added` (only when above 0) is how many of those
@@ -150,8 +152,6 @@ STRICT_CLASS, STRICT_PREFIX = "inferred", "re-derived:"
 SCORE = {"reproduced": 100, "traced": 75, "inferred": 50, "speculative": 25}
 ID_RE = r"F-[0-9a-f]{10}"
 ID_FULL = re.compile(ID_RE)
-LINT_IGNORE = re.compile(r"noqa|type: ?ignore|pylint: ?disable|eslint-disable|@ts-ignore|@ts-expect-error|nolint|NOSONAR|"
-                         r"rubocop: ?disable|#\[allow\(|@SuppressWarnings|nosec", re.IGNORECASE)
 WHOLE = ledger.WHOLE  # targets that are not a change: every finding is `existing`
 # The only field names a copy reason may hold (a key an agent sends can itself be spec text), and the whole suffix after
 # `copied-from-spec`: _disp and _MARKED accept nothing looser, since an agent can send a reason in a `redacted` line.
@@ -196,7 +196,6 @@ REASONS = {
     "norm-not-majority": "norm_for must occur on more lines than norm_against: if the repo writes norm_against more often there is no norm, so drop the finding",
     "cites-dropped-wire-token": "the cited file holds text shaped like a verdict key (a quoted key and a comma): cite another file, or send the line without raw double quotes so it is not repaired",
     "repaired": "the line was read only after its raw double quotes were repaired: write each as \\\"",
-    "do-not-flag": "the cited code carries a lint-ignore marker: the author ignored it on purpose",
     "duplicate": "the line repeats an earlier one; nothing is lost",
     "bad-summary": "send one summary line, text up to the length cap",
     "no-cite": "a refuted verdict needs a cite that holds in the reviewed content (any file): none did",
@@ -1309,6 +1308,10 @@ def status(run):
     except target.Refuse:
         ver = {}
     state = cand.get("lane_state", {})
+    plan = _plan(run)
+    keeps = plan.get("strict") is True and plan.get("mode") != "serial"  # as _build: --strict drops no refuted finding
+    refuted = [] if keeps else [_dropped_row(c, "refuted: " + ver[c["id"]]["reason"]) for c in cand["candidates"]
+                                if c["category"] != "sota" and ver.get(c["id"], {}).get("verdict") == "refuted"]
     rej, rejb = _rejected(run)
     cnt = _counts(run)
     repaired = {n: k for n, k in cnt["repaired"].items() if k}
@@ -1327,7 +1330,8 @@ def status(run):
                             for c in cand["candidates"] if c.get("merged_from")},
             "missing_lanes": sorted(set(_planned(run)) - set(state)),
             "missing_batches": [] if "serial.txt" in have else [c["batch"] for c in calls if "%d.txt" % c["batch"] not in have],
-            "confirmed": sorted(i for i, v in ver.items() if v.get("verdict") == "confirmed" and v.get("cites"))}
+            "confirmed": sorted(i for i, v in ver.items() if v.get("verdict") == "confirmed" and v.get("cites")),
+            "dropped_findings": [{k: sanitize.escape_line(x) if isinstance(x, str) else x for k, x in r.items()} for r in refuted]}
 
 
 def _batches(queue, hand, plan=None):
@@ -1506,7 +1510,7 @@ def _add(new, prior):
 
 
 def _read_lane(text, lane, run, shard=None):
-    kept, areas, invalid, ignored, complete, declined, rejected, repaired = {}, [], 0, 0, False, [], [], 0  # kept: (id, title, trigger, line) -> candidate
+    kept, areas, invalid, complete, declined, rejected, repaired = {}, [], 0, False, [], [], 0  # kept: (id, title, trigger, line) -> candidate
     summary = None
     disp = []
     ctx = _spec_lines(run) if lane == "spec" else _inventory(run) if lane == "sota" else None
@@ -1592,16 +1596,14 @@ def _read_lane(text, lane, run, shard=None):
                 disp.append(_disp(n, _lost_id(ln, lane), "rejected", why or check))
             else:  # a duplicate loses nothing: no rejected row, so it is not counted invalid
                 disp.append(_disp(n, c["id"], "rejected", "duplicate"))
-        elif LINT_IGNORE.search("\n".join(c.pop("rows"))):  # VERI-05: the author ignored it on purpose
-            ignored += 1
-            disp.append(_disp(n, c["id"], "rejected", "do-not-flag"))
         else:
+            del c["rows"]  # the quote check's text is not stored
             if any(_norm(name) in pin.files for name in _claimed(c)):
                 c["downgraded"] = "claims-missing"  # the pinned tree has what the finding calls missing: no verifier call
             disp.append(_disp(n, c["id"], "downgraded" if "downgraded" in c else "accepted", c.get("downgraded", ok)))
             kept[same] = dict(c, shard=shard) if shard is not None else c
     return {"candidates": sorted(kept.values(), key=lambda c: c["id"]), "inspected": areas, "complete": complete,
-            **({"summary": summary} if summary else {}), "declined": declined, "dropped": {"invalid": invalid, "do_not_flag": ignored}, "rejected": rejected,
+            **({"summary": summary} if summary else {}), "declined": declined, "dropped": {"invalid": invalid}, "rejected": rejected,
             "repaired": repaired, "dispositions": disp, "unmatched": unmatched}
 
 
@@ -1754,7 +1756,7 @@ def _ingest(run, text, lane, shard):
     cands = sorted(cands + down, key=lambda c: c["id"])
     doomed = _doomed(run, cands)
     queue = _queue(cands, doomed)
-    dropped = {k: sum(v["dropped"][k] for v in lanes.values()) for k in ("invalid", "do_not_flag")}
+    dropped = {"invalid": sum(v["dropped"]["invalid"] for v in lanes.values())}
     packs = _packs(run)
     refs = {sh: _refs(run, sh) for sh in {c.get("shard") for c in queue}}
     diff, root = ledger.difference_path(tj), target.root_of(tj)
@@ -2045,6 +2047,11 @@ def build(run):
         return _build(run)
 
 
+def _dropped_row(c, reason):
+    """A finding the report leaves out, as listed: no verdict, SARIF, fix or comment reads it."""
+    return {"id": c["id"], "path": c["path"], "line": c["line"], "title": c["title"], "severity": c["severity"], "reason": reason}
+
+
 def _build(run):
     tj, led, cand = (target.load_json(run, n) for n in ("target.json", "ledger.json", "candidates.json"))
     try:
@@ -2058,12 +2065,13 @@ def _build(run):
     plan = _plan(run)
     serial = plan.get("mode") == "serial"
     strict = plan.get("strict") is True and not serial  # serial candidates are all self-scored: strict has nothing to lift
-    items, dropped = [], dict(cand["dropped"], refuted=0)
+    items, listed, dropped = [], [], dict(cand["dropped"], refuted=0, do_not_flag=0)
     for c in cand["candidates"]:
         v = {} if c["category"] == "sota" else ver.get(c["id"], {})
         cites, kind = v.get("cites", []), v.get("verdict")
         if kind == "refuted" and not strict:  # --strict keeps it as a question (gh#82); serial has no verifier verdicts
             dropped["refuted"] += 1
+            listed.append(_dropped_row(c, "refuted: " + v["reason"]))
             continue
         lifted = False
         if c["category"] == "sota":
@@ -2091,6 +2099,7 @@ def _build(run):
         # VERI-05; Blocking and Required stay (VERI-06); a cut id never got a verdict, so it shows as verifier-cap
         if origin == "pre-existing" and keep in SEVERITIES[2:] and c["id"] not in capped:
             dropped["do_not_flag"] += 1
+            listed.append(_dropped_row(c, "minor finding on an unchanged line"))
             continue
         items.append(dict({k: x for k, x in c.items() if k != "downgraded"}, severity=sev, evidence=cites, evidence_class=cls, score=SCORE[cls],
                           verified=lifted or cls in ("reproduced", "traced"), origin=origin, reason=reason))
@@ -2136,7 +2145,7 @@ def _build(run):
             "target": {"kind": tj["kind"], "head_sha": tj["head_sha"], "merge_base": tj["merge_base"],
                        "label": led["label"], "not_a_change": whole},
             "trust": "own" if ledger.stored_trust(led) == "own" else "external",
-            "verdict": label, "findings": findings, "unverifiable": unverifiable, "dropped": dropped, "skipped": skipped, "declined": declined,
+            "verdict": label, "findings": findings, "unverifiable": unverifiable, "dropped": dropped, "dropped_findings": listed, "skipped": skipped, "declined": declined,
             "shards": shards, "mode": "serial" if serial else "parallel", "tier": plan["tier"] if isinstance(plan.get("tier"), str) else None,
             "lost_guarantees": ([x for x in plan["lost_guarantees"] if isinstance(x, str)]
                                 if isinstance(plan.get("lost_guarantees"), list) else []) + _blind_standards(run, tj, cand),
@@ -2353,6 +2362,9 @@ def _text(doc):
                 ", ".join("%s %d" % (k, n) for k, n in sorted(r["kinds"].items()))) + (
                 ", %d of them added by the change" % r["added"] if r.get("added") else "")
                 for r in doc.get("hidden_routine", [])])
+    if doc["dropped_findings"]:
+        out += section("Dropped findings", ["- [%s] %s:%d  %s (%s): %s" % (r["id"], e(r["path"]), r["line"], e(r["title"]), r["severity"],
+                                                                       e(r["reason"])) for r in doc["dropped_findings"]])
     out += section("Areas inspected", ["- " + e(a) for a in doc["inspected"]["areas"]]
                    + ([_cut_text(doc["history_cut"])] if doc.get("history_cut") else []))
     return "\n".join(out + ["Verdict", doc["verdict"] + " (advisory only)", ""])
