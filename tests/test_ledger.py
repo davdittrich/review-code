@@ -982,7 +982,7 @@ class Tree(Base):
         write_target(self.run_dir, self.repo, "worktree", head, head, head, ["a.md"])
         ledger.build(self.run_dir)
         led = self.load()
-        self.assertEqual(led["hidden_text"], [{"file": "a.md", "line": 2, "kind": "comment", "length": 18, "provenance": "added"}])
+        self.assertEqual(led["hidden_text"], [{"file": "a.md", "line": 2, "end_line": 2, "kind": "comment", "length": 18, "provenance": "added"}])
         self.assertNotIn("HIDDENCMT", self.masked(json.dumps(led)))
         self.assertFalse(os.path.exists(os.path.join(self.run_dir, "tree", "a.md")))  # gh#52: scanned, not copied
 

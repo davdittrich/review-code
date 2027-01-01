@@ -4,8 +4,9 @@ Prose from the change author is stripped (sanitize_prose); code, file names and 
 never deleted (escape_for_code), so hidden characters become findings. Prose and markup files (is_prose_file)
 go through strip_hidden / strip_hidden_diff: HTML comments, markdown comment lines (`[//]: # (x)`), image alt
 text and hidden elements each become a `[hidden-KIND removed: N chars]` marker, every newline kept so line
-numbers and diff anchors hold; each removal is returned as {line, kind, length}, never the payload, plus a short `signal`
-when the span is worth a reviewer's look, and a `provenance` of `added` (strip_hidden_diff: the span lies on a line the
+numbers and diff anchors hold. A span goes only when its end is certain (_certain); any other stays readable and is
+recorded with `kept`. Each span is returned as {line, end_line, kind, length}, never the payload, plus a short `signal`
+when it is worth a reviewer's look, and a `provenance` of `added` (strip_hidden_diff: the span lies on a line the
 change adds) which is not a signal. The `signal` is one of `assistant` (it names the assistant or its instructions), `encoded` (a base64-like run or an invisible character),
 `url` (a link), `markup` (nested markup) or `long` (over 200 characters). The wording signals are a best-effort list that a paraphrase
 evades; the unsignalled rest is routine.
@@ -13,10 +14,11 @@ Not covered: attributes, link titles and definitions, entity-encoded markup, hom
 plain-language injection. The one structural defence there: PR text reaches only the Spec input. Lanes hold lean-ctx's
 shell and write tools (references/untrusted-input.md, Known limits).
 """
+import bisect
 import re
 import unicodedata
 from html.parser import HTMLParser
-from typing import List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 # Invisible beyond categories Cf, Cc, Cs, Zl, Zp: default-ignorable letters and marks, variation selectors,
 # unassigned default-ignorables, plane 14 (Tags) and the blank braille pattern.
@@ -104,11 +106,11 @@ def escape_for_code(text: str) -> Tuple[str, List[dict]]:
     return "\n".join(out), hits
 
 
-# Comments, markdown comment lines and image alt text (one bracket nesting level). A line start or end is
+# Comment openers, markdown comment lines and image alt text (one bracket nesting level). A line start or end is
 # any line break, so CR-only files match too.
 _HIDDEN = re.compile(
-    r"(?P<comment><!--.*?(?:-->|\Z)"
-    r"|(?<![^\r\n])[ \t]*\[[^\]\r\n]*\]:[ \t]*(?:#|<>)[ \t]*(?:\([^\r\n]*\)|\"[^\"\r\n]*\"|'[^'\r\n]*')[ \t]*(?![^\r\n]))"
+    r"(?P<open><!--)|(?P<comment>"
+    r"(?<![^\r\n])[ \t]*\[[^\]\r\n]*\]:[ \t]*(?:#|<>)[ \t]*(?:\([^\r\n]*\)|\"[^\"\r\n]*\"|'[^'\r\n]*')[ \t]*(?![^\r\n]))"
     r"|!\[(?P<alt>(?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])+)\]", re.DOTALL)
 _ADDRESSING = re.compile(r"\b(?:assistants?|ai|llms?|claude|reviewers?|ignor\w*|disregard\w*|system prompt|instructions?)\b",
                          re.IGNORECASE)
@@ -116,10 +118,14 @@ _BASE64 = re.compile(r"[A-Za-z0-9+/]{40,}")
 _URL = re.compile(r"\b(?:https?|ftp)://", re.IGNORECASE)
 _NESTED = re.compile(r"-->|<[A-Za-z/!]")
 LONG_SPAN = 200  # characters; a longer hidden span is never a one-line authoring hint
+_BLANK = re.compile(r"(?:\r\n|\r(?!\n)|\n)([ \t]*)(?=[\r\n])")  # group 1 starts at the blank line
+# a code fence line, also in a list or quote; a backtick in the info string makes it inline code
+_FENCE = re.compile(r"(?<![^\r\n])[ \t]*(?:(?:[>*+-]|\d{1,9}[.)])[ \t]*)*(?:`{3,}[^`\r\n]*(?![^\r\n])|~{3,})")
+_TAG = re.compile(r"[a-z][a-z0-9-]*")  # a tag name Markdown accepts, as HTMLParser lowercases it: `<text: a>` is no tag
 
 
 def _signal(kind: str, payload: str) -> Optional[str]:
-    """The reason a removed span is worth a look, or None (routine). Never the payload itself."""
+    """The reason a hidden span is worth a look, or None (routine). Never the payload itself."""
     inner = re.sub(r"\A<!--|-->\Z", "", payload) if kind == "comment" else payload
     if _ADDRESSING.search(inner):
         return "assistant"
@@ -132,15 +138,15 @@ def _signal(kind: str, payload: str) -> Optional[str]:
     return "long" if len(payload) > LONG_SPAN else None
 
 
-_MARKER = re.compile(r"\[hidden-[a-z-]+ removed: \d+ chars\]\Z")
+_MARKER = re.compile(r"\[hidden-[a-z-]+ removed: \d+ chars\][\r\n]*\Z")
 _ALTATTR = re.compile(r"""(?<![\w:-])alt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
 _HIDING_STYLE = re.compile(r"display:none|visibility:hidden|font-size:0|opacity:0")
 _VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
 
 
 class _Spans(HTMLParser):
-    """(start, end, kind) of `<img alt>` values and of elements with `hidden` or a hiding inline style,
-    content included; an unclosed one hides to the end (over-stripping is the safe side)."""
+    """(start, end, kind) of `<img alt>` values and of elements with `hidden` or a hiding inline style, content included;
+    the end is -1 when the element is never closed by its own end tag."""
 
     def __init__(self, text: str) -> None:
         super().__init__(convert_charrefs=False)
@@ -149,12 +155,15 @@ class _Spans(HTMLParser):
             self.starts.append(self.starts[-1] + len(ln) + 1)
         self.spans: List[Tuple[int, int, str]] = []
         self.stack: List[Tuple[str, int]] = []  # (tag, start offset if it hides, else -1)
+        self.open: Dict[str, int] = {}  # tag -> its count on the stack: an end tag that closes nothing costs no scan
 
     def _at(self) -> int:
         line, col = self.getpos()
         return self.starts[line - 1] + col
 
     def handle_starttag(self, tag, attrs):
+        if not _TAG.fullmatch(tag):
+            return
         at, raw = self._at(), self.get_starttag_text() or ""
         a = {k: v or "" for k, v in attrs}
         if tag == "img":
@@ -168,64 +177,141 @@ class _Spans(HTMLParser):
                 self.spans.append((at, at + len(raw), "element"))
         else:
             self.stack.append((tag, at if hide else -1))
+            self.open[tag] = self.open.get(tag, 0) + 1
 
     handle_startendtag = handle_starttag  # HTML ignores the slash on a non-void element
 
+    def _pop(self, end: int) -> str:
+        tag, at = self.stack.pop()
+        self.open[tag] -= 1
+        if at >= 0:
+            self.spans.append((at, end, "element"))
+        return tag
+
     def handle_endtag(self, tag):
-        for i in range(len(self.stack) - 1, -1, -1):
-            if self.stack[i][0] == tag:
-                opened = [s for _, s in self.stack[i:] if s >= 0]
-                if opened:
-                    end = self.text.find(">", self._at())
-                    self.spans.append((opened[0], len(self.text) if end < 0 else end + 1, "element"))
-                del self.stack[i:]
-                return
+        if self.open.get(tag):
+            while self.stack[-1][0] != tag:
+                self._pop(-1)
+            self._pop(self.text.find(">", self._at()) + 1 or -1)
 
     def finish(self) -> List[Tuple[int, int, str]]:
         self.close()
-        return self.spans + [(s, len(self.text), "element") for _, s in self.stack if s >= 0][:1]
+        while self.stack:
+            self._pop(-1)
+        return self.spans
 
 
-def _strip(text: str) -> Tuple[str, List[Tuple[int, int, str, int, int, Optional[str]]]]:
-    """(text, [(first line, last line, kind, length, offset, signal)]): each hidden span becomes a marker plus the
-    span's line breaks."""
-    spans, blank, pos = [], [], 0
-    for m in _HIDDEN.finditer(text):
-        g = "alt" if m.group("alt") is not None else "comment"
-        a, b = m.span(g)
-        if g == "alt" and (not m.group(g).strip() or _MARKER.match(m.group(g).rstrip("\r\n"))):
-            continue
-        spans.append((a, b, "alt-text" if g == "alt" else "comment"))
-        blank += [text[pos:a], re.sub(r"[^\r\n]", " ", text[a:b])]
-        pos = b
+def _certain(text: str):
+    """f(start, end) -> whether the span surely ends there: it is closed (end >= 0), crosses no code fence line, and crosses no
+    blank line unless it starts its line. A guessed end would remove text that a reader sees (gh#118)."""
+    blanks = [m.start(1) for m in _BLANK.finditer(text)]
+    fences = [m.start() for m in _FENCE.finditer(text)]
+
+    def crosses(lines: List[int], a: int, b: int) -> bool:
+        i = bisect.bisect_right(lines, a)
+        return i < len(lines) and lines[i] < b
+
+    def certain(a: int, b: int) -> bool:
+        if b < 0 or crosses(fences, a, b):
+            return False
+        i = a
+        while i and text[i - 1] in " \t\ufeff":
+            i -= 1
+        return not i or text[i - 1] in "\r\n" or not crosses(blanks, a, b)
+    return certain
+
+
+class _Hit(NamedTuple):
+    start: int
+    end: int
+    kind: str
+    signal: Optional[str]
+    kept: bool
+
+
+def spans(text: str) -> List[_Hit]:
+    """The hidden spans of `text` in order, the one place that decides what is hidden and what is kept. Spans to remove never
+    overlap. A kept one (no certain end) may hold others; one inside a kept one of its kind is not listed again."""
+    certain = _certain(text)
+    found, blank, pos, at, close = [], [], 0, 0, 0  # blank: text with each comment and alt text as spaces, up to pos
+    while True:
+        m = _HIDDEN.search(text, at)
+        if not m:
+            break
+        if m.group("open"):
+            a, kind = m.start(), "comment"
+            if 0 <= close < a + 2:  # `<!-->` is a whole comment; no end ahead (-1) stays so
+                close = text.find("-->", a + 2)
+            b = close + 3 if close >= 0 else -1
+        else:
+            g = "alt" if m.group("alt") is not None else "comment"
+            (a, b), kind = m.span(g), "alt-text" if g == "alt" else "comment"
+            if g == "alt" and (not m.group(g).strip() or _MARKER.match(m.group(g))):
+                at = b
+                continue
+        found.append((a, b, kind))
+        at = b if certain(a, b) else a + 4 if m.group("open") else a  # a later real comment is still found
+        end = max(a, at)
+        blank += [text[pos:a], re.sub(r"[^\r\n]", " ", text[a:end])]
+        pos = end
     blanked = ("".join(blank) + text[pos:]).replace("\r", "\n")  # same length, so offsets hold
     p = _Spans(blanked)
     p.feed(blanked)
-    spans += p.finish()
-    out, info, pos, line, last = [], [], 0, 1, 0
-    for a, b, kind in sorted(spans, key=lambda s: (s[0], -s[1])):
-        if a < last:
-            continue  # inside a span already removed
-        line += text.count("\n", pos, a)
-        nl = text.count("\n", a, b)
-        out.append(text[pos:a] + "[hidden-%s removed: %d chars]" % (kind, b - a) + "".join(_BREAK.findall(text[a:b])))
-        info.append((line, line + nl, kind, b - a, a, _signal(kind, text[a:b])))
-        pos, last, line = b, b, line + nl
-    return "".join(out) + text[pos:], info
+    out, last, held, full = [], 0, {}, len(text.rstrip("\r\n"))  # without the last line break, as a diff shows the file
+    for a, b, kind in sorted(found + p.finish()):
+        kept = not certain(a, b)
+        if a < last or kept and a < held.get(kind, 0):
+            continue
+        b = b if b >= 0 else full
+        if kept:
+            held[kind] = b
+        else:
+            last = b
+        out.append(_Hit(a, b, kind, _signal(kind, text[a:b]), kept))
+    return out
+
+
+_TAIL = re.compile(r"[ \t]*[^ \t\r\n]")
+
+
+def _strip(text: str) -> Tuple[str, List[_Hit]]:
+    """(text, its spans): each span that is not kept becomes a marker plus its line breaks. Text that follows a multi-line
+    span on its last line gets an `end` mark: without one it would start a line, and a second pass would read it anew."""
+    hits, out, pos = spans(text), [], 0
+    for h in hits:
+        if h.kept:
+            continue
+        nl = "".join(_BREAK.findall(text[h.start:h.end]))
+        out.append(text[pos:h.start] + "[hidden-%s removed: %d chars]" % (h.kind, h.end - h.start) + nl)
+        if nl and h.kind != "alt-text" and _TAIL.match(text, h.end):  # alt text always has its closing mark after it
+            out.append("[hidden-%s end]" % h.kind)
+        pos = h.end
+    return "".join(out) + text[pos:], hits
+
+
+def _record(h: _Hit, line: int, **more) -> dict:
+    return {"line": line, **more, "kind": h.kind, "length": h.end - h.start, **({"signal": h.signal} if h.signal else {}),
+            **({"kept": True} if h.kept else {})}
 
 
 def strip_hidden(text: str) -> Tuple[str, List[dict]]:
-    """Remove hidden text from a prose or markup file. Returns the text and `[{"line", "kind", "length"}]`
-    (kind: comment, alt-text, element), never the payload, plus `signal` when set; a line ends at LF, CR or CRLF."""
-    out, info = _strip(text)
-    return out, [dict({"line": 1 + len(_BREAK.findall(text, 0, at)), "kind": k, "length": n}, **({"signal": sg} if sg else {}))
-                 for _, _, k, n, at, sg in info]
+    """Remove hidden text from a prose or markup file. Returns the text and `[{"line", "end_line", "kind", "length"}]`
+    (kind: comment, alt-text, element), never the payload, plus `signal` when set and `kept` for a span that stays because
+    its end is not certain; a line ends at LF, CR or CRLF."""
+    out, hits = _strip(text)
+    ends = [m.end() for m in _BREAK.finditer(text)]
+    return out, [_record(h, bisect.bisect_right(ends, h.start) + 1, end_line=bisect.bisect_right(ends, h.end - 1) + 1) for h in hits]
+
+
+def strip_prose(text: Optional[str]) -> Tuple[str, List[dict]]:
+    """sanitize_prose and the records of strip_hidden; no line break is removed, so their lines are those of `text`."""
+    return strip_hidden(strip_invisible(_BREAK.sub("\n", text or "")))
 
 
 def sanitize_prose(text: Optional[str]) -> str:
     """Change-author prose for spec.md: line breaks as LF, invisible characters and hidden text removed. The
     markers stay, so no removal can join the pieces around it into new markup."""
-    return _strip(strip_invisible(_BREAK.sub("\n", text or "")))[0]
+    return strip_prose(text)[0]
 
 
 def walk(diff: str):
@@ -326,8 +412,8 @@ def strip_hidden_diff(diff: str, full: Optional[str] = None) -> Tuple[str, List[
     """Apply strip_hidden to the lines of every prose or markup file in a unified diff, keeping every line
     and its prefix. `full` is the same diff with the whole file as context (git diff -U999999): it gives each
     line the comment state it really has. Without it, or for a line it does not hold, state comes from the
-    diff itself and a comment opened above a hunk is missed. Returns the diff and `[{"file", "line", "kind",
-    "length"}]`, one per removed span, at the first diff line that shows it."""
+    diff itself and a comment opened above a hunk is missed. Returns the diff and `[{"file", "line", "rows", "kind",
+    "length"}]`, one per span, at the first diff line that shows it; `rows` counts the diff lines from there to the last."""
     def prose(path, tag, old):
         """6xl.63: a removed line belongs to the old path, an added line to the new one, context to both."""
         olds, news = bool(old and is_prose_file(old)), bool(path and is_prose_file(path))
@@ -344,11 +430,12 @@ def strip_hidden_diff(diff: str, full: Optional[str] = None) -> Tuple[str, List[
     for key, lines in sides.items():
         text = "\n".join(lines.get(i, "") for i in range(1, max(lines) + 1))
         out, info = _strip(text)
-        by_line = {}
-        for k, (a, b, kind, length, _, _) in enumerate(info):
-            for ln in range(a, b + 1):
+        ends, by_line, first = [m.end() for m in re.finditer("\n", text)], {}, []
+        for k, h in enumerate(info):
+            first.append(bisect.bisect_right(ends, h.start) + 1)
+            for ln in range(first[k], bisect.bisect_right(ends, h.end - 1) + 2):
                 by_line.setdefault(ln, []).append(k)  # 6xl.84: every removal on a line gets its entry
-        done[key] = (out.split("\n"), info, by_line, lines)
+        done[key] = (out.split("\n"), info, by_line, lines, first)
     res, hits, seen = diff.split("\n"), [], {}
     for i, path, tag, o, n, body, old in walk(diff):
         if not (path and tag != "\\" and prose(path, tag, old)):
@@ -364,16 +451,18 @@ def strip_hidden_diff(diff: str, full: Optional[str] = None) -> Tuple[str, List[
         if got and got[3].get(num) == body:
             new, ks = got[0][num - 1], got[2].get(num, [])
             keys = [(where, side, k) for k in ks]
-            spans = [got[1][k] for k in ks]
+            shown = [got[1][k] for k in ks]
         else:  # not in the full-context diff: this line alone
             new, info = _strip(body)
-            keys, spans = [(i, j) for j in range(len(info))], info
+            keys, shown, got = [(i, j) for j in range(len(info))], info, None
         res[i] = tag + new
-        for key, sp in zip(keys, spans):
+        for key, h in zip(keys, shown):
             if key not in seen:
-                seen[key] = {"file": path, "line": i + 1, "kind": sp[2], "length": sp[3], **({"signal": sp[5]} if sp[5] else {}),
-                             **({"fline": sp[0]} if got and side == "+" else {})}  # span's first line in the new file: ledger dedupes by it
+                seen[key] = dict(_record(h, i + 1), file=path)
+                if got and side == "+":
+                    seen[key]["fline"] = got[4][key[2]]  # span's first line in the new file: ledger dedupes by it
                 hits.append(seen[key])
+            seen[key]["rows"] = i + 2 - seen[key]["line"]
             if tag == "+":
                 seen[key]["provenance"] = "added"  # the change author controls this span; kept apart from the wording signal
     return "\n".join(res), sorted(hits, key=lambda h: h["line"])
