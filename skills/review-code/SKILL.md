@@ -103,7 +103,7 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
      list the readings.
    - `refuse` with `no-target`: ask once (AskUserQuestion) what to review.
    - Any other `skip` or `refuse`: state `reason` and `detail` and stop (`skip` is not an error: closed,
-     merged without a merge commit, draft or empty). User fixes: `checkout-not-synced`, sync or use a detached worktree, both as `detail` says; `no-upstream-remote`, add an
+     merged without a merge commit, draft or empty). User fixes: `checkout-not-synced`, sync, or use the detached worktree, each as `detail` says; `no-upstream-remote`, add an
      upstream remote; `remote-unreachable`, check access.
    - `ok`: state the `kind`, the pinned refs (`merge_base...head_sha` for diff kinds; `HEAD <sha>` plus
      "working tree" for staged, unstaged and worktree; `HEAD <sha>` for path and repo), the included

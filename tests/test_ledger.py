@@ -1753,7 +1753,7 @@ def comment(role, body, hidden=False):
 class IssueComments(Base):
     """gh#120: which parts of a ticket are spec."""
 
-    def issue_build(self, message, gh=None, glab=None, bd=None):
+    def issue_build(self, message, gh=None, glab=None, bd=None, **kw):
         """`gh` and `glab` answers by issue reference: "3" in the target's repository, "o/r#7" elsewhere."""
         self.base({"README.md": "r\n"})
         self.g("checkout", "-q", "-b", "wip")
@@ -1769,21 +1769,23 @@ class IssueComments(Base):
         with mock.patch.object(target, "gh_json", side_effect=view(gh)), \
                 mock.patch.object(target, "glab_json", side_effect=view(glab)), \
                 mock.patch.object(target, "bd_json", return_value=bd):
-            return self.build(commits=[sha])
+            return self.build(commits=[sha], **kw)
 
     def test_only_trusted_unminimized_comments_reach_the_spec(self):
         issue = {"title": "t", "body": "b", "comments": [
             comment("OWNER", "KEEP-OWNER"), comment("MEMBER", "KEEP-MEMBER"), comment("COLLABORATOR", "KEEP-COLLAB"),
             comment("NONE", "DROP-NONE"), comment("CONTRIBUTOR", "DROP-CONTRIB"), comment("OWNER", "DROP-MINIMIZED", hidden=True),
             comment(["OWNER"], "DROP-LIST")]}
-        out, led = self.issue_build("see #3 and acme/widgets#7", gh={"3": issue, "acme/widgets#7": issue})
+        pr = {"title": "", "body": "", "headRefName": "wip", "closingIssuesReferences": [{"number": 4}]}
+        out, led = self.issue_build("see #3 and acme/widgets#7", kind="pr", number=9,
+                                    gh={"9": pr, "3": issue, "4": issue, "acme/widgets#7": issue})
         spec = self.read("inputs/spec.md")
-        self.assertEqual(spec.count("Comment (OWNER, 2026-03-04):\nKEEP-OWNER"), 2)
+        self.assertEqual(spec.count("Comment (OWNER, 2026-03-04):\nKEEP-OWNER"), 3)
         self.assertIn("KEEP-MEMBER", spec)
         self.assertIn("KEEP-COLLAB", spec)
         self.assertNotIn("DROP-", spec)
-        self.assertEqual([(s["ref"], s["comments_left_out"]) for s in led["spec"]["sources"]],
-                         [("#3", 4), ("acme/widgets#7", 4)])
+        self.assertEqual([(s["ref"], s["comments_left_out"]) for s in led["spec"]["sources"] if s["kind"] == "issue"],
+                         [("#3", 4), ("#4", 4), ("acme/widgets#7", 4)])
         for d, _, names in os.walk(self.run_dir):
             for n in names:
                 if n != "spec.md":
@@ -1792,7 +1794,7 @@ class IssueComments(Base):
         buf = io.StringIO()
         with redirect_stdout(buf):
             target.emit(out, ledger.STDOUT_KEYS)
-        self.assertIn('"comments_left_out": {"#3": 4, "other 1": 4}', buf.getvalue())
+        self.assertIn('"comments_left_out": {"#3": 4, "#4": 4, "other 1": 4}', buf.getvalue())
         for name in ("KEEP-", "DROP-", "acme", "widgets"):
             self.assertNotIn(name, self.masked(buf.getvalue()))
 

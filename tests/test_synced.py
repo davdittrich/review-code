@@ -513,8 +513,7 @@ class Docs(unittest.TestCase):
         with open(os.path.join(os.path.dirname(paths.SCRIPTS), "SKILL.md"), encoding="utf-8") as fh:
             flat = " ".join(fh.read().split())
         self.assertIn("User fixes: `checkout-not-synced`", flat)  # never the model: the review never syncs the checkout
-        for way in ("sync or use a detached worktree, both as `detail` says",):
-            self.assertIn(way, flat)
+        self.assertIn("sync, or use the detached worktree, each as `detail` says", flat)
         for reason in ("`no-upstream-remote`", "`remote-unreachable`"):
             self.assertIn(reason, flat)
 

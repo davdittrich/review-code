@@ -1028,7 +1028,7 @@ def _spec_files(repo: str, head_ls: dict, spec: Optional[str], toks: set, every:
 
 
 def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[str], found=()) -> tuple:
-    """(sources, capped_issues, sections, found, adr_only). sources hold kinds and ids only; every text is in sections."""
+    """(sources, capped_issues, sections, found, adr_only). sources hold kinds, ids, flags and counts only; every text is in sections."""
     kind, sources, pr_blocks = tj["kind"], [], []
     forge = None
     if kind in ("pr", "mr"):
@@ -1062,15 +1062,15 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     ids = sorted(ids)
     issues = []  # section order: own issues by number, then cross-repository ones by label
     for refs, order in (([("#%d" % n, tool, where, n) for n in ids], list),
-                        ([(label, t, ["-R", repo], n) for t, repo, n, label in xrefs], sorted)):
+                        ([(label, ref_tool, ["-R", repo], n) for ref_tool, repo, n, label in xrefs], sorted)):
         got = {}
-        for label, t, at, n in refs[:CAP_ISSUES]:
-            found_issue = _issue(t, at, n, tj["repo"])
+        for label, ref_tool, repo_args, n in refs[:CAP_ISSUES]:
+            found_issue = _issue(ref_tool, repo_args, n, tj["repo"])
             if found_issue is not None:
                 got[label] = found_issue
         for label, *_ in refs:
-            out = got.get(label, ("", 0))[1]
-            sources.append(dict({"kind": "issue", "ref": label, "fetched": label in got}, **({"comments_left_out": out} if out else {})))
+            left_out = got.get(label, ("", 0))[1]
+            sources.append(dict({"kind": "issue", "ref": label, "fetched": label in got}, **({"comments_left_out": left_out} if left_out else {})))
         issues += [("issue " + label, got[label][0]) for label in order(got)]
 
     # bd tickets named `<repo-dir>-xyz` in the commit messages (a whole-file target reads the recent history instead)
