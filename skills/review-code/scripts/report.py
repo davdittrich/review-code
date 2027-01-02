@@ -53,8 +53,8 @@ writes the report to a file and prints it, bounded):
                                    there; longer json or sarif prints one line {status, report, verdict, findings, not_run}
     report.py status   --run DIR   read-only: ids, spec_ids, lane_state, lane_calls and verify_calls (the
                                    calls to start now: start them all, ingest each reply, read status again; verify_calls stays empty while a lane call
-                                   is open), wave_size, blocked (coverage-open|lane-retry-open|null), stalled {lane: {rows, spans}} (rows that no agent covered
-                                   at the smallest size: no call is left for them), confirmed,
+                                   is open), wave_size, blocked (coverage-open|lane-retry-open|null), stalled {lane: {rows, spans}} (the last wave of the lane
+                                   covered nothing at the smallest size; its next call stays in lane_calls), confirmed,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict), hidden_text and hidden_routine as in the ledger's
                                    context (at most 40 each; hidden_more {key: count left out} and ledger, the file that holds all),
                                    dropped_findings (the refuted findings known so far, as in the report, escaped)
@@ -82,7 +82,7 @@ Coverage: the rows a lane must read are those of coverage.scope. A row is read w
 returned it. Without a transcript, a row is claimed when `inspected` names its file, in the Defects and Standards lanes; a Spec
 reply claims its whole part. Each text block of inputs/spec.md (coverage.blocks) also needs an answer: a finding or declined entry with a spec_line in
 it, or a range in the ["answered", [["met", [[31, 34], 40]], ["no_requirement", [[1, 12]]]]] line. That proves an answer, not that it is right. While a
-row is open, the lane is incomplete: _ingest cuts the open rows into parts/<key>.txt, smaller each time a part covers nothing new, and _gate refuses
+row is open, the lane is incomplete: _ingest cuts the open rows into parts/<key>.txt, smaller each time a whole wave covers nothing new, and _gate refuses
 every verdict and report (coverage-incomplete, with the open lane_calls).
 Document also: coverage{claimed[lanes whose rows are not all proven], files: n} (a claimed lane keeps the verdict at Needs discussion or above),
 not_reviewed[{path, reason}] (files without text, and the ones left out at intake; only when non-empty), summary[{lane, text}] (model-written change summary, sorted by shard, untrusted), lean_lines (sum of end_line - line + 1 over verified lean findings, an estimate), lanes{lane: complete|incomplete}, merged (candidates
@@ -1363,12 +1363,11 @@ def _short(run, cand):
     return [n for n in sorted(set(_planned(run)) | set(state)) if state.get(n) != "complete" and not (n == "sota" and n in state)]
 
 
-def _stalled(run, cand, calls):
-    """{lane key: {rows: open row count, spans: [[file, first line, last line], ...]}} of each lane that is short and has no call left:
-    its agents covered nothing new at the smallest size."""
-    waits = {_key(c["lane"], c["shard"]) for c in calls}
-    return {n: {"rows": len(coverage.numbers(cand["coverage"][n]["open"])), "spans": cand["coverage"][n]["spans"][:MAX_HIDDEN]}
-            for n in _short(run, cand) if n not in waits and n in cand.get("coverage", {})}
+def _stalled(cand, calls):
+    """{lane key: {rows: open row count, spans: [[file, first line, last line], ...]}} of each lane whose last wave covered nothing at the
+    smallest size. A notice, not an end: `calls` still holds the next call of the lane."""
+    short = {_key(c["lane"], c["shard"]) for c in calls if c["part"] and cand["parts"][_key(c["lane"], c["shard"], c["part"])]["stalled"]}
+    return {n: {"rows": len(coverage.numbers(cand["coverage"][n]["open"])), "spans": cand["coverage"][n]["spans"][:MAX_HIDDEN]} for n in sorted(short)}
 
 
 def _known(lanes):
@@ -1385,7 +1384,7 @@ def _gate(run, cand):
         r = target.Refuse("coverage-incomplete", "not every requested line is read (%s): run report.py status and start its lane_calls until "
                           "it lists none" % (", ".join(short) or "plan.json has no lane call"))
         calls = _lane_calls(run, cand)
-        r.more = {"lane_calls": calls, "stalled": _stalled(run, cand, calls)}
+        r.more = {"lane_calls": calls, "stalled": _stalled(cand, calls)}
         raise r
 
 
@@ -1496,7 +1495,7 @@ def status(run):
     return {"status": "ok", "blocked": blocked, "lost": gone, "lost_total": sum(gone.values()), "rejected": rej, "rejected_batches": rejb, "rejected_total": sum(rej.values()) + sum(rejb.values()),
             "attempts": {n: {"attempts": k, "lost": cnt["lost"].get(n, 0)} for n, k in sorted(cnt["attempts"].items())},
             "repaired": repaired, "repaired_total": sum(repaired.values()),
-            "lane_calls": lane_calls, "stalled": _stalled(run, cand, lane_calls), "wave_size": plan.get("caps", {}).get("wave_size"),
+            "lane_calls": lane_calls, "stalled": _stalled(cand, lane_calls), "wave_size": plan.get("caps", {}).get("wave_size"),
             "no_verdict": _no_verdict(run, cand, ver), "ids": [c["id"] for c in queue if c["axis"] != "spec"],
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "verify_calls": calls, "lane_state": state,
             "merged_from": {c["id"]: [dict(m, trigger=sanitize.escape_line(m["trigger"])) for m in c["merged_from"]]
@@ -1901,21 +1900,21 @@ def _seen(run, key, given, agent, new, rows):
 
 
 def _next_parts(rows, left, lanes, parts, base):
-    """{key: part} of the next wave of continuations: the open rows, cut once every call that holds one is stored. A call that
-    covered nothing new moves its lane to the next size, for good; after the last size none follows, so the loop ends. While no call
-    of a wave covers anything, one piece probes the next size: an agent that cannot read costs one start per size, not one per piece."""
+    """{key: part} of the next wave of continuations: the open rows, cut once every call that holds one is stored. A wave that
+    covered nothing new moves its lane to the next size, for good, or at the last size marks the next wave `stalled`. Then one piece
+    probes that size: an agent that cannot read costs one start per size, not one per piece. While a row is open, a call follows."""
     mine = {k: p for k, p in parts.items() if _base(k) == base}
     if not left or base not in lanes or any(k not in lanes and left & set(coverage.numbers(p["ranges"])) for k, p in mine.items()):
         return {}
     wave = max([p["wave"] for p in mine.values()], default=0)
     last = {k: p for k, p in mine.items() if p["wave"] == wave} or {base: {"size": 0}}
-    barren = [lanes[k]["barren"] for k in last if k in lanes]
-    size = max(p["size"] for p in last.values()) + any(barren)
-    if size >= len(coverage.SIZES):
-        return {}
-    pieces = coverage.cut(rows, coverage.ranges_of(left), coverage.SIZES[size])
-    return {"%s+%d" % (base, len(mine) + n): {"ranges": x, "size": size, "wave": wave + 1}
-            for n, x in enumerate(pieces[:1] if barren and all(barren) else pieces, 1)}
+    done = [lanes[k]["barren"] for k in last if k in lanes]  # empty when a retry of an older call read what a probe was for
+    barren = bool(done) and all(done)
+    size = max(p["size"] for p in last.values()) + barren
+    stalled = size == len(coverage.SIZES)
+    pieces = coverage.cut(rows, coverage.ranges_of(left), coverage.SIZES[size - stalled])
+    return {"%s+%d" % (base, len(mine) + n): {"ranges": x, "size": size - stalled, "wave": wave + 1, "stalled": stalled}
+            for n, x in enumerate(pieces[:1] if barren else pieces, 1)}
 
 
 def _no_reply():

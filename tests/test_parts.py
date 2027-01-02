@@ -234,17 +234,39 @@ class Repo(Base):
         self.lost(st["lane_calls"][0])  # a retry that brought nothing takes nothing away
         self.assertEqual((self.calls(), len(self.status()["ids"])), ([], 1))
 
-    def test_smallest_piece_without_progress_is_stalled(self):
-        starts = 0
-        for _ in range(len(coverage.SIZES) + 1):  # one round more than the sizes: the loop must end by itself
-            for c in self.calls():
-                self.lost(c)
-                starts += 1
-        self.assertEqual((self.calls(), starts), ([], len(coverage.SIZES)))
+    def test_four_calls_without_reply_still_list_a_call(self):  # F1: `stalled` is a notice, and the run goes on from its listed call
+        for n in range(len(coverage.SIZES) + 2):
+            st = self.status()
+            (c,) = st["lane_calls"]
+            self.assertEqual((c["part"], "defects" in st["stalled"]), (n or None, n >= len(coverage.SIZES)))
+            self.lost(c)
         st = self.status()
         self.assertEqual(st["stalled"], {"defects": {"rows": 11, "spans": [["a.py", 1, 5], ["b.py", 1, 6]]}})
         self.assertEqual((st["blocked"], st["verify_calls"]), ("coverage-open", []))
-        self.assertEqual(self.refused()["stalled"], st["stalled"])
+        got = self.refused()
+        self.assertEqual((got["stalled"], got["lane_calls"]), (st["stalled"], st["lane_calls"]))
+        (c,) = st["lane_calls"]
+        self.reply(c, self.text(c))  # one row read: the wave after it holds every open row again
+        st = self.status()
+        self.assertEqual((st["stalled"], len(st["lane_calls"])), ({}, 10))
+        self.finish()
+        self.rendered()
+
+    def test_one_failed_call_of_a_wave_does_not_stall(self):  # F1
+        for _ in range(len(coverage.SIZES) - 1):
+            (c,) = self.calls()
+            self.lost(c)
+        (c,) = self.calls()
+        self.reply(c, self.text(c))
+        wave = self.calls()
+        self.assertEqual(len(wave), 10)
+        self.lost(wave[-1])
+        for c in wave[:-1]:
+            self.reply(c, self.text(c))
+        st = self.status()
+        self.assertEqual(([self.text(c) for c in st["lane_calls"]], st["stalled"]), ([self.text(wave[-1])], {}))
+        self.lost(st["lane_calls"][0])
+        self.assertEqual((list(self.status()["stalled"]), len(self.calls())), (["defects"], 1))
 
     def test_a_run_of_an_older_version_is_refused(self):  # R14
         self.first()
@@ -311,8 +333,13 @@ class Shards(Base):
         for c in wave[1:]:
             self.reply(c, self.text(c))
         self.lost(wave[0])
+        (again,) = self.calls()  # F1: one failed call beside calls that covered rows keeps the size
+        self.assertEqual(self.text(again), self.text(wave[0]))
+        self.lost(again)
+        (probe,) = self.calls()
+        self.reply(probe, self.text(probe))
         wave = self.calls()
-        self.assertEqual((len(wave), all(n <= 3000 for n in [len(self.text(c).encode()) for c in wave])), (9, True))
+        self.assertEqual((len(wave), all(n <= 3000 for n in [len(self.text(c).encode()) for c in wave])), (8, True))
         for c in wave:
             self.reply(c, self.text(c), numbers=(1, 20))
         self.assertTrue(all(1 < len(self.text(c).encode()) <= 3000 for c in self.calls()))
