@@ -95,6 +95,14 @@ class Base(gitfix.FeatureRepo):
         return gitfix.mask(text, self.run_dir, self.tmp)
 
 
+class CoverageWords(Base):
+    def test_a_diff_report_says_that_the_lines_of_the_change_were_read(self):  # gygi.5
+        self.ingest({"inspected": ["src/calc.py"]})
+        rc, text = self.rep("render")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("coverage: every line of the change in 1 files read", text)
+
+
 class Tracer(Base):
     def test_finder_line_to_json_document(self):
         out = self.ingest("prose from the finder, ignored", CAND, {"inspected": ["src/calc.py"]})

@@ -1,0 +1,36 @@
+# 0004: A report needs proof that every requested line was read
+
+Status: accepted (2027-01-02). Reverses the choice recorded as review-code-vw34. Issues: #117, #118, #119.
+
+## Context
+
+A lane that read one of two files was stored as complete, and a lane at its turn limit was asked for a partial
+report. `path` and `repo` targets had no check at all; diff targets trusted the lane's own `inspected` line. An
+agent's claim is no proof: it names files, not lines, and a file it skipped looks the same as a file it read.
+For review-code-vw34 the owner had kept `No blocking findings` for a whole-tree run whose Standards lane read nothing.
+
+## Decision
+
+- Each lane gets its scope as text. A line counts as read when a tool result in the agent's transcript holds it.
+- A report, a post and a fix refuse `coverage-incomplete` while a line is open. Open lines become new, smaller calls,
+  down to one line. When that line stays unread too, the run stops, names the lines and is kept.
+- A Spec lane also owes one answer for each text block of the spec.
+- Without a transcript (serial mode, other hosts, a reply on stdin with no agent id) coverage is **claimed**: the lane's
+  `inspected` names count, the report and any posted review say so, and the verdict is never `No blocking findings`.
+
+## Alternatives considered
+
+- Trust `inspected`: this is the defect.
+- Report with a warning for unread files: readers take a report as a review of the whole target.
+- Require a transcript everywhere: other hosts could not run the skill.
+
+## Limits
+
+- Delivery is not understanding. A returned line may still be ignored.
+- An answer for each Spec block is not a right answer.
+- A hidden instruction in text with no certain end stays readable. It is flagged, not removed.
+- The transcript format is undocumented. If it changes, runs fall back to claimed.
+
+## Consequences
+
+Large targets cost more calls. A run that cannot read a line gives no report at all.

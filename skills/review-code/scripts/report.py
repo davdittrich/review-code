@@ -2575,7 +2575,7 @@ def _text(doc):
             for x in doc["skipped"] if _shard_skip(x)]  # legacy plans, from before the shard cap went (gh#71)
     cov = doc["coverage"]
     out += ["coverage claimed, not verified: %s (%d files)" % (e(", ".join(cov["claimed"])), cov["files"]) if cov["claimed"] else
-            "coverage: every line of %d files read" % cov["files"]]
+            "coverage: every line %s%d files read" % ("of " if doc["target"]["not_a_change"] else "of the change in ", cov["files"])]
     out += ["lane %s incomplete: reply had no inspected line" % e(n) for n, v in sorted(doc["lanes"].items()) if v != "complete"]
     out += ["Not run: " + ", ".join(doc["not_run"])] if doc["not_run"] else []
     out += ["Lean: -%d lines possible (estimate)" % doc["lean_lines"]] if doc["lean_lines"] else []

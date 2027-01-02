@@ -17,5 +17,5 @@ Pick the row by the name of your subagent tool; it holds for the whole run. In i
 - `pi`: when `subagent_agents` shows no web tool for `review-code-sota`, add `--no-sota`.
 - Pass `model` and `effort` only when they are not null and your tool takes them. In pi, effort is a suffix of the model: `<model>:high`.
 - Step 3's spec finder starts before `plan.py` runs: leave out `model` and `effort`. Its agent is `review-code-spec-finder` (agy, pi), `spec-finder` (qwen), `default` (codex) or `general-purpose` (qwen-builtin). Except on `qwen`, put this line before its prompt: `Instructions: ${CLAUDE_SKILL_DIR}/agents/spec-finder.md. Read this file first and follow it.`
-- Replies: never use `--agent`. Pass them on stdin; in pi with `< <output file>`.
+- Replies: never use `--agent`. Pass them on stdin; in pi with `< <output file>`. No transcript is read, so the report says `coverage claimed, not verified`.
 - No tool to ask with: if a user is present, ask in plain text and end your turn. Posting, fixing and running a test still need the clear yes of their step. With no user, follow the headless rules.
