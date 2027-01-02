@@ -1251,9 +1251,9 @@ def build(run: str, spec: Optional[str] = None, spec_paths=(), nit: bool = False
              "review here. %s means the lines of these files, \"unchanged lines\" none.\n\n%s\n") if tj["kind"] in WHOLE else ""
     whole_spec, whole_std = (whole and whole % (own, _included_section(tj["included"])) for own in (
         "Read the files a requirement needs, not each one; \"changed lines\" in your prompt",
-        "Read each file; \"changed lines\" in your prompt and in smells.md"))
+        "\"Changed lines\" in your prompt and in smells.md"))
     skip = ("\n## Skipped\n\nA file under Skipped has no readable copy. Never read a path listed under Skipped, in the repository or anywhere "
-            "else: it may be a link into the host.\n\n%s\n" % "\n".join(
+            "else: it may be a link into the host. Its lines in the scope file, if any, are under review.\n\n%s\n" % "\n".join(
                 "- %s: %s" % (json.dumps(k["path"]), k["reason"]) for k in led["tree"]["skipped"])) if led["tree"]["skipped"] else ""
     write(os.path.join(run, "inputs", "spec.md"),
            "# Spec input\n\n" + pin + "change_diff: %s\n\n" % diff +

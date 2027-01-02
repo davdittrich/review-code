@@ -1,4 +1,4 @@
-"""Batched verification (review-code-buj): run lock, verify batches, verdicts --batch, status, not-ingested."""
+"""Batched verification (review-code-buj): run lock, verify batches, verdicts --batch, status."""
 import json
 import os
 import subprocess
@@ -231,7 +231,7 @@ class Verdicts(BigRun):
     def test_verdicts_without_batch_refuse_in_a_parallel_plan(self):  # review-code-3k5
         self.batch(1, *[self.line(i) for i in self.first])
         with open(os.path.join(self.run_dir, "plan.json"), "w") as fh:
-            json.dump({"mode": "parallel"}, fh)
+            json.dump({"mode": "parallel", "calls": [{"lane": "defects"}]}, fh)
         r, out = self.rep("verdicts", tr.lines(self.line(self.second[0])))
         self.assertEqual((r, json.loads(out)["reason"]), (1, "batch-required"))
         self.assertEqual(sorted(self.stored()), sorted(self.first))  # the stored batches survive
@@ -257,11 +257,6 @@ class Verdicts(BigRun):
 
 
 class Status(Verdicts):
-    def status(self, rc=0):
-        r, out = self.rep("status")
-        self.assertEqual(r, rc, out)
-        return json.loads(out)
-
     def snapshot(self):
         out = {}
         for d, _, fs in os.walk(self.run_dir):
@@ -275,31 +270,33 @@ class Status(Verdicts):
         before = self.snapshot()
         st = self.status()
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual((st["ids"], st["spec_ids"], st["confirmed"], st["missing_batches"], st["missing_lanes"]),
-                         (self.ids, [], [], [1, 2], []))
+        self.assertEqual((st["ids"], st["spec_ids"], st["confirmed"], st["lane_calls"], st["stalled"]), (self.ids, [], [], [], {}))
         self.assertEqual([c["ids"] for c in st["verify_calls"]], [self.first, self.second])
         self.assertTrue(st["verify_calls"][0]["prompt"].startswith("Verify. Handoffs:\n/"))
-        self.assertEqual(st["lane_state"], {"defects": "incomplete"})
+        self.assertEqual(st["lane_state"], {"defects": "complete"})
         self.batch(1, *[self.line(i) for i in self.first])
         st = self.status()
-        self.assertEqual((st["missing_batches"], st["confirmed"]), ([2], sorted(self.first)))
+        self.assertEqual(([c["batch"] for c in st["verify_calls"]], st["confirmed"]), ([2], sorted(self.first)))
         self.verdicts(self.line(self.second[0]))  # a serial reply covers every batch
-        self.assertEqual(self.status()["missing_batches"], [])
+        self.assertEqual(self.status()["verify_calls"], [])
 
-    def test_status_before_ingest_refuses(self):
+    def test_status_before_ingest_lists_the_planned_calls_and_refuses_without_a_plan(self):
         os.remove(os.path.join(self.run_dir, "candidates.json"))
-        self.assertEqual(self.status(rc=1)["reason"], "no-candidates")
+        st = self.status()
+        self.assertEqual(([(c["lane"], c["agent"]) for c in st["lane_calls"]], st["blocked"], st["verify_calls"]),
+                         ([("defects", "review-code:finder")], "coverage-open", []))
+        os.remove(os.path.join(self.run_dir, "plan.json"))
+        r, out = self.rep("status")
+        self.assertEqual((r, json.loads(out)["reason"]), (1, "no-candidates"))
 
-    def test_a_planned_lane_never_ingested_renders_not_ingested(self):
+    def test_a_planned_lane_never_ingested_holds_the_report_back(self):
         with open(os.path.join(self.run_dir, "plan.json"), "w") as fh:
             json.dump({"calls": [{"lane": "defects", "shard": None}, {"lane": "standards", "shard": None},
                                  {"lane": "defects", "shard": 2}]}, fh)
-        self.assertEqual(self.status()["missing_lanes"], ["defects@2", "standards"])
-        self.assertEqual(self.doc()["lanes"], {"defects": "incomplete", "defects@2": "not-ingested",
-                                               "standards": "not-ingested"})
-        r, text = self.rep("render")
-        for n in ("defects@2", "standards"):
-            self.assertIn("lane %s not-ingested: its reply was never ingested" % n, text)
+        r, out = self.rep("render")
+        got = json.loads(out)
+        self.assertEqual((r, got["reason"], [(c["lane"], c["shard"]) for c in got["lane_calls"]]),
+                         (1, "coverage-incomplete", [("standards", None), ("defects", 2)]))
 
 
 for _name in [n for n in dir(Verdicts) if n.startswith("test_") and n not in Status.__dict__]:
@@ -311,35 +308,36 @@ class CleanGate(tr.Lanes):  # review-code-0c4
         with open(os.path.join(self.run_dir, "plan.json"), "w") as fh:
             json.dump({"calls": [{"lane": n, "shard": None} for n in lanes]}, fh)
 
-    def verdict(self):
-        d = self.doc()
-        r, text = self.rep("render")
-        return d["verdict"], text
+    def held(self, *lanes):
+        r, out = self.rep("render")
+        got = json.loads(out)
+        self.assertEqual((r, got["reason"], [c["lane"] for c in got["lane_calls"]]), (1, "coverage-incomplete", list(lanes)))
 
-    def test_defects_or_spec_lane_not_ingested_is_not_clean(self):
+    def test_defects_or_spec_lane_not_ingested_gives_no_report(self):
         for planned in (("defects", "standards"), ("defects", "spec")):
+            self.rep("discard")
             self.plan(*planned)
             self.lane(planned[1], {"inspected": ["src/calc.py"]})
-            verdict, text = self.verdict()
-            self.assertEqual(verdict, "Needs discussion", planned)
-            self.assertIn("lane %s not-ingested" % planned[0], text)
+            self.held(planned[0])
 
-    def test_incomplete_defects_lane_is_not_clean(self):
+    def test_incomplete_defects_lane_gives_no_report(self):
+        self.proven = False
         self.plan("defects")
         self.lane("defects")
-        self.assertEqual(self.verdict()[0], "Needs discussion")
+        self.held("defects")
 
     def test_complete_lanes_read_clean(self):
         self.plan("defects", "standards")
         self.lane("defects", {"inspected": ["src/calc.py"]})
         self.lane("standards", {"inspected": ["src/calc.py"]})
-        self.assertEqual(self.verdict()[0], "No blocking findings")
+        self.assertEqual(self.doc()["verdict"], "No blocking findings")
 
-    def test_an_incomplete_standards_lane_no_longer_reads_clean(self):  # gh#71
+    def test_an_incomplete_standards_lane_gives_no_report(self):  # gh#71
         self.plan("defects", "standards")
         self.lane("defects", {"inspected": ["src/calc.py"]})
+        self.proven = False
         self.lane("standards")
-        self.assertEqual(self.verdict()[0], "Needs discussion")
+        self.held("standards")
 
 
 if __name__ == "__main__":

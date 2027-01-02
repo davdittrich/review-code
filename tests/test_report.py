@@ -44,6 +44,7 @@ def refusal(out):
 class Base(gitfix.FeatureRepo):
     pin_args = ["main"]
     base_files, feat_files = BASE, {"src/calc.py": FEAT}
+    proven = True  # a reply on stdin comes with the transcript of an agent that read its whole scope
 
     def setUp(self):
         super().setUp()
@@ -58,7 +59,8 @@ class Base(gitfix.FeatureRepo):
         return run
 
     def rep(self, sub, stdin="", extra=()):
-        rc, out, err = cli("report.py", [sub, "--run", self.run_dir] + list(extra), self.repo, self.tmp, stdin)
+        args = [sub, "--run", self.run_dir] + list(extra)
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, args, self.proven), self.repo, self.tmp, stdin)
         self.assertEqual(err, "")
         return rc, out
 
@@ -71,6 +73,14 @@ class Base(gitfix.FeatureRepo):
         rc, out = self.rep("verdicts", lines(*objs))
         self.assertEqual(rc, 0, out)
         return json.loads(out)
+
+    def status(self):
+        rc, out = self.rep("status")
+        self.assertEqual(rc, 0, out)
+        return json.loads(out)
+
+    def finish(self):
+        gitfix.finish(self, self.run_dir)
 
     def doc(self):
         rc, out = self.rep("render", extra=["--format", "json"])
@@ -799,7 +809,6 @@ class MultiLane(Lanes):
         self.assertTrue(t.startswith("Summary\ndefects change summary (model text, unverified): Adds add() and a \"load\" helper."), t)
         self.assertNotIn("\x1b", t)
         self.assertNotIn("\u202e", t)
-        self.assertEqual(d["lanes"], {"defects": "incomplete"})  # only an inspected line completes a lane
 
     def test_summary_over_length_second_and_wrong_lane_are_invalid(self):
         out = self.lane("defects", [["summary", "x" * (report.SUMMARY_MAX + 1)]])
@@ -812,6 +821,7 @@ class MultiLane(Lanes):
         self.assertEqual((self.doc()["verdict"], "Warning" in self.rep("render")[1]), ("No blocking findings", False))  # a bad summary hides no finding
         self.rep("discard")
         out = self.lane("standards", [["summary", "s"]])  # only the Defects lane summarises
+        self.finish()
         self.assertEqual((out["dropped"]["invalid"], self.doc()["summary"]), (1, []))  # a rejected row: missing-field
 
     def test_a_summary_glued_to_the_first_finding_is_kept_and_the_finding_too(self):  # review-code-cqca (form B: [["summary", ..], ["path", ..], ..])
@@ -894,16 +904,13 @@ class MultiLane(Lanes):
         self.assertEqual(self.lane("defects", mc(2), rc=1)["reason"], "bad-plan")
 
     def test_lane_without_an_inspected_line_is_incomplete(self):
+        self.proven = False  # a claimed lane: only its inspected line names what it read
         out = self.lane("defects", mc(2), {"inspected": ["src/calc.py"]})
         self.assertEqual(out["lanes"], {"defects": "complete"})
         out = self.lane("standards", mc(2, "lean"))
         self.assertEqual(out["lanes"], {"defects": "complete", "standards": "incomplete"})
-        out = self.lane("defects")  # an empty reply is not a clean review
-        self.assertEqual(out["lanes"], {"defects": "incomplete", "standards": "incomplete"})
-        self.assertEqual(self.doc()["lanes"], out["lanes"])
-        rc, text = self.rep("render")
-        for n in ("defects", "standards"):
-            self.assertIn("lane %s incomplete: reply had no inspected line" % n, text)
+        self.assertEqual(self.lane("defects", rc=1)["reason"], "no-inspected-line")  # an empty reply takes no finding away
+        self.assertEqual(self.status()["lane_state"], out["lanes"])
 
     def test_one_pair_inspected_line_without_its_outer_bracket_completes_the_lane(self):  # gh-14
         rc, out = self.rep("ingest", lines(mc(2), '["inspected",["src/calc.py"]]'), extra=["--lane", "defects"])
@@ -968,58 +975,6 @@ class Markers(Base):
         self.assertEqual(self.doc()["dropped"]["do_not_flag"], 0)
 
 
-class Coverage(Lanes):
-    base_files = dict(BASE, **{"src/other.py": "x = 1\n"})
-    feat_files = {"src/calc.py": FEAT, "src/other.py": "x = 2  # noqa\n"}
-
-    def status(self):
-        return json.loads(self.rep("status")[1])
-
-    def stored(self):
-        with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
-            return json.load(fh)["lanes"]["defects"]
-
-    def unread(self):
-        with open(os.path.join(self.run_dir, "uninspected", "defects.txt"), encoding="utf-8") as fh:
-            return fh.read()
-
-    def test_a_lane_stays_incomplete_while_a_changed_file_is_unread(self):
-        (kept,) = self.lane("defects", CAND, {"inspected": ["src/calc.py"]})["ids"]
-        st = self.status()
-        self.assertEqual((st["uninspected"], st["lane_state"], st["blocked"]),
-                         ({"defects": 1}, {"defects": "incomplete"}, None))
-        self.assertEqual(self.unread(), "src/other.py\n")
-        self.verdicts(verdict(("return a - b", 5), "refuted"))
-        self.assertEqual(self.doc()["verdict"], "Needs discussion")
-        text = self.rep("render")[1]
-        self.assertIn("lane defects incomplete: 1 of 2 changed files inspected", text)
-        self.assertLess(text.index("changed files inspected"), text.index("Not run:"))
-        os.remove(os.path.join(self.run_dir, "verdicts.json"))
-        shutil.rmtree(os.path.join(self.run_dir, "replies"))
-        out = self.lane("defects", {"inspected": ["src/other.py"]})
-        self.assertEqual((out["ids"], out["lanes"]), ([kept], {"defects": "complete"}))
-        self.assertEqual(self.status()["uninspected"], {})
-        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "uninspected", "defects.txt")))
-        self.assertIn("lane defects: 2 of 2 changed files inspected", self.rep("render")[1])
-
-    def test_an_added_reply_keeps_every_finding_of_the_first(self):
-        twin = dict(CAND, title="other", trigger="t2")  # one id, two findings
-        hushed = dict(CAND, path="src/other.py", line=1, quote="x = 2")
-        self.lane("defects", CAND, hushed, {"summary": "first"}, {"inspected": ["src/calc.py"]})
-        first = self.stored()
-        self.lane("defects", CAND, twin)  # no inspected line: an added reply replaces nothing, so it is taken
-        got = self.stored()
-        self.assertEqual((sorted(c["title"] for c in got["candidates"]), got["complete"], got["inspected"], got["summary"]),
-                         (sorted([c["title"] for c in first["candidates"]] + ["other"]), True, ["src/calc.py"], "first"))
-        self.assertEqual((self.status()["uninspected"], self.unread()), ({"defects": 1}, "src/other.py\n"))
-
-    def test_a_refused_nit_does_not_replace_the_first_reply(self):
-        nit_line = dict(CAND, severity="nit", line=2, quote="return 1", title="style")
-        out = self.lane("defects", CAND, nit_line, {"inspected": ["src/calc.py"]})
-        self.assertEqual(([r["check"] for r in out["rejected"]], self.status()["rejected"]), (["nit-not-enabled"], {}))
-        self.assertEqual(self.lane("defects", {"inspected": ["src/other.py"]})["ids"], out["ids"])
-
-
 class RepoTarget(Base):
     pin_args = ["--repo"]
 
@@ -1033,96 +988,18 @@ class RepoTarget(Base):
         rc, out = self.rep("render")
         self.assertIn("Target is not a change: whole-file findings", out)
 
-class StandardsLaneReadNothing(Base):  # review-code-lrrx, gh#69
-    pin_args = ["--repo"]
-
-    def standards(self, inspected):
-        rc, out = self.rep("ingest", lines({"inspected": inspected}), extra=["--lane", "standards"])
-        self.assertEqual(rc, 0, out)
-        return [g for g in self.doc()["lost_guarantees"] if "standards" in g]
-
-    def test_repo_standards_lane_naming_no_included_file_is_a_lost_guarantee(self):
-        (g,) = self.standards([])
-        self.assertIn("none of its listed included files", g)
-        rc, out = self.rep("render")
-        self.assertIn("lost guarantee: " + g, out)
-
-    def test_the_blind_lane_is_a_lost_guarantee_not_a_verdict_change(self):  # review-code-vw34: owner decision, Standards does not gate
-        self.assertEqual(len(self.standards([])), 1)
-        self.assertEqual(self.doc()["verdict"], "No blocking findings")
-
-    def test_repo_standards_lane_naming_an_included_file_loses_nothing(self):
-        self.assertEqual(self.standards(["src/calc.py"]), [])
-
-
-    def test_an_incomplete_standards_lane_is_reported_elsewhere_not_here(self):
-        rc, out = self.rep("ingest", lines({"summary": "no inspected line"}), extra=["--lane", "standards"])
-        self.assertEqual(rc, 0, out)
-        d = self.doc()
-        self.assertEqual((d["lanes"], d["lost_guarantees"]), ({"standards": "incomplete"}, []))
-
-
-class BlindStandardsUnit(unittest.TestCase):  # review-code-vx2q, kt4w: _blind_standards on its inputs
-    def run_dir(self, shards):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        for i, inc in shards.items():
-            os.makedirs(os.path.join(d, "shards", str(i)))
-            with open(os.path.join(d, "shards", str(i), "target.json"), "w") as fh:
-                json.dump({"included": inc}, fh)
-        return d
-
-    @staticmethod
-    def cand(**lanes):
-        return {"lanes": {n: {"complete": True, "inspected": v} for n, v in lanes.items()}}
-
-    def test_a_shard_lane_that_read_only_another_shards_file_is_blind(self):
-        d = self.run_dir({1: ["a.py"], 2: ["b.py"]})
-        tj = {"kind": "repo", "included": ["a.py", "b.py"]}
-        got = report._blind_standards(d, tj, self.cand(**{"standards@1": ["a.py"], "standards@2": ["a.py"]}))
-        self.assertEqual(len(got), 1)
-        self.assertIn("standards@2", got[0])
-
-    def test_a_shard_lane_whose_shard_file_is_unreadable_is_reported_not_judged_by_the_run(self):  # review-code-5jeu
-        d = self.run_dir({1: ["a.py"]})  # no shards/2/target.json
-        tj = {"kind": "repo", "included": ["a.py", "b.py"]}
-        got = report._blind_standards(d, tj, self.cand(**{"standards@1": ["a.py"], "standards@2": ["b.py"]}))
-        self.assertEqual(len(got), 1)
-        self.assertIn("standards@2", got[0])
-
-    def test_a_hidden_character_name_the_lane_read_is_not_blind(self):
-        raw = "a\u202eb.py"
-        d = self.run_dir({})
-        tj = {"kind": "repo", "included": [report.target.shown(raw)]}
-        self.assertEqual(report._blind_standards(d, tj, self.cand(standards=[raw])), [])
-
-    def test_every_whole_tree_kind_is_checked_and_a_change_is_not(self):  # review-code-0aw5
-        c = self.cand(standards=[])
-        self.assertIs(report.WHOLE, report.ledger.WHOLE)
-        for kind in report.ledger.WHOLE:
-            self.assertEqual(len(report._blind_standards("x", {"kind": kind, "included": ["a"]}, c)), 1, kind)
-        self.assertEqual(report._blind_standards("x", {"kind": "branch", "included": ["a"]}, c), [])
-
-    def test_a_lane_is_judged_against_the_included_files_it_was_shown(self):  # review-code-5jeu
-        names = ["f%03d.py" % i for i in range(report.ledger.CAP_FIND + 5)]
-        tj = {"kind": "repo", "included": names}
-        d = self.run_dir({})
-        self.assertEqual(report._blind_standards(d, tj, self.cand(standards=[names[0]])), [])
-        self.assertEqual(len(report._blind_standards(d, tj, self.cand(standards=[names[-1]]))), 1)
-
-
 class StandardsLaneEchoesAHiddenName(Base):  # review-code-kt4w
     pin_args = ["--repo"]
+    proven = False  # the claim counts
     raw = "src/a\u202eb.py"
     base_files, feat_files = {raw: "x = 1\n"}, {raw: "x = 2\n"}
 
     def test_the_raw_and_the_escaped_name_both_count_as_read(self):
         for name in (self.raw, report.target.shown(self.raw)):
+            self.rep("discard")
             rc, out = self.rep("ingest", lines({"inspected": [name]}), extra=["--lane", "standards"])
-            self.assertEqual(rc, 0, out)
-            d = self.doc()
-            self.assertEqual([g for g in d["lost_guarantees"] if "standards" in g], [], name)
-            self.assertEqual(d["inspected"]["areas"], [self.raw], name)
+            self.assertEqual((rc, json.loads(out)["lanes"]), (0, {"standards": "complete"}), name)
+            self.assertEqual(self.doc()["inspected"]["areas"], [self.raw], name)
 
 
 class StandardsLaneEchoesAnAmbiguousName(Base):  # a file literally named like the escape of another
@@ -1134,13 +1011,6 @@ class StandardsLaneEchoesAnAmbiguousName(Base):  # a file literally named like t
         rc, out = self.rep("ingest", lines({"inspected": [self.lone]}), extra=["--lane", "standards"])
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.doc()["inspected"]["areas"], [self.lone])
-
-
-class StandardsLaneReadNothingOnADiff(Base):
-    def test_a_diff_standards_lane_naming_no_file_loses_nothing(self):
-        rc, out = self.rep("ingest", lines({"inspected": []}), extra=["--lane", "standards"])
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(self.doc()["lost_guarantees"], [])
 
 
 CANARY = "CANARY-SPEC-TEXT-7731"
@@ -1433,6 +1303,7 @@ class SpecAdrNotText(_SpecAdrUnreadable):
     base_files = dict(BASE, **{_SpecAdrUnreadable.ADR: "\0" + _SpecAdrUnreadable.BODY})
 
     def test_a_record_that_is_not_text_refuses_spec_ingest(self):
+        gitfix.reads(self.tmp, ["ingest", "--run", self.run_dir, "--lane", "spec"])  # the fixture writes plan.json
         before = SpecAxis.snapshot(self)
         rc, out = self.rep("ingest", lines({"declined": [{"spec_line": self.row(), "why": self.WHY}]}, {"inspected": []}),
                            extra=["--lane", "spec"])
@@ -1556,7 +1427,7 @@ class SpecIngestMemory(_SpecAdrRecords):
 
     def traced(self, sub, text, extra=()):
         log = os.path.join(self.tmp, "trace-%d.json" % len(os.listdir(self.tmp)))
-        rc, out, err = cli("report.py", [sub, "--run", self.run_dir] + list(extra), self.repo, self.tmp, text,
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, [sub, "--run", self.run_dir] + list(extra)), self.repo, self.tmp, text,
                            {"GIT_TRACE2_EVENT": log})
         self.assertEqual((rc, err), (0, ""), out)
         return json.loads(out), tp.starts(log)
@@ -1913,6 +1784,7 @@ class SpecAxis(Base):
         rows, inner, _, _ = self.spec_rows()
         self.assertEqual(cli("plan.py", ["plan", "--run", self.run_dir], self.repo, self.tmp)[0], 0)
         (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
+        self.finish()
         rc, out = self.rep("verdicts", lines({"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": rows[inner - 1]}), extra=["--batch", "1"])
         self.assertEqual((rc, [r["check"] for r in json.loads(out)["rejected"]]), (0, ["copied-from-spec:10:reason=1-10"]))
         with open(os.path.join(self.run_dir, "rejected", "batch-1.txt"), encoding="utf-8") as fh:
@@ -1978,6 +1850,7 @@ class SpecAxis(Base):
         self.assertEqual(cli("plan.py", ["plan", "--run", self.run_dir], self.repo, self.tmp)[0], 0)
         (fid_,) = self.ingest(CAND)["ids"]
         (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
+        self.finish()
         with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
             calls = {c["agent"].split(":")[1]: c["batch"] for c in json.load(fh)["verify_calls"]}
         sb, db = str(calls["spec-verifier"]), str(calls["verifier"])
@@ -2002,6 +1875,7 @@ class SpecAxis(Base):
         self.assertEqual(cli("plan.py", ["plan", "--run", self.run_dir], self.repo, self.tmp)[0], 0)
         (fid_,) = self.ingest(CAND)["ids"]
         (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
+        self.finish()
         with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
             calls = {c["agent"].split(":")[1]: c["batch"] for c in json.load(fh)["verify_calls"]}
         sb, db = str(calls["spec-verifier"]), str(calls["verifier"])
@@ -2041,6 +1915,7 @@ class SpecAxis(Base):
         rows, inner, _, _ = self.spec_rows()
         self.assertEqual(cli("plan.py", ["plan", "--run", self.run_dir], self.repo, self.tmp)[0], 0)
         out = self.lane(self.spec(inner), {"inspected": []})
+        self.finish()
         self.assertEqual(self.rep("verdicts", lines({"id": out["spec_ids"][0], "verdict": "confirmed", "evidence": [CITE], "reason": "r"}), extra=["--batch", "1"])[0], 0)  # parallel plan: review-code-3k5
         os.makedirs(os.path.join(self.run_dir, "repro"))
         self.assertEqual(cli("plan.py", ["plan", "--run", self.run_dir, "--serial"], self.repo, self.tmp)[0], 0)
@@ -2050,14 +1925,16 @@ class SpecAxis(Base):
             self.assertFalse(os.path.exists(os.path.join(self.run_dir, f)), f)
         self.assertEqual(self.rep("discard")[0], 0)  # nothing left to remove is fine
         self.assertEqual(self.ingest({"inspected": []})["spec_ids"], [])
+        self.finish()
         d = self.doc()
-        self.assertEqual((d["mode"], d["findings"], d["unverifiable"], sorted(d["lanes"])), ("serial", [], [], ["defects", "standards"]))  # standards: planned, never ingested
+        self.assertEqual((d["mode"], d["findings"], d["unverifiable"], sorted(d["lanes"])), ("serial", [], [], ["defects", "standards"]))
         self.assertEqual(self.rep("discard", extra=["--x"])[0], 1)
 
     def test_quick_tier_with_a_spec_says_spec_skipped(self):  # CR-05
         rc, out, _ = cli("plan.py", ["plan", "--run", self.run_dir, "--tier", "quick"], self.repo, self.tmp)
         self.assertEqual(json.loads(out)["skipped"], [{"what": "spec", "why": "tier quick"}])
         self.ingest({"inspected": ["src/calc.py"]})
+        self.finish()
         self.assertRegex(self.rep("render")[1], r"\nSpec\nSpec: skipped \(tier quick\)\n")
 
     def test_lean_tier_never_reports_the_all_clear(self):  # review-code-2og
@@ -2439,7 +2316,10 @@ class Shards(Lanes):
     def setUp(self):
         super().setUp()
         for n in (1, 2):
-            os.makedirs(os.path.join(self.run_dir, "shards", str(n), "tree", "src"))
+            home = os.path.join(self.run_dir, "shards", str(n))
+            os.makedirs(os.path.join(home, "tree", "src"))
+            for name in ("target.json", "change.diff"):
+                shutil.copy(os.path.join(self.run_dir, name), home)
         with open(os.path.join(self.run_dir, "shards", "2", "tree", "src", "calc.py"), "w") as fh:
             fh.write("def f(a):\n    return a\n")  # shard 2's copy lacks the flagged lines; cites read the pinned tree (gh#50)
         write_plan(self.run_dir, shards=[{"id": 1, "run": "shards/1", "files": ["src/calc.py", "src/only.py"], "risk": 3},
@@ -2472,7 +2352,6 @@ class Shards(Lanes):
         self.assertEqual(self.shard(1, mc(3))["dropped"]["invalid"], 0)
         out = self.shard(2, mc(3))
         self.assertEqual(out["dropped"]["invalid"], 0)  # shard 2's copy lacks the line, the pinned tree has it
-        self.assertEqual(out["lanes"], {"defects@1": "incomplete", "defects@2": "incomplete"})
 
     def test_each_shard_keeps_its_own_summary_ordered_by_shard(self):  # review-code-d14.7
         self.shard(2, [["summary", "two"]])
@@ -2555,18 +2434,21 @@ class Shards(Lanes):
             if "%s@%d" % (lane, n) not in lost:
                 self.shard(n, {"inspected": ["src/calc.py", "src/only.py"]}, lane=lane)
 
-    def test_a_lost_standards_shard_lane_alone_reads_needs_discussion(self):  # gh#71
+    def test_a_lost_standards_shard_lane_alone_holds_the_report_back(self):  # gh#71
         keys = ("defects@1", "defects@2", "standards@1", "standards@2")
         self.plan_calls(*keys)
         self.all_but("standards@2")
-        self.assertEqual(self.doc()["verdict"], "Needs discussion")
+        self.assertEqual(json.loads(self.rep("render")[1])["reason"], "coverage-incomplete")
         self.shard(2, {"inspected": ["src/calc.py", "src/only.py"]}, lane="standards")
         self.assertEqual(self.doc()["verdict"], "No blocking findings")
 
     def test_a_lost_sota_lane_alone_changes_nothing(self):  # gh#71
         self.plan_calls("defects@1", "defects@2", "standards@1", "standards@2", "sota")
         self.all_but()
-        self.assertEqual((self.doc()["lanes"]["sota"], self.doc()["verdict"]), ("not-ingested", "No blocking findings"))
+        self.assertEqual([c["lane"] for c in self.status()["lane_calls"]], ["sota"])
+        self.assertEqual(self.rep("ingest", extra=["--lane", "sota", "--no-reply"])[0], 0)
+        d = self.doc()
+        self.assertEqual((d["lanes"]["sota"], d["verdict"], d["not_run"]), ("incomplete", "No blocking findings", ["repro", "sota"]))
 
     def test_no_shards_means_empty_lists(self):
         os.remove(os.path.join(self.run_dir, "plan.json"))
@@ -2636,6 +2518,7 @@ class Ctx06Integration(Lanes):  # CTX-06 across ledger.py, plan.py and report.py
         out = self.lane("standards", mk(RULE_REVIEW), mk(RULE_HEAD))
         self.assertEqual((len(out["ids"]), out["dropped"]["invalid"]), (1, 1))
         self.assertEqual([r["check"] for r in out["rejected"]], ["rule-not-in-conventions"])
+        self.finish()
         self.assertEqual(self.rep("verdicts", lines({"id": out["ids"][0], "verdict": "confirmed", "evidence": [CITE], "reason": "r"}), extra=["--batch", "1"])[0], 0)  # parallel plan: review-code-3k5
         d = self.doc()
         (f,) = d["findings"]
@@ -2840,7 +2723,6 @@ class WireForm(Base):
     def test_old_object_form_is_invalid(self):
         out = self.ingest(json.dumps(CAND), json.dumps({"inspected": ["src/calc.py"]}))
         self.assertEqual((out["ids"], out["dropped"]["invalid"]), ([], 2))  # the trailer is invalid too
-        self.assertEqual(out["lanes"], {"defects": "incomplete"})
 
     def test_line_missing_its_outer_bracket_is_still_ingested(self):  # a live finder dropped one "["
         raw = json.dumps(wire(CAND))[1:-1]
@@ -3164,7 +3046,7 @@ class RepairBudget(Base):
     def test_verdicts_over_many_stored_batches_stay_fast(self):
         files = {"f%d.py" % k: "x = 1\n" for k in range(60)}  # five ids to a call: twelve stored batches
         run = self.pin_run(files)
-        rc, out, _ = cli("report.py", ["ingest", "--run", run], self.repo, self.tmp, lines(
+        rc, out, _ = cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", run]), self.repo, self.tmp, lines(
             *[dict(CAND, path=p, line=1, quote="x = 1") for p in files], {"inspected": list(files)}))
         self.assertEqual(rc, 0, out)
         for k in range(1, 13):
@@ -3187,7 +3069,7 @@ class RepairBudget(Base):
     def test_hostile_lines_in_one_stored_batch_do_not_starve_another_batch(self):  # review-code-dc5 (3)
         files = {"f%d.py" % k: "x = 1\n" for k in range(1, 7)}  # six ids: a call of five and a call of one
         run = self.pin_run(files)
-        cli("report.py", ["ingest", "--run", run], self.repo, self.tmp, lines(
+        cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", run]), self.repo, self.tmp, lines(
             *[dict(CAND, path=p, line=1, quote="x = 1") for p in files], {"inspected": list(files)}))
         rc, out, _ = cli("report.py", ["status", "--run", run], self.repo, self.tmp)
         b1, b2 = json.loads(out)["verify_calls"][:2]
@@ -3490,7 +3372,7 @@ class Gate(Base):
         rc, out = self.rep("verdicts", "[[\"id\", \"%s\"], [\"verdict\", \"confirmed\"\n" % i, extra=["--batch", "1"])
         self.assertEqual(rc, 0, out)
         st = self.status()
-        self.assertEqual((st["rejected"], st["rejected_batches"], st["rejected_total"], st["no_verdict"], st["missing_batches"]),
+        self.assertEqual((st["rejected"], st["rejected_batches"], st["rejected_total"], st["no_verdict"], st["verify_calls"]),
                          ({}, {"1": 1}, 1, [i], []))
         with open(os.path.join(self.run_dir, "rejected", "batch-1.txt"), encoding="utf-8") as fh:
             self.assertTrue(fh.read().startswith("invalid-json "))
@@ -3501,7 +3383,7 @@ class Gate(Base):
         self.assertEqual(rc, 0, out)
         (i,) = json.loads(out)["ids"]
         st = self.status()
-        self.assertEqual((st["missing_batches"], st["no_verdict"]), ([1], []))  # the failed call stored nothing: not "no_verdict" to status
+        self.assertEqual(([c["batch"] for c in st["verify_calls"]], st["no_verdict"]), ([1], []))  # the failed call stored nothing: not "no_verdict" to status
         d = self.doc()
         self.assertEqual(d["verdict"], "Needs discussion")
         self.assertEqual(d.get("no_verdict"), [i])
@@ -3606,12 +3488,12 @@ class Gate(Base):
 
     def test_discard_removes_rejected(self):
         self.ingest("[[\"truncated\", \"x", {"inspected": ["src/calc.py"]})
-        os.makedirs(os.path.join(self.run_dir, "uninspected"))
+        self.assertTrue(os.path.isdir(os.path.join(self.run_dir, "parts")))
         for fmt in ("text", "json", "sarif"):
             self.rep("render", extra=["--format", fmt])
         self.rep("discard")
         self.assertFalse(os.path.exists(os.path.join(self.run_dir, "rejected")))
-        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "uninspected")))
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "parts")))
         self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith("report.")], [])
 
 
@@ -4233,6 +4115,7 @@ class InspectedNames(Lanes):  # review-code-wcmq.9: a lane writes the repository
     feat_files = dict(MFEAT, **{"src/odd (1).py": "x = 1\n", "tree/x.py": "y = 1\n", "x.py": "z = 1\n", "src/a‮b.py": "w = 1\n"})
 
     def read(self, *names):
+        self.rep("discard")
         out = self.lane("defects", {"inspected": list(names)})
         return out, self.doc()["inspected"]["areas"]
 
@@ -4273,8 +4156,6 @@ class InspectedNames(Lanes):  # review-code-wcmq.9: a lane writes the repository
         self.run_dir = self.pin(self.pin_args)
         out, areas = self.read("src/calc.py", "src/gone.py", "src/old.py (diff only)")
         self.assertEqual((areas, out["inspected_unmatched"]), (["src/calc.py", "src/gone.py", "src/new.py"], 0))
-        with open(os.path.join(self.run_dir, "uninspected", "defects.txt"), encoding="utf-8") as fh:
-            self.assertNotIn("src/new.py", fh.read())
 
     def test_an_entry_of_many_note_openers_builds_only_the_three_cuts_it_keeps(self):  # PR #100: one candidate per match was built, then cut to three
         entry = " (" * 20000 + ")"

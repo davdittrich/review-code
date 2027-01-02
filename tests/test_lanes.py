@@ -753,6 +753,7 @@ class WireContract(tp.Fixture):
                        "version": "2.19.0"}, self.plan_json()["sota_inventory"])
         out = self.ingest_examples("sota", "sota", '[["item"', '[["inspected"')
         self.assertEqual((out["ids"], out["spec_ids"]), ([], []))
+        self.finish()
         (i,) = self.doc()["unverifiable"]
         self.assertEqual((i["path"], i["line"]), ("requirements.txt", 3))
 

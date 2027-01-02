@@ -11,38 +11,12 @@ import paths  # noqa: F401
 import coverage  # noqa: E402
 import ledger  # noqa: E402
 import target  # noqa: E402
+import gitfix  # noqa: E402
 import test_report as tr  # noqa: E402  (module import: its test classes are not collected twice)
-from gitfix import cli  # noqa: E402
+from gitfix import cli, numbered, transcript  # noqa: E402
 
 AGENT = "a1b2c3d4e5f60718a"
 FINDER = "review-code:finder"
-
-
-def numbered(text, first=1, last=None, form="%d\t%s"):
-    """What a numbered read of a file with `text` returns for its lines first to last."""
-    rows = text.split("\n")[:-1]
-    return "\n".join(form % (n, rows[n - 1]) for n in range(first, (last or len(rows)) + 1))
-
-
-def transcript(config, agent, kind, *results, **meta):
-    """Write the transcript of one agent as Claude Code keeps it. A result is its text, or a dict that replaces keys of the
-    tool_result block (`extra`: keys of the entry around it)."""
-    d = os.path.join(config, "projects", "-home-u-repo", "5e55-10n", "subagents")
-    os.makedirs(d, exist_ok=True)
-    rows = [{"type": "user", "message": {"role": "user", "content": "Defects lane. Input: x"}}]
-    for i, r in enumerate(results):
-        r = {"content": [{"type": "text", "text": r}]} if isinstance(r, str) else dict(r)
-        extra = r.pop("extra", {})
-        rows.append({"type": "assistant", "message": {"role": "assistant", "content": [
-            {"type": "tool_use", "id": "toolu_%d" % i, "name": "Read", "input": {"file_path": "x"}}]}})
-        rows.append(dict({"type": "user", "message": {"role": "user", "content": [
-            dict({"type": "tool_result", "tool_use_id": "toolu_%d" % i}, **r)]}}, **extra))
-    path = os.path.join(d, "agent-%s.jsonl" % agent)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write("".join(json.dumps(x) + "\n" for x in rows))
-    with open(path[:-5] + "meta.json", "w", encoding="utf-8") as fh:
-        json.dump(dict({"agentType": kind, "toolUseId": "toolu_x"}, **meta), fh)
-    return path
 
 
 class Base(tr.Base):
@@ -50,7 +24,7 @@ class Base(tr.Base):
 
     def setUp(self):
         super().setUp()
-        self.config = os.path.join(self.tmp, "config")
+        self.config = gitfix.config(self.tmp)
         env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.config})
         env.start()
         self.addCleanup(env.stop)

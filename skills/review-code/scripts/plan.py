@@ -13,7 +13,8 @@ plan.json (sort_keys): version, agent_prefix, tier, mode (parallel|serial), call
 prompt}], verifier{agent, model, effort}, spec_verifier{...}, caps{max_packs,
 wave_size}, max_turns{name: n}, packs, shards[{id, run, files, risk[, ranges{path: [first, last]}: the coverage.py rows of a file
 that several shards share]}], skipped[{what, why}], lost_guarantees, tools, lost_capabilities, sota_inventory, preview,
-confirm, effective_overrides{key: value}, ai, host (only with a --host other than claude; hosts.py), nit (only with --nit), strict (only with --strict), sweep (only with --sweep). The orchestrator obeys it; report.py reads skipped.
+confirm, effective_overrides{key: value}, ai, host (only with a --host other than claude; hosts.py), nit (only with --nit), strict (only with --strict), sweep (only with --sweep), no_text[{path, reason}] (only when an
+included file has no line to read). The orchestrator obeys it; report.py reads skipped.
 """
 import sys
 
@@ -184,10 +185,12 @@ def _scan_lines(run, tj):
 def _spool(tj, blobs, fh):
     """Write the scope text of every included file of a path or repo target to the binary file `fh`, a file above SHARD_BYTES in pieces,
     and keep nothing else of a file than its head. Returns ({path: [([first row, last row], offset, bytes)]}, {path: [(line number,
-    text)] of its rows up to SCAN_BYTES}, {path: line count}); a file without text has no piece and no line count."""
-    pieces, heads, counts = {}, {}, {}
-    for p, rows, _ in coverage.files(tj, blobs):
+    text)] of its rows up to SCAN_BYTES}, {path: line count}, {path: reason}); a file without text has only its reason."""
+    pieces, heads, counts, no_text = {}, {}, {}, {}
+    for p, rows, why in coverage.files(tj, blobs):
         pieces[p], used = [], 0
+        if not rows:
+            no_text[p] = why
         for (span,) in coverage.cut(rows, [[1, len(rows)]], SHARD_BYTES):
             at = fh.tell()
             pieces[p].append((span, at, fh.write(coverage.render(rows, [span]).encode("utf-8"))))
@@ -197,7 +200,7 @@ def _spool(tj, blobs, fh):
                 used += len(r.text) + 1
                 heads.setdefault(p, []).append((r.line, r.text))
         rows = None  # the next file is read while none is held here
-    return pieces, heads, counts
+    return pieces, heads, counts, no_text
 
 
 def _match_packs(files, lines, with_llm):
@@ -654,7 +657,11 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     blobs = ledger.regular_blobs(tj["pinned_tree"], tj["included"], tj["repo"])
     whole = tj["kind"] in ledger.WHOLE
     spool = tempfile.TemporaryFile() if whole else None
-    pieces, lines, counts = _spool(tj, blobs, spool) if whole else ({}, _scan_lines(run, tj), {})
+    pieces, lines, counts, no_text = _spool(tj, blobs, spool) if whole else ({}, _scan_lines(run, tj), {}, {})
+    if not whole:
+        why = {k["path"]: k["reason"] for k in led["tree"]["skipped"]}
+        has = {r.name for r in coverage.scope(run, "defects")}
+        no_text = {p: why.get(p, "no changed line") for p in tj["included"] if p not in has}
     inventory = _inventory(lines) if "sota" in lanes else []
     ranked = _match_packs(tj["included"], lines, ai or tier == "deep")
     packs, dropped = ranked[:caps["max_packs"]], ranked[caps["max_packs"]:]
@@ -737,6 +744,8 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
         doc["strict"] = True
     if sweep:  # absent otherwise, so existing plan.json files stay byte-identical; report.py sweeps only when true
         doc["sweep"] = True
+    if no_text:
+        doc["no_text"] = [{"path": p, "reason": no_text[p]} for p in sorted(no_text)]
     if serial:
         doc["verifier"] = doc["spec_verifier"] = {"agent": "main-thread", "model": None, "effort": None}
     doc["preview"] = _preview(doc, {p: size for p, (size, _) in blobs.items()}, whole)

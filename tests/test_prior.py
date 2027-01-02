@@ -300,7 +300,7 @@ class Rereview(tp.Base):
         self.assertEqual((rc, st["inline"], st["skipped"]), (0, 3, 0), out)
         self.assertNotIn("**Prior:**", self.body())
 
-    def test_incomplete_run_proves_nothing(self):
+    def test_incomplete_run_builds_no_post(self):
         self.run1()
         self.post()
         self.rebase()
@@ -313,7 +313,7 @@ class Rereview(tp.Base):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(cand, fh)
         rc, out, st = self.build()
-        self.assertEqual((rc, st["reason"]), (1, "already-posted"), out)  # nothing fixed, so nothing new to say
+        self.assertEqual((rc, st["reason"]), (1, "coverage-incomplete"), out)
 
 
 class NotRun(unittest.TestCase):

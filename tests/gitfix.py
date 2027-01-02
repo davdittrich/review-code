@@ -30,6 +30,7 @@ def env():
 
 
 _env = env
+ROLE = {"defects": "finder", "standards": "standards", "spec": "spec", "sota": "sota"}  # the agent of each lane
 _TEMP = tempfile.gettempdir()  # read before a test moves it (isolated)
 
 
@@ -84,6 +85,11 @@ class FeatureRepo(unittest.TestCase):
 def state(tmp):
     """The REVIEW_CODE_STATE_HOME every fixture process gets, so the capture hook never writes the real ~/.local/state."""
     return os.path.join(tmp, "xdg-state")
+
+
+def config(tmp):
+    """The CLAUDE_CONFIG_DIR every fixture process gets: the transcripts of its agents, never the real ones."""
+    return os.path.join(tmp, "claude-config")
 
 
 def captures(tmp):
@@ -154,10 +160,11 @@ def cli(script, args, cwd, tmp, stdin=b"", extra=None):
     e = env()
     e["TMPDIR"] = tmp
     e["REVIEW_CODE_STATE_HOME"] = state(tmp)
+    e["CLAUDE_CONFIG_DIR"] = config(tmp)
     e.update(extra or {})
     if isinstance(stdin, str):
         stdin = stdin.encode("utf-8")
-    argv = [os.path.join(paths.SCRIPTS, script)] + args
+    argv = [os.path.join(paths.SCRIPTS, script)] + list(args)
     if _warm is None and hasattr(os, "fork"):
         _warm = _Warm()
     if _warm and _startup(e) == _warm.startup:
@@ -166,6 +173,88 @@ def cli(script, args, cwd, tmp, stdin=b"", extra=None):
         p = subprocess.run([sys.executable] + argv, cwd=cwd, env=e, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         rc, out, err = p.returncode, p.stdout, p.stderr
     return rc, out.decode("utf-8"), err.decode("utf-8")
+
+
+def numbered(text, first=1, last=None, form="%d\t%s"):
+    """What a numbered read of a file with `text` returns for its lines first to last."""
+    rows = text.split("\n")[:-1]
+    return "\n".join(form % (n, rows[n - 1]) for n in range(first, (last or len(rows)) + 1))
+
+
+def transcript(config, agent, kind, *results, **meta):
+    """Write the transcript of one agent as Claude Code keeps it. A result is its text, or a dict that replaces keys of the
+    tool_result block (`extra`: keys of the entry around it)."""
+    d = os.path.join(config, "projects", "-home-u-repo", "5e55-10n", "subagents")
+    os.makedirs(d, exist_ok=True)
+    rows = [{"type": "user", "message": {"role": "user", "content": "Defects lane. Input: x"}}]
+    for i, r in enumerate(results):
+        r = {"content": [{"type": "text", "text": r}]} if isinstance(r, str) else dict(r)
+        extra = r.pop("extra", {})
+        rows.append({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_%d" % i, "name": "Read", "input": {"file_path": "x"}}]}})
+        rows.append(dict({"type": "user", "message": {"role": "user", "content": [
+            dict({"type": "tool_result", "tool_use_id": "toolu_%d" % i}, **r)]}}, **extra))
+    path = os.path.join(d, "agent-%s.jsonl" % agent)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(x) + "\n" for x in rows))
+    with open(path[:-5] + "meta.json", "w", encoding="utf-8") as fh:
+        json.dump(dict({"agentType": kind, "toolUseId": "toolu_x"}, **meta), fh)
+    return path
+
+
+def reads(tmp, args, proof=True):
+    """The arguments of a `report.py ingest` call, for the reply on stdin of an agent that read the whole scope of the call: its
+    transcript is written, and a plan.json without the call gets it. Arguments of another command, with --agent, of a run
+    that has no such scope, or without `proof`, come back as they are."""
+    opts = dict(zip(args[1::2], args[2::2]))
+    run, lane = opts.get("--run", ""), opts.get("--lane", "defects")
+    home = os.path.join(run, "shards", opts["--shard"]) if "--shard" in opts else run
+    if args[0] != "ingest" or "--agent" in args or "--no-reply" in args or lane not in ROLE or not os.path.isfile(os.path.join(home, "target.json")):
+        return args
+    path, plan = os.path.join(run, "plan.json"), {}
+    with contextlib.suppress(FileNotFoundError, ValueError), open(path, encoding="utf-8") as fh:
+        plan = json.load(fh)
+    if not isinstance(plan, dict) or not isinstance(plan.setdefault("calls", []), list):
+        return args
+    shard = int(opts["--shard"]) if "--shard" in opts else None
+    call = next((c for c in plan["calls"] if (c["lane"], c.get("shard")) == (lane, shard)), None)
+    if call is None:
+        call = {"lane": lane, "shard": shard}
+        plan["calls"].append(call)
+    if not call.get("agent"):
+        call["agent"] = "review-code:" + ROLE[lane]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(plan, fh)
+    if lane == "sota" or not proof:  # SOTA reads no file
+        return args
+    key = os.path.basename(home) + lane + opts.get("--part", "")
+    agent = "a" + hashlib.sha256(key.encode()).hexdigest()[:16]
+    if "--part" in opts:
+        name = os.path.join(run, "parts", "%s+%s.txt" % (lane + ("@%d" % shard if shard else ""), opts["--part"]))
+    else:
+        name = os.path.join(home, "inputs/spec.md" if lane == "spec" else "change.diff")
+    if not os.path.isfile(name):
+        return args
+    with open(name, encoding="utf-8", errors="replace", newline="") as fh:
+        text = fh.read()
+    if not text:  # a path or repo target: its scope file is scope.txt, which plan.py writes
+        import coverage  # not at the top: gitfix comes before the script path in some modules
+        rows = coverage.scope(run, lane + ("@%d" % shard if shard else ""))
+        text = coverage.render(rows, [[1, len(rows)]])
+    transcript(config(tmp), agent, call["agent"], numbered(text))
+    return args + ["--stdin", "--agent", agent]
+
+
+def finish(case, run):
+    """A reply without findings, with the transcript of a full read, for every lane call that `status` still lists."""
+    def report(*args, stdin=""):
+        rc, out, err = cli("report.py", args, case.repo, case.tmp, stdin)
+        case.assertEqual((rc, err), (0, ""), out)
+        return json.loads(out)
+    while calls := report("status", "--run", run)["lane_calls"]:
+        for c in calls:
+            extra = [x for k in ("lane", "shard", "part") if c[k] is not None for x in ("--" + k, str(c[k]))]
+            report(*reads(case.tmp, ["ingest", "--run", run] + extra), stdin=lines({"inspected": []}))
 
 
 def nested_reads_as_corrupt(case, path, call):

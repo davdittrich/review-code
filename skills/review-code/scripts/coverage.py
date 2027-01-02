@@ -15,6 +15,7 @@ meaning for the life of the run, so the ranges of all replies of a lane add up b
     render(rows, ranges)                the scope file text of `ranges`. Spec rows come inside a fresh UNTRUSTED block
     spans(rows, ranges)                 [[file, first line, last line], ...] for people; the removed lines of a diff carry a fourth
                                         entry, "removed", and old line numbers
+    numbers(ranges), ranges_of(numbers) the row numbers of ranges, and back: ranges_of(numbers(a + b)) is the union
     blocks(run)                         [[first, last], ...] lines of inputs/spec.md, one per text block the Spec lane must answer
     files(tj, blobs)                    (path, rows, reason) per included file of a path or repo target, one file in memory at a time;
                                         a file without text has no rows and a reason
@@ -130,11 +131,13 @@ def _body(row):
     return "%d\t%s" % (row.line, row.text)
 
 
-def _numbers(ranges):
+def numbers(ranges):
+    """The row numbers that `ranges` hold."""
     return [i for first, last in ranges for i in range(first, last + 1)]
 
 
-def _ranges(numbers):
+def ranges_of(numbers):
+    """The ranges that hold exactly these row numbers."""
     out = []
     for i in sorted(set(numbers)):
         if out and out[-1][1] == i - 1:
@@ -147,7 +150,7 @@ def _ranges(numbers):
 def _page(rows, ranges):
     """[(row number or 0, text or None)] per line of render(): 0 for a line that is no row, None for one that changes per call."""
     out, name = [], None
-    for i in _numbers(ranges):
+    for i in numbers(ranges):
         if rows[i - 1].name != name:
             name = rows[i - 1].name
             out.append((0, _head(rows[i - 1])))
@@ -171,7 +174,7 @@ def render(rows, ranges):
 
 def cut(rows, ranges, limit):
     out, size, name = [], 0, None
-    for i in _numbers(ranges):
+    for i in numbers(ranges):
         r = rows[i - 1]
         head, body = (len((t + "\n").encode("utf-8")) for t in (_head(r), _body(r)))
         add = body + (head if r.name != name else 0)
@@ -188,14 +191,14 @@ def cut(rows, ranges, limit):
 
 
 def uncovered(rows, read):
-    have = set(_numbers(read))
-    return [[a, b] for a, b in _ranges(i for i in range(1, len(rows) + 1) if i not in have)
+    have = set(numbers(read))
+    return [[a, b] for a, b in ranges_of(i for i in range(1, len(rows) + 1) if i not in have)
             if any(r.text.strip() for r in rows[a - 1:b])]
 
 
 def spans(rows, ranges):
     out = []
-    for i in _numbers(ranges):
+    for i in numbers(ranges):
         r = rows[i - 1]
         tail = ["removed"] if r.old else []
         if out and out[-1][0] == r.name and out[-1][3:] == tail and r.line - out[-1][2] in (0, 1):
@@ -397,4 +400,4 @@ def returned(run, key, agent, rows, part=None):
     else:
         given = _page(rows, [[1, len(rows)]] if part is None else part)
         page, owners = [t if t is None else t.rstrip() for _, t in given], {k: [i] for k, (i, _) in enumerate(given, 1) if i}
-    return _ranges(i for k in _match(page, texts) for i in owners.get(k, ()))
+    return ranges_of(i for k in _match(page, texts) for i in owners.get(k, ()))

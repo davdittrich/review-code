@@ -121,8 +121,8 @@ class Overrides(Fixture):
     def test_custom_agent_prefix_reaches_verify_calls(self):
         self.run_plan([("agent_prefix", "mycorp")])
         self.ingest_lane("defects", CAND, {"inspected": ["src/calc.py"]})
-        with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
-            self.assertEqual({c["agent"] for c in json.load(fh)["verify_calls"]}, {"mycorp:verifier"})
+        self.finish()
+        self.assertEqual({(c["agent"], c["model"], c["effort"]) for c in self.status()["verify_calls"]}, {("mycorp:verifier", "opus", "medium")})
 
     def test_bad_agent_prefix_refuses(self):
         for bad in ("Bad", "a:b", "-x", "a b", "x" * 65):
@@ -1077,8 +1077,9 @@ class Shards(ShardBase):
         c = cand("value = 1", 1, path="auth/login.py", category="bug")
         rc, out = self.rep("ingest", tr.lines(c), extra=["--lane", "defects", "--shard", "1"])
         self.assertEqual(rc, 0, out)
+        self.finish()
         rc, out = self.rep("render")
-        self.assertIn("shards reviewed: 1 (1 files)", out)
+        self.assertIn("shards reviewed: 1 (1 files), 2 (", out)
         self.assertNotIn("shard skipped", out)
 
 

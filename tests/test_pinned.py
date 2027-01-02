@@ -670,9 +670,17 @@ class Basis(tpost.Base):
         self.assertEqual((rc, err), (0, ""), out)
         return json.loads(out)
 
+    def batched(self, script, args, *rest):
+        """cli, where the verdicts of a run with a plan wait for its other lane and name their batch."""
+        if args[0] == "verdicts":
+            gitfix.finish(self, self.run_dir)
+            args = args + ["--batch", "1"]
+        return cli(script, args, *rest)
+
     def test_a_tool_not_passed_is_a_lost_capability_in_plan_report_and_post(self):
-        self.review(5)  # ingest and verdicts first: with a plan, verdicts take batches
         out = self.plan("lean-ctx")
+        with mock.patch.object(tpost, "cli", self.batched):
+            self.review(5)
         self.assertEqual(out["lost_capabilities"], ["codegraph: callers and blast radius"])
         self.assertEqual(load(self.run_dir, "plan.json")["tools"], ["lean-ctx"])
         rc, text, _ = cli("report.py", ["render", "--run", self.run_dir], self.repo, self.tmp)

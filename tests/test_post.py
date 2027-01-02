@@ -219,7 +219,7 @@ class Base(unittest.TestCase):
     def ingest(self, cands, cites, unverifiable=()):
         """cands: full candidate objects; cites: {line: (line, quote)} the one-line evidence per candidate. Ids by line."""
         cli("report.py", ["discard", "--run", self.run_dir], self.repo, self.tmp)  # a lane ingest after verdicts refuses (review-code-edk)
-        rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp,
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", self.run_dir]), self.repo, self.tmp,
                            lines(*cands, {"inspected": self.inspected}))
         self.assertEqual((rc, err), (0, ""), out)
         ids = {c["line"]: fid(c["path"], c["category"], c["quote"]) for c in cands}
@@ -1202,7 +1202,7 @@ class OutsideTree(Base):
         self.assertFalse(os.path.exists(os.path.join(self.run_dir, "tree", "src", "other.py")))
         cand = {"path": "src/other.py", "line": 2, "end_line": 2, "severity": "required", "category": "bug", "title": "t",
                 "trigger": "t", "quote": "o2 = 2", "fix": "f"}
-        rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp,
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", self.run_dir]), self.repo, self.tmp,
                            lines(cand, {"inspected": ["src/other.py"]}))
         self.assertEqual((rc, err), (0, ""), out)
         (i,) = json.loads(out)["ids"]
@@ -1263,7 +1263,7 @@ class HiddenQuote(Base):
         self.make_run()
         cand = {"path": "docs/n.md", "line": 2, "end_line": 3, "severity": "required", "category": "bug", "title": "t", "trigger": "t",
                 "quote": "see <!-- INJECT\nINJECT --> tail", "fix": "f"}
-        rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp, lines(cand, {"inspected": ["docs/n.md"]}))
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", self.run_dir]), self.repo, self.tmp, lines(cand, {"inspected": ["docs/n.md"]}))
         (i,) = json.loads(out)["ids"]
         rc, out, err = cli("report.py", ["verdicts", "--run", self.run_dir], self.repo, self.tmp, lines(
             {"id": i, "verdict": "confirmed", "reason": "r", "evidence": [{"path": "docs/n.md", "line": 3, "quote": "INJECT --> tail words"}]}))
@@ -2190,7 +2190,7 @@ class HiddenNameInline(Base):
     def test_the_comment_path_is_raw_and_every_outgoing_text_shows_the_escaped_name(self):
         cand = {"path": self.RAW, "line": 1, "severity": "required", "category": "bug", "title": "t", "trigger": "tr",
                 "quote": "y = 1", "fix": "f"}
-        rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp, lines(cand, {"inspected": ["src/calc.py"]}))
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", self.run_dir]), self.repo, self.tmp, lines(cand, {"inspected": ["src/calc.py"]}))
         self.assertEqual((rc, err), (0, ""), out)
         ev = {"path": self.RAW, "line": 1, "quote": "y = 1"}
         rc, out, err = cli("report.py", ["verdicts", "--run", self.run_dir], self.repo, self.tmp,
