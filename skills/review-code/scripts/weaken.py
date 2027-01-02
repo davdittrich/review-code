@@ -8,8 +8,11 @@ _C = ("#",)
 _SLASH = ("//", "/*", "*")
 # suffix -> (comment prefixes, assertion line, skip marker). shortcut: line patterns, not a parse; a weaker assertion that
 # keeps the count is not seen, upgrade with a per-language parser.
+_CHAIN = r"(?:\.(?:describe|concurrent|sequential|serial|parallel))*\."
 _JS = (_SLASH, re.compile(r"\bexpect\s*\(|\bassert\b|\.should\b"),
-       re.compile(r"\b(?:it|test|describe|context)(?:\.(?:describe|concurrent|sequential|serial|parallel))*\.(?:skip(?:If)?|runIf|only|todo|fixme|fail(?:s|ing)?)\b|\bx(?:it|describe|test)\s*\(|\b(?:fit|fdescribe)\s*\("
+       re.compile(r"\b(?:it|test|describe|context)" + _CHAIN + r"(?:skip(?:If)?|runIf|only|todo|fixme)\b"
+                  r"|\b(?:it|test)" + _CHAIN + r"fail(?:s|ing)?\b"
+                  r"|\bx(?:it|describe|test)\s*\(|\b(?:fit|fdescribe)\s*\("
                   r"|\bthis\.skip\s*\("))
 _JAVA = (_SLASH, re.compile(r"\bassert\w*\s*\(|\bAssert\.|\bfail\s*\("), re.compile(r"@Ignore\b|@Disabled\w*"))
 RULES = {
