@@ -334,6 +334,24 @@ class Spec(Base):
         self.put(SPEC_MD)
         self.assertEqual(coverage.blocks(self.run_dir), [[11, 12], [13, 13], [14, 15]])
 
+    def test_each_table_row_and_labelled_line_needs_an_answer(self):  # F3
+        for text, want in (
+                ("| ID | Rule |\n|----|------|\n| R1 | one |\n| R2 | two |", [[1, 1], [3, 3], [4, 4]]),
+                ("ID | Rule\n---|---\nR1 | one\nR2 | two", [[1, 1], [3, 3], [4, 4]]),
+                ("R5: must log\nREQ-9. must close\nAC3) must stop\n**FR-1.2:** must start\n[R7] must end\nRequirement 8: must\n  go on", [[n, n] for n in range(1, 6)] + [[6, 7]]),
+                ("It must log.\nIt must close\nthe file!\n\"Must it stop?\"\nYes", [[1, 1], [2, 3], [4, 4], [5, 5]]),
+                ("The loader (see R5: above) must\nreturn bytes, and version 2\nof the API stays", [[1, 3]])):
+            with self.subTest(text):
+                self.put("<<<UNTRUSTED-0a0b\n%s\n0a0b>>>\n" % text)
+                self.assertEqual([[a - 1, b - 1] for a, b in coverage.blocks(self.run_dir)], want)
+
+    def test_a_long_line_splits_in_linear_time(self):
+        for part in ("_", "*", "a1_", "1-", ". ", ".)", "a", "| ", "1*"):
+            self.put("<<<UNTRUSTED-0a0b\n%s\n0a0b>>>\n" % (part * 200000 + "x"))
+            start = time.perf_counter()
+            coverage.blocks(self.run_dir)
+            self.assertLess(time.perf_counter() - start, 2, part)
+
 
 class MatchEdges(unittest.TestCase):
     """What stands beside a match in a tool output is no part of it."""

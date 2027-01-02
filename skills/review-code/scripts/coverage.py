@@ -208,12 +208,15 @@ def spans(rows, ranges):
     return out
 
 
-_ITEM = re.compile(r"\s*(?:[-*+]|[0-9]{1,9}[.)])\s")
+# a list item, a line with an identifier label (`R5:`, `**REQ-9.**`, `AC3)`, `1.`) or a table row
+_START = re.compile(r"\s*(?:[-*+]\s|[*(\[`]*(?:[A-Za-z]+ )?[\w.-]*[0-9][*_`]*[:.)\]])|.*\|")
+_STOP = re.compile(r"[.!?。！？][\"')\]*_`”’»]*\s*\Z")
 _HEADING = re.compile(r"\s{0,3}#{1,6}(?:\s|\Z)")
 
 
 def blocks(run):
-    """A block ends at a blank line, a heading or the next list item. Headings, rules and the decision record index need no answer."""
+    """A block ends at a blank line, a heading, a line that ends a sentence, or before the next list item, labelled line or table row.
+    Headings, rules and the decision record index need no answer."""
     out, nonce, records, fresh = [], None, False, True
     for n, ln in enumerate(_lines(run, SPEC), 1):
         if nonce is None:
@@ -226,11 +229,12 @@ def blocks(run):
             continue
         elif not re.search(r"\w", ln) or _HEADING.match(ln) or ln == "(empty)":  # ledger.block writes (empty) for no text
             fresh = True
-        elif fresh or _ITEM.match(ln):
-            out.append([n, n])
-            fresh = False
         else:
-            out[-1][1] = n
+            if fresh or _START.match(ln):
+                out.append([n, n])
+            else:
+                out[-1][1] = n
+            fresh = bool(_STOP.search(ln))
     return out
 
 

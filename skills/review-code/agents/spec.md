@@ -73,7 +73,7 @@ Then one line listing every repository file you read, each as its repository-rel
 
 [["inspected", ["src/calc.py"]]]
 
-Then one line that answers every text block (paragraph or list item) inside the UNTRUSTED blocks that has no finding or declined entry, by line or [first, last]: `met` by the change, or `no_requirement` in it. No block may lack an answer:
+Then one line that answers every text block (sentence, list item, table row or labelled line) inside the UNTRUSTED blocks that has no finding or declined entry, by line or [first, last]: `met` by the change, or `no_requirement` in it:
 
 [["answered", [["met", [[31, 34], 40]], ["no_requirement", [[12, 20]]]]]]
 
