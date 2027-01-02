@@ -890,8 +890,8 @@ def _xrefs(prose: List[str], tool: str, host: str) -> List[tuple]:
             hits.append((m.start(), "glab", _host(m.group(1)) + "/" + m.group(2), m.group(3)))
         for _, by, repo, n in sorted(hits):
             label = repo + "#" + n
-            if label not in seen:
-                seen.add(label)
+            if label.lower() not in seen:  # a forge ignores case; the first spelling stays the label
+                seen.add(label.lower())
                 out.append((by, repo, n, label))
     return out
 

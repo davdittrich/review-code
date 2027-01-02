@@ -1803,6 +1803,11 @@ class IssueComments(Base):
         out, _ = self.issue_build("see z/z#1 and a/a#1", gh={"a/a#1": issue})  # z/z#1 fails to fetch
         self.assertEqual(out["comments_left_out"], {"other 2": 1})
 
+    def test_one_issue_in_two_letter_cases_is_one_issue(self):  # a forge ignores case in owner/repo
+        issue = {"title": "t", "body": "b"}
+        _, led = self.issue_build("see Up/X#1 and up/x#1", gh={"Up/X#1": issue, "up/x#1": issue})
+        self.assertEqual([s["ref"] for s in led["spec"]["sources"]], ["Up/X#1"])
+
     def test_sections_keep_their_order(self):
         gh = {r: {"title": "", "body": "ORD-" + r} for r in ("10", "2", "z/z#1", "a/a#1")}
         out, led = self.issue_build("see #10 #2 z/z#1 a/a#1", gh=gh)
