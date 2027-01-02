@@ -13,8 +13,11 @@ For review-code-vw34 the owner had kept `No blocking findings` for a whole-tree 
 
 - Each lane gets its scope as text. A line counts as read when a tool result in the agent's transcript holds it.
 - A report, a post and a fix refuse `coverage-incomplete` while a line is open. Open lines become new, smaller calls,
-  down to one line. When that line stays unread too, the run stops, names the lines and is kept.
-- A Spec lane also owes one answer for each text block of the spec.
+  down to one line, and a call stays listed while a line is open. When calls for single lines bring nothing, the automatic
+  loop stops, names the lines and keeps the run; a later run with the same path starts the listed calls. A call that the
+  user denied stops the loop too.
+- A second reply to a call adds to the first. It removes no accepted finding.
+- A Spec lane also owes one answer for each text block of the spec: a sentence, list item, table row or labelled line.
 - Without a transcript (serial mode, other hosts, a reply on stdin with no agent id) coverage is **claimed**: the lane's
   `inspected` names count, the report and any posted review say so, and the verdict is never `No blocking findings`.
 

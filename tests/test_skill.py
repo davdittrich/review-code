@@ -205,8 +205,10 @@ class Phase4Procedure(unittest.TestCase):
         step7 = self.flat.split(" 7. Lanes.", 1)[1].split(" 8. Verify.", 1)[0]
         for t in ("report.py status --run <run>", "`lane_calls`", "`--part`", "`--no-reply`", "--agent <agentId> --stdin",
                   "Read the rest of your scope, then send your full report.", "without asking the user", "`blocked`",
-                  "`stalled`", "the run is kept", "no report", "interrupted run"):
+                  "`stalled`", "the run is kept", "no report", "interrupted run", "stops the automatic loop", "After a user denial stop the loop"):
             self.assertIn(t, step7)
+        for t in ("no-inspected-line", "a reply replaces", "with an empty `lane_calls` stops"):
+            self.assertNotIn(t, step7)
         step8 = self.flat.split(" 8. Verify.", 1)[1].split(" 9. Reproduce", 1)[0]
         for t in ("`verify_calls`", "empty stdin"):
             self.assertIn(t, step8)
