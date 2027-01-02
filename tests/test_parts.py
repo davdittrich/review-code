@@ -252,6 +252,16 @@ class Repo(Base):
         self.finish()
         self.rendered()
 
+    def test_a_late_reply_to_an_older_call_is_progress(self):  # F1
+        (first,) = self.calls()
+        for _ in range(len(coverage.SIZES)):
+            (c,) = self.calls()
+            self.lost(c)
+        self.assertEqual(list(self.status()["stalled"]), ["defects"])
+        self.reply(first, self.text(first), numbers=(1, 2), inspected=[])  # the row of the probe, whose agent has not replied yet
+        st = self.status()
+        self.assertEqual((len(st["lane_calls"]), st["stalled"]), (10, {}))
+
     def test_one_failed_call_of_a_wave_does_not_stall(self):  # F1
         for _ in range(len(coverage.SIZES) - 1):
             (c,) = self.calls()
@@ -360,6 +370,31 @@ class Diff(Base):
         self.refused()
         self.finish()
         self.assertEqual(self.rendered()["coverage"], {"claimed": [], "files": 2})
+
+
+class Renamed(Base):
+    """A scope without rows: the diff holds no hunk."""
+    pin_args = ["main"]
+    feat_files = {"b.py": B}
+
+    def pin(self, args):
+        self.git("rm", "-q", "b.py")
+        self.git("mv", "a.py", "c.py")
+        self.git("commit", "-qm", "rename")
+        return super().pin(args)
+
+    def test_rename_only_diff_is_retried_after_no_reply(self):  # F2
+        (c,) = self.calls()
+        self.assertEqual(coverage.scope(self.run_dir, "defects"), [])
+        for _ in range(2):
+            self.lost(c)
+            st = self.status()
+            self.assertEqual((st["lane_calls"], st["stalled"], st["blocked"]), ([c], {"defects": {"rows": 0, "spans": []}}, "coverage-open"))
+        self.assertEqual(self.refused()["lane_calls"], [c])
+        self.reply(c, self.text(c), inspected=["c.py"])
+        st = self.status()
+        self.assertEqual((st["lane_calls"], st["stalled"], st["blocked"]), ([], {}, None))
+        self.rendered()
 
 
 class Claimed(Base):

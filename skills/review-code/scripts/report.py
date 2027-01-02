@@ -54,7 +54,8 @@ writes the report to a file and prints it, bounded):
     report.py status   --run DIR   read-only: ids, spec_ids, lane_state, lane_calls and verify_calls (the
                                    calls to start now: start them all, ingest each reply, read status again; verify_calls stays empty while a lane call
                                    is open), wave_size, blocked (coverage-open|lane-retry-open|null), stalled {lane: {rows, spans}} (the last wave of the lane
-                                   covered nothing at the smallest size; its next call stays in lane_calls), confirmed,
+                                   covered nothing at the smallest size, or a scope without rows got no usable reply; the next
+                                   call stays in lane_calls), confirmed,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict), hidden_text and hidden_routine as in the ledger's
                                    context (at most 40 each; hidden_more {key: count left out} and ledger, the file that holds all),
                                    dropped_findings (the refuted findings known so far, as in the report, escaped)
@@ -1339,13 +1340,13 @@ Part %d: read all of %s, to its last line, with numbered reads, in place of the 
 
 
 def _lane_calls(run, cand):
-    """The lane calls without a stored reply, in the form of verify_calls: planned calls, and continuations that still hold an open row."""
-    lanes, parts, out = cand.get("lanes", {}), cand.get("parts", {}), []
+    """The lane calls to start, in the form of verify_calls: planned calls without a usable reply, and continuations that still hold an open row."""
+    lanes, parts, short, out = cand.get("lanes", {}), cand.get("parts", {}), _short(run, cand), []
     for base, c in _planned(run).items():
         call = dict({k: c.get(k) for k in ("lane", "shard", "agent", "model", "effort", "prompt")}, part=None,
                     **({"input": c.get("input")} if c.get("agent") == "main-thread" else {}))
-        out += [call] if base not in lanes else []
         left = set(coverage.numbers(cand.get("coverage", {}).get(base, {}).get("open", [])))
+        out += [call] if base in short and not left else []  # a scope without rows has no continuation
         for key in sorted((k for k in parts if _base(k) == base and k not in lanes), key=_order):
             if left & set(coverage.numbers(parts[key]["ranges"])):
                 n = _order(key)[2]
@@ -1365,9 +1366,12 @@ def _short(run, cand):
 
 def _stalled(cand, calls):
     """{lane key: {rows: open row count, spans: [[file, first line, last line], ...]}} of each lane whose last wave covered nothing at the
-    smallest size. A notice, not an end: `calls` still holds the next call of the lane."""
-    short = {_key(c["lane"], c["shard"]) for c in calls if c["part"] and cand["parts"][_key(c["lane"], c["shard"], c["part"])]["stalled"]}
-    return {n: {"rows": len(coverage.numbers(cand["coverage"][n]["open"])), "spans": cand["coverage"][n]["spans"][:MAX_HIDDEN]} for n in sorted(short)}
+    smallest size, or whose scope has no rows and whose call gave no usable reply. A notice, not an end: `calls` still holds the next
+    call of the lane."""
+    cover, parts = cand.get("coverage", {}), cand.get("parts", {})
+    keys = [(_key(c["lane"], c["shard"]), _key(c["lane"], c["shard"], c["part"])) for c in calls]
+    return {n: {"rows": len(coverage.numbers(cover[n]["open"])), "spans": cover[n]["spans"][:MAX_HIDDEN]}
+            for n, k in keys if (parts[k]["stalled"] if k in parts else n in cover)}
 
 
 def _known(lanes):
