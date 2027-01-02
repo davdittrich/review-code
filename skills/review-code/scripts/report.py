@@ -1514,6 +1514,7 @@ def status(run):
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "verify_calls": calls, "lane_state": state,
             "merged_from": merged,
             "confirmed": sorted(i for i, v in ver.items() if v.get("verdict") == "confirmed" and v.get("cites")),
+            "base_ids": [c["id"] for c in cand["candidates"] if _base_claim(c, ver)],
             "dropped_findings": [{k: merged[r["id"]] if k == "merged_from" else sanitize.escape_line(x) if isinstance(x, str) else x for k, x in r.items()} for r in refuted],
             **hidden, **({"hidden_more": more, "ledger": os.path.join(run, "ledger.json")} if more else {})}
 
@@ -2235,7 +2236,7 @@ def _verdicts(run, text, batch, agent=None):
     ref = sorted(i for i, v in got.items() if v["verdict"] == "refuted")
     # confirmed, refuted and unverifiable describe every stored batch (verdicts.json is cumulative); batch_ids names the ids of
     # this call, no_verdict the queued ids with no stored verdict (not yet ingested, or their line was rejected)
-    out = {"status": "ok", "confirmed": conf, "refuted": ref, "unverifiable": sorted(set(got) - set(conf) - set(ref)),
+    out = {"status": "ok", "confirmed": conf, "refuted": ref, "base_ids": [c["id"] for c in cand["candidates"] if _base_claim(c, got)], "unverifiable": sorted(set(got) - set(conf) - set(ref)),
            "cumulative": ["confirmed", "refuted", "unverifiable"],
            "no_verdict": sorted(queued - set(got)), "batch_ids": sorted(queued if batch is None else calls[batch]),
            "repaired": repaired, "dispositions": disp, "rejected": rej}
@@ -2257,6 +2258,12 @@ def _discard(run):
         if os.path.exists(os.path.join(run, f)):
             os.remove(os.path.join(run, f))
     return {"status": "ok"}
+
+
+def _base_claim(c, ver):
+    """A `test` finding that reading cannot settle: only `repro.py --base` shows that the change's own test passes on the merge base."""
+    v = ver.get(c["id"], {})
+    return c["category"] == "test" and v.get("verdict") == "unverifiable" and bool(v.get("cites"))
 
 
 def _cap(cls, category):
@@ -2343,7 +2350,7 @@ def _build(run):
             cls, reason = "inferred", "self-scored"
         elif kind == "confirmed" and cites:
             cls, reason = ("reproduced" if _repro(run, c["id"], ("run", None)) == "reproduced" else "traced"), v["reason"]
-        elif kind == "unverifiable" and cites and not serial and c["category"] == "test" and _repro(run, c["id"], ("base",)) == "reproduced":
+        elif not serial and _base_claim(c, ver) and _repro(run, c["id"], ("base",)) == "reproduced":
             cls, reason = "reproduced", v["reason"]  # "passes on the merge base" is observed by repro.py --base, not by reading
         elif strict and kind == "unverifiable" and cites and v["reason"].startswith(STRICT_PREFIX):
             cls, reason, lifted = STRICT_CLASS, v["reason"], True  # the verifier re-derived the trigger by reading: a finding, capped like a traced finding of its category
@@ -2561,8 +2568,9 @@ def _text(doc):
         return out + (["    fix: " + e(i["fix"])] if i["fix"] else [])
 
     t, d, fs = doc["target"], doc["dropped"], doc["findings"]
-    out = ["Summary"] + ["%s change summary (model text, unverified): %s" % (e(x["lane"]), e(x["text"])) for x in doc["summary"]]
-    out += ["verdict: " + doc["verdict"], "target: %s %s (merge base %s), ledger %s" % (
+    out = ["Summary", "verdict: " + doc["verdict"]]
+    out += ["%s change summary (model text, unverified): %s" % (e(x["lane"]), e(x["text"])) for x in doc["summary"]]
+    out += ["target: %s %s (merge base %s), ledger %s" % (
         e(t["kind"]), e(t["head_sha"]), e(t["merge_base"]), e(t["label"]))]
     if t["not_a_change"]:
         out.append("Target is not a change: whole-file findings")
@@ -2683,7 +2691,7 @@ def _shortened(body, n_summary, tail):
             head = head if x.startswith("- ") else x
     room = target.MAX_PREVIEW - len(tail) - len("shortened: %d of %d lines shown\n" % (len(lines), len(lines)))
     if sum(len(x) + 1 for x in lines[:lines.index("")]) > room:
-        del keep[1:1 + n_summary]
+        del keep[2:2 + n_summary]
     out = []
     for i in keep + nits:
         room -= len(lines[i]) + 1

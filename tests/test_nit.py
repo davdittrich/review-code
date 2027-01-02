@@ -9,7 +9,8 @@ import paths  # noqa: F401
 from gitfix import lines  # noqa: E402
 import nit  # noqa: E402
 import report  # noqa: E402
-from test_report import CANARY, INV, Base, SpecAxis, mc, write_plan  # noqa: E402
+import test_report as tr  # noqa: E402
+from test_report import CANARY, INV, Base, mc, write_plan  # noqa: E402
 
 RULE = "Never subtract operands."
 DOMINANT, DEVIANT = "= []", "= list()"
@@ -537,7 +538,7 @@ class SpecNit(NitBase):
     """gh#76: the Spec lane may send a nit: a minor deviation from a cited spec line."""
     LANE = "spec"
     spec_text = "The adder must " + CANARY + " operands.\n"
-    pin, spec_rows = SpecAxis.pin, SpecAxis.spec_rows
+    pin, spec_rows = tr.SpecAxis.pin, tr.SpecAxis.spec_rows
     calls = DefectsMixin.calls
 
     def spec_nit(self, **kw):

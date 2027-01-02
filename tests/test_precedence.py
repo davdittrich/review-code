@@ -4,7 +4,9 @@ import unittest
 import test_lanes as L
 
 
-class Precedence(L.Standards):  # inherits the Standards tests: frontmatter, example line ingests, no forbidden words
+class Precedence(unittest.TestCase):
+    text = "\n".join(L.parts("standards")[1])
+
     def para(self):
         i = self.text.find("Conflicting rules")
         self.assertGreaterEqual(i, 0, "no Conflicting rules paragraph")
