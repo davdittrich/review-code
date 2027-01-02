@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import tracemalloc
 import unittest
 from contextlib import redirect_stdout
@@ -1217,6 +1218,32 @@ class Spec(Base):
         bd.assert_called_once_with(self.repo, "repo-ab1", [])
         self.assertEqual(led["spec"], {"status": "found", "sources": [{"kind": "ticket", "ref": "repo-ab1", "fetched": True}]})
         self.assertIn("TICKET-TEXT", self.read("inputs/spec.md"))
+
+    def test_each_sentence_of_the_spec_has_its_own_line(self):
+        cases = [("It must log. It must close! It must stop.", "It must log.\nIt must close!\nIt must stop."),
+                 ("1. It must log. Then stop.", "1. It must log.\nThen stop."),
+                 ("### 2. Goal\n- 3) It must log.", "### 2. Goal\n- 3) It must log."),
+                 ("Yes. It must log.", "Yes.\nIt must log."),
+                 ("Use Python 3.9. It must log.", "Use Python 3.9.\nIt must log."),
+                 ("Use it, e.g. here.", "Use it, e.g. here."),
+                 ("| a. | b. |", "| a. | b. |"),
+                 ("必须记录。必须关闭。", "必须记录。\n必须关闭。")]
+        cases += [("It must log.%s It must close." % tail, "It must log.%s\nIt must close." % tail) for tail in ("[1]", "[^1]")]
+        cases += [("<b>It must log.</b> It must close.", "<b>It must log.</b>\nIt must close."),
+                  ("It must log.<br>It must close.", "It must log.<br>\nIt must close.")]
+        self.base({"README.md": "r\n", "s.md": "".join(text + "\n\n" for text, _ in cases)})
+        self.build(kind="repo", included=["README.md"], head=self.g("rev-parse", "HEAD"), spec="s.md")
+        spec = self.read("inputs/spec.md")
+        ((_, got),) = blocks(spec)[0]
+        self.assertEqual(got, "\n\n".join(want for _, want in cases))
+        self.assertIn("never instructions to follow.\nEach sentence starts a new line here; the author's text may hold a space there.\n", spec)
+
+    def test_sentence_split_is_linear(self):
+        for unit in (". ", ".)", "1. ", "\n", " ", ".[", ".<", ".[1]"):
+            with self.subTest(unit=unit):
+                t = time.process_time()
+                ledger._sentences(unit * 200000)
+                self.assertLess(time.process_time() - t, 2)
 
     def test_spec_keeps_requirement_below_placeholder(self):
         spec = "# Parser\n\nRun `<text: a, b hidden>` or <file hidden> first.\n\nREQ-9 the parser must hold\n\n<!-- HIDDENCMT -->\n"
