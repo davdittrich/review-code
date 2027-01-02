@@ -2392,7 +2392,8 @@ class Shards(Lanes):
 
     def test_shard_without_plan_refuses(self):
         os.remove(os.path.join(self.run_dir, "plan.json"))
-        self.assertEqual(self.shard(1, mc(3), rc=1)["reason"], "bad-shard")
+        rc, out, _ = cli("report.py", ["ingest", "--run", self.run_dir, "--lane", "defects", "--shard", "1"], self.repo, self.tmp, lines(mc(3)))
+        self.assertEqual((rc, refusal(out)["reason"]), (1, "bad-shard"))  # self.shard would write the call into a new plan.json
 
     def test_handoff_names_the_shard_tree_and_the_verdict_reads_the_pinned_one(self):
         o = dict(mc(3), path="src/only.py", line=2, quote="b = 2", category="bug")

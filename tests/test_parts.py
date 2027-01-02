@@ -128,6 +128,16 @@ class Repo(Base):
         self.assertEqual(len(out["ids"]), 3)
         self.assertEqual({x["path"] for x in tr.tp.load(self.run_dir, "candidates.json")["candidates"]}, {"a.py", "b.py"})
 
+    def test_a_lane_the_plan_does_not_call_is_refused(self):  # CR-5
+        self.first()
+        path = os.path.join(self.run_dir, "candidates.json")
+        with open(path, "rb") as fh:
+            before = fh.read()
+        rc, out, _ = self.ingest_raw(["--lane", "sota"], {"inspected": []})
+        self.assertEqual((rc, json.loads(out)["reason"]), (1, "bad-shard"), out)
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
     def test_no_verify_calls_while_open(self):  # R13
         out = self.first(bug("a.py", 5, "return open(path).read()"))
         self.assertEqual(self.status()["verify_calls"], [])

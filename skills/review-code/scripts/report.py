@@ -1932,10 +1932,9 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     _counts(run)  # refuse a corrupt counters.json before anything is replaced
     if os.path.exists(_replies(run)) or os.path.exists(os.path.join(run, "verdicts.json")):  # it would drop the verdicts
         raise target.Refuse("late-reply", "verification already started: discard the run to re-ingest a lane")
-    if shard is not None:
-        sh = _plan(run).get("shards")
-        if not any(isinstance(x, dict) and x.get("id") == shard and _int(x["id"]) for x in (sh if isinstance(sh, list) else [])):
-            raise target.Refuse("bad-shard", "--shard is not a shard id of plan.json")
+    planned = _planned(run)
+    if coverage.key(lane, shard) not in planned and (shard is not None or planned):  # without a plan the gate refuses the report
+        raise target.Refuse("bad-shard", "--lane and --shard name no call of plan.json")
     nonce = secrets.token_hex(8)
     cand = target.load_json(run, "candidates.json") if os.path.exists(os.path.join(run, "candidates.json")) else {}
     lanes, parts, cover, state = (x if isinstance(x, dict) else {} for x in map(cand.get, ("lanes", "parts", "coverage", "lane_state")))
