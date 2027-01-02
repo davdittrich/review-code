@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -837,7 +838,7 @@ def _gate(remote: Optional[str], fork: Optional[str], cwd: str, head: str, ref: 
             "a linked worktree, " if linked else "", _q(on) if on else "a detached HEAD", dist, tip[:12], _q(remote), _q(branch))
     way = ", or run the review in a detached worktree at %s" % head
     if ref and not _have(head, cwd):
-        way += " (fetch it first: git fetch %s %s)" % (_q(fork or remote), ref)
+        way += " (fetch it first: git fetch %s %s)" % (shlex.quote(shown(fork or remote)), ref)
     if again:
         way += " with the target %s" % again
     raise Refuse("checkout-not-synced", text + way)

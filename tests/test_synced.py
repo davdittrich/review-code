@@ -184,6 +184,16 @@ class Gate(Partial, tt.PRWorld):
         rc, out = tt.call(["7"], wt, self.tmp, gh=self.gh())
         self.assertEqual((rc, out["status"]), (0, "ok"), out)
 
+    def test_the_advised_fetch_is_quoted_for_a_shell(self):
+        name = "\u00e9$(>pwned)"  # a legal remote name; JSON quotes would run the substitution and spell \u00e9
+        self.git("remote", "rename", "origin", name)
+        self.git("checkout", "-q", "-b", "other")
+        detail = self.refused("checkout-not-synced")
+        command = detail[detail.index("git fetch "):detail.rindex(")")]
+        subprocess.run(["sh", "-c", command], cwd=self.repo, stderr=subprocess.PIPE, check=False)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "pwned")), command)
+        self.assertTrue(self.has_pr_objects(), command)
+
     def test_merged_pull_request_from_another_branch_advice_fetches_the_merge_commit(self):
         merged = self.land("merge", branch="feat", sync=False)
         self.git("checkout", "-q", "-b", "other")
