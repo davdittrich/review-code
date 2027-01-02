@@ -853,8 +853,8 @@ def _host(netloc: str) -> str:
     return netloc.lower().removeprefix("www.")
 
 
-def _issue(tool: str, where: List[str], n, cwd: str) -> Optional[Tuple[str, List[str], int]]:
-    """(title and body of issue `n`, its trusted comments oldest first, comments left out), or None when the forge call fails.
+def _issue(tool: str, where: List[str], n, cwd: str) -> Optional[Tuple[str, List[Tuple[str, str]], int]]:
+    """(title and body of issue `n`, its trusted comments (heading, text) oldest first, comments left out), or None when the forge call fails.
     `where` is the `-R` argument pair, or empty. Each part is cleaned alone: an unclosed hidden span ends with its part."""
     try:
         if tool == "glab":  # notes are only counted: reading them takes more calls
@@ -867,7 +867,7 @@ def _issue(tool: str, where: List[str], n, cwd: str) -> Optional[Tuple[str, List
         # a pull request's number: its conversation is no spec
         for c in comments if isinstance(comments, list) and not re.search(r"/pull/\d+\Z", str(j.get("url"))) else ():
             if isinstance(c, dict) and c.get("authorAssociation") in _ROLES and not c.get("isMinimized"):
-                parts.append("Comment (%s, %s):\n%s" % (c["authorAssociation"], _clean(c.get("createdAt"))[:10], _clean(c.get("body"))))
+                parts.append((", comment by %s, %s" % (c["authorAssociation"], _clean(c.get("createdAt"))[:10]), _clean(c.get("body"))))
             else:
                 out += 1
         return _clean(j.get("title")) + "\n\n" + _clean(j.get("body")), parts, out
@@ -1070,11 +1070,11 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
             if found_issue is not None:
                 got[label] = found_issue
     # the comments of all issues share one cap; the longest thread loses its oldest first, as a later ruling replaces it
-    size = {k: sum(len(c.encode("utf-8", "replace")) for c in v[1]) for k, v in got.items()}
+    size = {k: sum(len("".join(c).encode("utf-8", "replace")) for c in v[1]) for k, v in got.items()}
     cut = dict.fromkeys(got, 0)
     while sum(size.values()) > history.CAP_BYTES:
         k = max(size, key=size.get)
-        size[k] -= len(got[k][1].pop(0).encode("utf-8", "replace"))
+        size[k] -= len("".join(got[k][1].pop(0)).encode("utf-8", "replace"))
         cut[k] += 1
     for refs, order in groups:
         for label, *_ in refs:
@@ -1082,8 +1082,9 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
             sources.append(dict({"kind": "issue", "ref": label, "fetched": label in got}, **({"comments_left_out": left_out} if left_out else {})))
         for label in order([r[0] for r in refs if r[0] in got]):
             text, comments, _ = got[label]
-            marker = ["(%d older trusted comments left out: 64 KB cap)" % cut[label]] if cut[label] else []
-            issues.append(("issue " + label, "\n\n".join([text] + marker + comments)))
+            note = " (older trusted comments left out by the 64 KB cap: %d)" % cut[label] if cut[label] else ""
+            issues.append(("issue " + label + note, text))
+            issues += [("issue " + label + by, c) for by, c in comments]  # the role stands outside the block: a body cannot forge it
 
     # bd tickets named `<repo-dir>-xyz` in the commit messages (a whole-file target reads the recent history instead)
     recent = target.git(["log", "-30", "--format=%B"], tj["repo"], check=False) if kind in WHOLE else ""
