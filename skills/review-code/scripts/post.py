@@ -756,7 +756,7 @@ def build(run: str) -> dict:
                 and not doc["coverage"]["claimed"]
                 and not any(s.get("what") in ("defects", "standards") or (s.get("what") == "spec" and s.get("why") != "no spec")
                             for s in doc["skipped"]))  # else absence proves nothing; "no spec" is the usual case and blocks nothing
-    rows = doc["findings"] + doc["dropped_findings"]
+    rows = doc["findings"] + doc["unverifiable"] + doc["dropped_findings"]
     seen = {i["id"] for i in doc["unverifiable"] + doc["dropped_findings"]} | {m["id"] for r in rows for m in r.get("merged_from", [])}
     d = prior.derive(old, {f["id"]: f["path"] for f in doc["findings"]}, set(doc["inspected"]["files"]), complete,
                      seen, _changed(run, old["last_head"], head), "nit" in doc)

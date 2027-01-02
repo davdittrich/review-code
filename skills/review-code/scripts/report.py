@@ -55,7 +55,7 @@ writes the report to a file and prints it, bounded):
                                    covered nothing at the smallest size, or a scope without rows got no usable reply; the next
                                    call stays in lane_calls), confirmed,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict), hidden_text and hidden_routine as in the ledger's
-                                   context (at most 40 each; hidden_more {key: count left out} and ledger, the file that holds all),
+                                   context (every kept span, other rows up to 40 in all; hidden_more {key: count left out} and ledger, the file that holds all),
                                    dropped_findings (the refuted findings known so far, as in the report, escaped)
     report.py discard  --run DIR   removes candidates.json, counters.json, verdicts.json, agents.json, handoff/, replies/, repro/, rejected/, parts/ and report.{txt,json,sarif} (a re-plan starts clean;
                                    the captures are kept until --agent consumes them or they age out)
@@ -64,7 +64,7 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
   schema_version, target{kind, head_sha, merge_base, label, not_a_change}, trust (own|external), verdict,
   findings[] (class reproduced|traced), unverifiable[] (class inferred|speculative), dropped{refuted,
   do_not_flag, invalid}, dropped_findings[{id, path, line, title, severity, reason[, merged_from]}] (the refuted findings and the minor ones on
-  unchanged lines; no verdict, SARIF, fix or comment reads them), inspected{files, ledger_counts, areas}, and, only when non-empty, hidden_content[{file, line|null,
+  unchanged lines; no verdict, SARIF or fix reads them; post.py lists none and uses the IDs, so that an earlier finding is `unknown`, not `fixed`), inspected{files, ledger_counts, areas}, and, only when non-empty, hidden_content[{file, line|null,
   kind, length or codepoints, name, end_line, in_diff, kept, signal (text spans only)}] (notes, not findings; never
   capped), and hidden_routine[{file, count, kinds, lines, diff_lines}]: the removed spans
   that carry no signal, counted per file with their [first, last] lines, so hidden_content plus the counts always sum to the ledger's
@@ -85,7 +85,7 @@ row is open, the lane is incomplete: _ingest cuts the open rows into parts/<key>
 every verdict and report (coverage-incomplete, with the open lane_calls).
 Document also: coverage{claimed[lanes whose rows are not all proven], files: n} (a claimed lane keeps the verdict at Needs discussion or above),
 not_reviewed[{path, reason}] (files without text, and the ones left out at intake; only when non-empty), summary[{lane, text}] (model-written change summary, sorted by shard, untrusted), lean_lines (sum of end_line - line + 1 over verified lean findings, an estimate), lanes{lane: complete|incomplete}, merged (candidates
-folded into a same-axis neighbour or one with the same id; a lane line is `duplicate` only when its id, title, trigger and line repeat an accepted one), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried; of two findings on one quote, a retry with one recovers one), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
+folded into a same-axis neighbour or one with the same id; a lane line is `duplicate` only when its id, title, trigger, line and spec_line repeat an accepted one), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried; of two findings on one quote, a retry with one recovers one), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
 every non-SOTA candidate; spec_ids holds the Spec candidates for review-code:spec-verifier; SOTA candidates are in
 neither), dropped, handoff, lanes, merged, repaired, rejected
 [{lane, index (1-based row of that lane's rejected file), check}], never the wire line. A candidates.json from before
@@ -142,7 +142,7 @@ import nit
 import sanitize
 import target
 
-MAX_HIDDEN = 40
+MAX_ROWS = 40  # rows of one list in status or the text report
 MAX_AREAS = 20  # areas inspected shown in a PR/MR body and in SARIF; the text report lists all
 SCHEMA_VERSION = 3  # 2: shards.skipped removed (gh#71); 3: hidden_content_omitted removed (gh#118); an added key keeps the version
 VERIFY_BATCH = 5  # handoffs per verifier call; shortcut: fixed, raise it if verifier replies stay reliable past 5
@@ -1087,10 +1087,11 @@ def _sources(x):
     return x
 
 
-def _lost_ids(lines, lane, cands):
-    """(the id of each lost wire line, the ids `cands` carry), for _counts. One id may name several findings of a lane, so the
-    distinct (title, trigger) of an id are numbered, those of the accepted candidates `cands` first: X, X#2, X#3. A retry that
-    carries one of two then recovers one. A line that names no id gives None; a line whose finding `cands` holds is not lost."""
+def _lost_ids(lines, lane, sent):
+    """(the id of each lost wire line, the ids `sent` carries), for _counts. `sent` is (id, title, trigger) of each accepted line, under each id its
+    quote may have: the stored quote may be rewritten. One id may name several findings of a lane, so the distinct (title, trigger) of an id are
+    numbered, those of `sent` first: X, X#2, X#3. A retry that carries one of two then recovers one. A line that names no id gives
+    None; a line whose finding `sent` holds is not lost."""
     seen, found, out = {}, set(), []
 
     def nth(i, title, trigger):
@@ -1100,16 +1101,16 @@ def _lost_ids(lines, lane, cands):
         n = keys.index(k) + 1
         return i if n == 1 else "%s#%d" % (i, n)
 
-    for c in cands:
-        found.add(nth(c["id"], c["title"], c["trigger"]))
+    for i, title, trigger in sent:
+        found.add(nth(i, title, trigger))
     for ln in lines:
         i = _lost_id(ln, lane)
         if i is None:
             out.append(None)
             continue
         o = _parse(ln, _loads)[1]
-        said = [(k, o[k]) for k in ("title", "trigger") if isinstance(o.get(k), str)]
-        if not any(c["id"] == i and all(c[k] == v for k, v in said) for c in cands):
+        said = [(n, o[k]) for n, k in ((1, "title"), (2, "trigger")) if isinstance(o.get(k), str)]
+        if not any(c[0] == i and all(c[n] == v for n, v in said) for c in sent):
             out.append(nth(i, o.get("title"), o.get("trigger")))
     return out, found
 
@@ -1194,6 +1195,9 @@ def _fid(axis, path, category, quote, severity=None):
     # Defects keeps the Phase 3 input; other axes salt it
     return "F-" + hashlib.sha256("\0".join(key if axis == "defects" else (axis,) + key).encode(
         "utf-8", "surrogatepass")).hexdigest()[:10]
+
+
+_HIDDEN_MARK = re.compile(r"\[hidden-[a-z-]+ (?:removed: \d+ chars|end)\]")  # what sanitize puts in place of a removed span
 
 
 def _lost_id(ln, lane):
@@ -1310,31 +1314,25 @@ def _queue(cands, skip=()):
                   key=lambda c: (SEVERITIES.index(c["severity"]), AXES.index(c["axis"]), c["path"], c["line"], c["id"]))
 
 
-def _key(lane, shard=None, part=None):
-    """The key of one lane call: <lane>, <lane>@N for shard N, and that with +K for its continuation K."""
-    return lane + ("" if shard is None else "@%d" % shard) + ("" if part is None else "+%d" % part)
-
-
 def _base(key):
-    return key.partition("+")[0]
+    return coverage.key(*coverage.parse(key)[:2])
 
 
 def _order(key):
     """(lane, shard or 0, part or 0) of a key."""
-    lane, shard, part = re.fullmatch(r"([a-z]+)(?:@([0-9]+))?(?:\+([0-9]+))?", key).groups()
-    return lane, int(shard or 0), int(part or 0)
+    lane, shard, part = coverage.parse(key)
+    return lane, shard or 0, part or 0
 
 
 def _planned(run):
     """{lane key: call} of plan.json, in its order."""
     calls = _plan(run).get("calls")
-    return {_key(c["lane"], c.get("shard")): c
+    return {coverage.key(c["lane"], c.get("shard")): c
             for c in (calls if isinstance(calls, list) else []) if isinstance(c, dict) and isinstance(c.get("lane"), str)
             and (c.get("shard") is None or _int(c["shard"]))}
 
 
-PART = """%s
-Part %d: read all of %s, to its last line, with numbered reads, in place of the scope file that the input names. It holds the rows that this lane has not covered yet. Report on these rows only. A row is `<line><TAB><text>` under the `=== "<file>"` of its file: in a finding, `line` is that number inside the row, not the number that the tool adds (for rows of inputs/spec.md it is `spec_line`)."""
+PART = "%s\nPart %d: this call has its own scope file, %s, in place of the one that the input names. It holds the rows that this lane has not covered yet: report on these rows only. " + coverage.READ + " " + coverage.ROW
 
 
 def _lane_calls(run, cand):
@@ -1348,7 +1346,8 @@ def _lane_calls(run, cand):
         for key in sorted((k for k in parts if _base(k) == base and k not in lanes), key=_order):
             if left & set(coverage.numbers(parts[key]["ranges"])):
                 n = _order(key)[2]
-                out.append(dict(call, part=n, prompt=PART % (c.get("prompt"), n, json.dumps(_part_file(run, key)))))
+                field = "`spec_line`" if c["lane"] == "spec" else "`line`"
+                out.append(dict(call, part=n, prompt=PART % (c.get("prompt"), n, json.dumps(_part_file(run, key)), field)))
     return out
 
 
@@ -1367,8 +1366,8 @@ def _stalled(cand, calls):
     smallest size, or whose scope has no rows and whose call gave no usable reply. A notice, not an end: `calls` still holds the next
     call of the lane."""
     cover, parts = cand.get("coverage", {}), cand.get("parts", {})
-    keys = [(_key(c["lane"], c["shard"]), _key(c["lane"], c["shard"], c["part"])) for c in calls]
-    return {n: {"rows": len(coverage.numbers(cover[n]["open"])), "spans": cover[n]["spans"][:MAX_HIDDEN], "spans_omitted": len(cover[n]["spans"][MAX_HIDDEN:])}
+    keys = [(coverage.key(c["lane"], c["shard"]), coverage.key(c["lane"], c["shard"], c["part"])) for c in calls]
+    return {n: {"rows": len(coverage.numbers(cover[n]["open"])), "spans": cover[n]["spans"][:MAX_ROWS], "spans_omitted": len(cover[n]["spans"][MAX_ROWS:])}
             for n, k in keys if (parts[k]["stalled"] if k in parts else n in cover)}
 
 
@@ -1671,13 +1670,13 @@ def _diff_names(run):
 
 def _same(c):
     """What makes two candidates of one lane the same finding: one id may carry two, which _dedupe folds."""
-    return c["id"], c["title"], c["trigger"], c["line"]
+    return c["id"], c["title"], c["trigger"], c["line"], c.get("spec_line")
 
 
 def _read_lane(text, lane, run, shard=None):
     kept, areas, invalid, complete, answered, declined, rejected, repaired = {}, [], 0, False, [], [], [], 0  # kept: (id, title, trigger, line) -> candidate
     summary = None
-    disp = []
+    disp, sent = [], []
     ctx = _spec_lines(run) if lane == "spec" else _inventory(run) if lane == "sota" else None
     spec_lane = lane == "spec"  # CTX-03: a rejected row of this lane keeps no wire line
     prep = _spec_prep(run, ctx) if lane == "spec" else None  # one ledger read and one hidden-name lookup for both guards (review-code-lfya)
@@ -1764,6 +1763,10 @@ def _read_lane(text, lane, run, shard=None):
         if any(hits.values()):  # CTX-03: the count of the worst field and every field's positions, never its text
             c, check = None, _copy_reason(max(map(len, hits.values())), hits)
         same = c and _same(c)
+        if c:
+            # a lost line may hold the quote as sent, as stored, or as visible (without the marker of a removed span)
+            seen_as = _fid(c["axis"], c["path"], c["category"], _HIDDEN_MARK.sub("", c["quote"]), c["severity"])
+            sent += [(i, c["title"], c["trigger"]) for i in {_lost_id(ln, lane) or c["id"], c["id"], seen_as}]
         if c is None or same in kept:
             if c is None:
                 invalid += 1
@@ -1779,7 +1782,7 @@ def _read_lane(text, lane, run, shard=None):
             kept[same] = dict(c, shard=shard) if shard is not None else c
     return {"candidates": sorted(kept.values(), key=lambda c: c["id"]), "inspected": areas, "complete": complete,
             **({"summary": summary} if summary else {}), "answered": answered, "declined": declined, "dropped": {"invalid": invalid}, "rejected": rejected,
-            "repaired": repaired, "dispositions": disp, "unmatched": unmatched, "claims": claims}
+            "repaired": repaired, "dispositions": disp, "unmatched": unmatched, "claims": claims, "sent": sent}
 
 
 def _reject(run, name, rows):
@@ -1802,7 +1805,7 @@ def ingest(run, text, lane="defects", shard=None, agent=None, part=None):
     """Ingest the reply of one lane call under the run lock; the status dict. Without `text` the reply is the agent's capture; with both,
     `agent` only names the transcript that proves what was read. With neither, the call ended without a reply."""
     with _locked(run):
-        key = _key(lane, shard, part)
+        key = coverage.key(lane, shard, part)
         if agent is not None:
             _bind(run, agent, key)
             if text is None:
@@ -1894,10 +1897,10 @@ def _seen(run, key, given, agent, new, rows):
     """(proof, rows read, rows claimed) of one reply, whose call was given the row ranges `given`. Without a transcript the names in
     `inspected` count, for the rows of this call; the Spec lane has no such list."""
     kind = _planned(run).get(_base(key), {}).get("agent")
-    got = coverage.returned(run, key, agent, kind, rows, given if "+" in key else None) if agent else None
+    got = coverage.returned(run, key, agent, kind, rows, given if coverage.parse(key).part is not None else None) if agent else None
     if got is not None:
         return True, got, []
-    if key.startswith("spec"):
+    if coverage.parse(key).lane == "spec":
         return False, [], given if new["dispositions"] else []
     names = {r.name for r in rows}
     have = {target.shown(a) for a in new["inspected"]} | {
@@ -1929,23 +1932,22 @@ def _next_parts(rows, left, lanes, parts, base):
 def _no_reply():
     """What a call that ended without a reply stores."""
     return {"candidates": [], "inspected": [], "complete": False, "answered": [], "declined": [], "dropped": {"invalid": 0}, "rejected": [], "repaired": 0,
-            "dispositions": [], "unmatched": 0, "claims": []}
+            "dispositions": [], "unmatched": 0, "claims": [], "sent": []}
 
 
 def _ingest(run, text, lane, shard, part=None, agent=None):
     target.load_json(run, "target.json")
     _counts(run)  # refuse a corrupt counters.json before anything is replaced
     if os.path.exists(_replies(run)) or os.path.exists(os.path.join(run, "verdicts.json")):  # it would drop the verdicts
-        raise target.Refuse("late-reply", "verification already started: discard the run to re-ingest a lane")
-    if shard is not None:
-        sh = _plan(run).get("shards")
-        if not any(isinstance(x, dict) and x.get("id") == shard and _int(x["id"]) for x in (sh if isinstance(sh, list) else [])):
-            raise target.Refuse("bad-shard", "--shard is not a shard id of plan.json")
+        raise target.Refuse("late-reply", "verification already started: run `status` and go on from it")
+    planned = _planned(run)
+    if coverage.key(lane, shard) not in planned and (shard is not None or planned):  # without a plan the gate refuses the report
+        raise target.Refuse("bad-shard", "--lane and --shard name no call of plan.json")
     nonce = secrets.token_hex(8)
     cand = target.load_json(run, "candidates.json") if os.path.exists(os.path.join(run, "candidates.json")) else {}
     lanes, parts, cover, state = (x if isinstance(x, dict) else {} for x in map(cand.get, ("lanes", "parts", "coverage", "lane_state")))
     _known(lanes)
-    base, key = _key(lane, shard), _key(lane, shard, part)
+    base, key = coverage.key(lane, shard), coverage.key(lane, shard, part)
     if part is not None and key not in parts:
         raise target.Refuse("bad-part", "--part is not a part of a lane_calls entry of this lane")
     prior = lanes.get(key)
@@ -1957,9 +1959,9 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     given = parts[key]["ranges"] if part is not None else [[1, len(rows)]] if rows else []
     proof, read, claimed = _seen(run, key, given, agent, new, rows)
     new.update(proof=proof, read=read, claimed=claimed)
-    rejected, repaired, disp, unmatched, _ = (new.pop(k) for k in ("rejected", "repaired", "dispositions", "unmatched", "claims"))  # unmatched: a count only, an entry's text may hold spec text or a hidden character
+    rejected, repaired, disp, unmatched, _, sent = (new.pop(k) for k in ("rejected", "repaired", "dispositions", "unmatched", "claims", "sent"))  # unmatched: a count only, an entry's text may hold spec text or a hidden character
     lost = [ln for why, ln, _, _ in rejected if why not in nit.REFUSED]  # the rejected file and the disposition keep a refused nit
-    (ids, found), full = _lost_ids(lost, lane, new["candidates"]), new["complete"]  # of this reply alone: a try recovers only what it carries
+    (ids, found), full = _lost_ids(lost, lane, sent), new["complete"]  # of this reply alone: a try recovers only what it carries
     if prior:  # a try adds to the earlier ones of its call; a repeat stays as first sent
         new = dict(prior, **new)
         new.update({k: prior[k] or new[k] for k in ("proof", "complete")}, candidates=sorted(
@@ -2285,7 +2287,7 @@ def build(run):
 
 
 def _dropped_row(c, reason):
-    """A finding the report leaves out, as listed with those it absorbed: no verdict, SARIF, fix or comment reads it."""
+    """A finding the report leaves out, as listed with those it absorbed: no verdict, SARIF or fix reads it; post.py lists none and uses the IDs, so that an earlier finding is `unknown`, not `fixed`."""
     return dict({"id": c["id"], "path": c["path"], "line": c["line"], "title": c["title"], "severity": c["severity"], "reason": reason},
                 **({"merged_from": c["merged_from"]} if c.get("merged_from") else {}))
 
@@ -2376,7 +2378,7 @@ def _build(run):
     skipped = [s for s in skipped if isinstance(s, dict)] if isinstance(skipped, list) else []
     if label == "No blocking findings" and _defects_skipped(skipped):
         label = "Needs discussion"  # a tier that never ran Defects proves nothing about bugs (review-code-2og)
-    done = sorted({int(n.split("@")[1]) for n in cand.get("lane_state", {}) if "@" in n})
+    done = sorted({coverage.parse(n).shard for n in cand.get("lane_state", {})} - {None})
     sh = plan.get("shards") if isinstance(plan.get("shards"), list) else []
     count = {x["id"]: len(x["files"]) if isinstance(x.get("files"), list) else x.get("files") for x in sh
              if isinstance(x, dict) and _int(x.get("id"))}
@@ -2565,7 +2567,7 @@ def _text(doc):
         nf = "; ".join("not fully seen: %d %s files" % (u["count"], k) for k, u in caps if not u["changed"])
         if nf and rows:
             rows.append("integrity note: " + nf)  # the clean line is not shown, so say it here
-        out += (rows[:MAX_HIDDEN] + (["integrity: +%d more in --format json" % (len(rows) - MAX_HIDDEN)] if len(rows) > MAX_HIDDEN else [])
+        out += (rows[:MAX_ROWS] + (["integrity: +%d more in --format json" % (len(rows) - MAX_ROWS)] if len(rows) > MAX_ROWS else [])
                 if rows else ["integrity: no change to the checkout, index or tool knowledge during the run "
                               "(not seen: submodule worktrees, nested repositories, files flagged assume-unchanged or skip-worktree%s)" % ("; " + nf if nf else "")])
     out += ["findings: %d, unverifiable: %d" % (len(fs), sum(1 for i in doc["unverifiable"] if i["category"] != "sota")),

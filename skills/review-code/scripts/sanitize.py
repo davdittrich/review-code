@@ -302,7 +302,8 @@ def spans(text: str) -> List[_Hit]:
     quoted: Set[int] = set()
     elements = _elements(blanked, 0, len(blanked), quoted)
     closed, certain = certain, lambda a, b: a not in quoted and closed(a, b)  # removal would hide the code under review
-    for a, b, kind in sorted(found + elements):
+    # kept first, then longest: a removed span of the same start would set `last` and drop the kept one around it
+    for a, b, kind in sorted(found + elements, key=lambda x: (x[0], certain(x[0], x[1]), -x[1] if x[1] >= 0 else -full, x[2])):
         kept = not certain(a, b)
         if a < last or kept and a < held.get(kind, 0):
             continue

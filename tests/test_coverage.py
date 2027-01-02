@@ -344,7 +344,7 @@ class Spec(Base):
 
     def test_blocks_are_the_texts_that_need_an_answer(self):
         self.put(SPEC_MD)
-        self.assertEqual(coverage.blocks(self.run_dir), [[11, 12], [13, 13], [14, 15]])
+        self.assertEqual(coverage.blocks(self.run_dir), [[9, 9], [11, 12], [13, 13], [14, 15]])  # line 9 is a heading
 
     def test_each_table_row_and_labelled_line_needs_an_answer(self):  # F3
         for text, want in (
@@ -352,22 +352,52 @@ class Spec(Base):
                 ("ID | Rule\n---|---\nR1 | one\nR2 | two", [[1, 1], [3, 3], [4, 4]]),
                 ("R5: must log\nREQ-9. must close\nAC3) must stop\n**FR-1.2:** must start\n[R7] must end\nRequirement 8: must\n  go on", [[n, n] for n in range(1, 6)] + [[6, 7]]),
                 ("It must log.\nIt must close\nthe file!\n\"Must it stop?\"\nYes", [[1, 1], [2, 3], [4, 4], [5, 5]]),
-                ("The loader (see R5: above) must\nreturn bytes, and version 2\nof the API stays", [[1, 3]])):
+                ("The loader (see R5: above) must\nreturn bytes, and version 2\nof the API stays", [[1, 3]]),
+                ("### R1: must write CSV\nIt must log.", [[1, 1], [2, 2]]),
+                ("It must log\n## Output\nas CSV", [[1, 1], [2, 2], [3, 3]]),
+                ("It must log.[1]\nIt must close.", [[1, 1], [2, 2]]),
+                ("It must log.[^1]\nIt must close.", [[1, 1], [2, 2]]),
+                ("It must log.[^to-do]\nIt must close.", [[1, 1], [2, 2]]),
+                ("<b>It must log.</b>\nIt must close.", [[1, 1], [2, 2]]),
+                ("It must log.<br>\nIt must close.", [[1, 1], [2, 2]]),
+                ('"It must log."[12]</em><br />\nIt must close.', [[1, 1], [2, 2]])):
             with self.subTest(text):
                 self.put("<<<UNTRUSTED-0a0b\n%s\n0a0b>>>\n" % text)
                 self.assertEqual([[a - 1, b - 1] for a, b in coverage.blocks(self.run_dir)], want)
 
     def test_a_long_line_splits_in_linear_time(self):
-        for part in ("_", "*", "a1_", "1-", ". ", ".)", "a", "| ", "1*"):
+        for part in ("_", "*", "a1_", "1-", ". ", ".)", "a", "| ", "1*", ".[", ".<", ".[1]", ".</a", ".<br ", ".[^a", "</a>"):
             self.put("<<<UNTRUSTED-0a0b\n%s\n0a0b>>>\n" % (part * 200000 + "x"))
             start = time.perf_counter()
             coverage.blocks(self.run_dir)
             self.assertLess(time.perf_counter() - start, 2, part)
 
 
+class SpecNamedFile(Base):
+    """A reviewed file may be called like the Spec input: it is no untrusted text (CR-8)."""
+    pin_args = ["inputs"]
+    base_files = {"inputs/spec.md": "plain text\n"}
+    feat_files = {"inputs/spec.md": "plain text\nmore\n"}
+
+    def test_the_scope_file_is_not_fenced(self):
+        self.assertTrue(coverage.render(self.rows, self.all).startswith("=== \"inputs/spec.md\"\n1\t"))
+
+
+class LaneKey(unittest.TestCase):
+    def test_a_key_parses_back_to_its_lane_shard_and_part(self):
+        for k, text in ((("spec", None, None), "spec"), (("defects", 2, None), "defects@2"), (("defects", None, 1), "defects+1"),
+                        (("standards", 12, 3), "standards@12+3")):
+            with self.subTest(text):
+                self.assertEqual((coverage.key(*k), coverage.parse(text)), (text, k))
+
+
 class MatchEdges(unittest.TestCase):
     """What stands beside a match in a tool output is no part of it."""
     PAGE = ["a", "b", "c", "", "e", "f", ""]
+
+    def test_one_returned_line_proves_one_row(self):
+        page = ["a", "b", "foo", "c", "d", "3\tfoo"]  # line 6 reads like the tool output of line 3
+        self.assertEqual(coverage._match(page, ["6\t3\tfoo"]), {6})
 
     def test_a_row_left_out_by_its_numbers_is_not_read(self):
         self.assertEqual(coverage._match(self.PAGE, ["3\tc\n7\t"]), {3})

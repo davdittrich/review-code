@@ -548,6 +548,12 @@ class CertainEndTests(unittest.TestCase):
         self.assertEqual(sanitize.sanitize_prose(text), out)
         return out, recs
 
+    def test_a_kept_span_around_a_removed_comment_is_recorded(self):
+        text = "![<!-- x -->\n\nREQ-9](u)"
+        self.assertEqual([(h.start, h.end, h.kind, h.kept) for h in sanitize.spans(text)],
+                         [(2, 19, "alt-text", True), (2, 12, "comment", False)])
+        self.assertEqual(sanitize.strip_prose(text)[0], "![[hidden-comment removed: 10 chars]\n\nREQ-9](u)")
+
     def test_placeholder_is_unchanged(self):
         for around in ("```\n%s\n```", "run `%s` now", "run %s now"):
             text = "a\n\n" + around % self.PLACEHOLDER + "\n\nREQ-9 must hold\n"
