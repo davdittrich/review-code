@@ -1310,25 +1310,20 @@ def _queue(cands, skip=()):
                   key=lambda c: (SEVERITIES.index(c["severity"]), AXES.index(c["axis"]), c["path"], c["line"], c["id"]))
 
 
-def _key(lane, shard=None, part=None):
-    """The key of one lane call: <lane>, <lane>@N for shard N, and that with +K for its continuation K."""
-    return lane + ("" if shard is None else "@%d" % shard) + ("" if part is None else "+%d" % part)
-
-
 def _base(key):
-    return key.partition("+")[0]
+    return coverage.key(*coverage.parse(key)[:2])
 
 
 def _order(key):
     """(lane, shard or 0, part or 0) of a key."""
-    lane, shard, part = re.fullmatch(r"([a-z]+)(?:@([0-9]+))?(?:\+([0-9]+))?", key).groups()
-    return lane, int(shard or 0), int(part or 0)
+    lane, shard, part = coverage.parse(key)
+    return lane, shard or 0, part or 0
 
 
 def _planned(run):
     """{lane key: call} of plan.json, in its order."""
     calls = _plan(run).get("calls")
-    return {_key(c["lane"], c.get("shard")): c
+    return {coverage.key(c["lane"], c.get("shard")): c
             for c in (calls if isinstance(calls, list) else []) if isinstance(c, dict) and isinstance(c.get("lane"), str)
             and (c.get("shard") is None or _int(c["shard"]))}
 
@@ -1367,7 +1362,7 @@ def _stalled(cand, calls):
     smallest size, or whose scope has no rows and whose call gave no usable reply. A notice, not an end: `calls` still holds the next
     call of the lane."""
     cover, parts = cand.get("coverage", {}), cand.get("parts", {})
-    keys = [(_key(c["lane"], c["shard"]), _key(c["lane"], c["shard"], c["part"])) for c in calls]
+    keys = [(coverage.key(c["lane"], c["shard"]), coverage.key(c["lane"], c["shard"], c["part"])) for c in calls]
     return {n: {"rows": len(coverage.numbers(cover[n]["open"])), "spans": cover[n]["spans"][:MAX_HIDDEN], "spans_omitted": len(cover[n]["spans"][MAX_HIDDEN:])}
             for n, k in keys if (parts[k]["stalled"] if k in parts else n in cover)}
 
@@ -1802,7 +1797,7 @@ def ingest(run, text, lane="defects", shard=None, agent=None, part=None):
     """Ingest the reply of one lane call under the run lock; the status dict. Without `text` the reply is the agent's capture; with both,
     `agent` only names the transcript that proves what was read. With neither, the call ended without a reply."""
     with _locked(run):
-        key = _key(lane, shard, part)
+        key = coverage.key(lane, shard, part)
         if agent is not None:
             _bind(run, agent, key)
             if text is None:
@@ -1894,10 +1889,10 @@ def _seen(run, key, given, agent, new, rows):
     """(proof, rows read, rows claimed) of one reply, whose call was given the row ranges `given`. Without a transcript the names in
     `inspected` count, for the rows of this call; the Spec lane has no such list."""
     kind = _planned(run).get(_base(key), {}).get("agent")
-    got = coverage.returned(run, key, agent, kind, rows, given if "+" in key else None) if agent else None
+    got = coverage.returned(run, key, agent, kind, rows, given if coverage.parse(key).part is not None else None) if agent else None
     if got is not None:
         return True, got, []
-    if key.startswith("spec"):
+    if coverage.parse(key).lane == "spec":
         return False, [], given if new["dispositions"] else []
     names = {r.name for r in rows}
     have = {target.shown(a) for a in new["inspected"]} | {
@@ -1945,7 +1940,7 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     cand = target.load_json(run, "candidates.json") if os.path.exists(os.path.join(run, "candidates.json")) else {}
     lanes, parts, cover, state = (x if isinstance(x, dict) else {} for x in map(cand.get, ("lanes", "parts", "coverage", "lane_state")))
     _known(lanes)
-    base, key = _key(lane, shard), _key(lane, shard, part)
+    base, key = coverage.key(lane, shard), coverage.key(lane, shard, part)
     if part is not None and key not in parts:
         raise target.Refuse("bad-part", "--part is not a part of a lane_calls entry of this lane")
     prior = lanes.get(key)
@@ -2376,7 +2371,7 @@ def _build(run):
     skipped = [s for s in skipped if isinstance(s, dict)] if isinstance(skipped, list) else []
     if label == "No blocking findings" and _defects_skipped(skipped):
         label = "Needs discussion"  # a tier that never ran Defects proves nothing about bugs (review-code-2og)
-    done = sorted({int(n.split("@")[1]) for n in cand.get("lane_state", {}) if "@" in n})
+    done = sorted({coverage.parse(n).shard for n in cand.get("lane_state", {})} - {None})
     sh = plan.get("shards") if isinstance(plan.get("shards"), list) else []
     count = {x["id"]: len(x["files"]) if isinstance(x.get("files"), list) else x.get("files") for x in sh
              if isinstance(x, dict) and _int(x.get("id"))}

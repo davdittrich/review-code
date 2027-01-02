@@ -372,6 +372,14 @@ class Spec(Base):
             self.assertLess(time.perf_counter() - start, 2, part)
 
 
+class LaneKey(unittest.TestCase):
+    def test_a_key_parses_back_to_its_lane_shard_and_part(self):
+        for k, text in ((("spec", None, None), "spec"), (("defects", 2, None), "defects@2"), (("defects", None, 1), "defects+1"),
+                        (("standards", 12, 3), "standards@12+3")):
+            with self.subTest(text):
+                self.assertEqual((coverage.key(*k), coverage.parse(text)), (text, k))
+
+
 class MatchEdges(unittest.TestCase):
     """What stands beside a match in a tool output is no part of it."""
     PAGE = ["a", "b", "c", "", "e", "f", ""]

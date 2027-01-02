@@ -29,7 +29,7 @@ import json
 import os
 import re
 import secrets
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import capture
 import ledger
@@ -48,6 +48,22 @@ class Row(NamedTuple):
     text: str  # a diff row keeps its sign
     at: int = 0  # the line of change.diff or inputs/spec.md that holds the row
     old: bool = False  # a removed line of a diff
+
+
+class Key(NamedTuple):
+    lane: str
+    shard: Optional[int] = None
+    part: Optional[int] = None
+
+
+def key(lane, shard=None, part=None):
+    """The key of one lane call: <lane>, <lane>@N for shard N, and that with +K for its continuation K."""
+    return lane + ("" if shard is None else "@%d" % shard) + ("" if part is None else "+%d" % part)
+
+
+def parse(key):
+    lane, shard, part = re.fullmatch(r"([a-z]+)(?:@([0-9]+))?(?:\+([0-9]+))?", key).groups()
+    return Key(lane, shard and int(shard), part and int(part))
 
 
 def _pieces(text):
@@ -96,8 +112,8 @@ ROW = """A row is `<line><TAB><text>` under the `=== "<file>"` of its file. In a
 
 def _home(run, key):
     """(lane, the run directory of its shard)"""
-    lane, _, shard = key.partition("+")[0].partition("@")
-    return lane, os.path.join(run, "shards", shard) if shard else run
+    k = parse(key)
+    return k.lane, run if k.shard is None else os.path.join(run, "shards", str(k.shard))
 
 
 def _lines(*path):
