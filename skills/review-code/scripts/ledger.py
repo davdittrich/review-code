@@ -1171,8 +1171,8 @@ def block(text: str, nonce: str) -> str:
 
 # group 1 keeps the number that opens a list item or heading; the rest is a stop with its footnote marks and tags
 _SENTENCE = re.compile(r"(?m)^([ \t]*(?:(?:#{1,6}|[-*+>])[ \t]+)?(?:[^\W\d_]{0,2}\d{1,3}|[^\W\d_]|[ivx]{2,4})[.)][ \t]+)"
-                       r"|(?:(?<!\.[^\W\d])[.!?][\"')\]*_`”’»]*(?:\[\^?\d+\]|</[A-Za-z][\w-]*>)*(?:<br[ \t]*/?>|(?=[ \t]))"
-                       r"|[。！？][”’»」』]*(?:\[\^?\d+\]|</[A-Za-z][\w-]*>)*(?:<br[ \t]*/?>)?)[ \t]*(?=[^\s|])")
+                       r"|(?:(?<!\.[^\W\d])[.!?][\"')\]*_`”’»]*(?:\[(?:\d+|\^[\w-]+)\]|</[A-Za-z][\w-]*>)*(?:<br[ \t]*/?>|(?=[ \t]))"
+                       r"|[。！？][”’»」』]*(?:\[(?:\d+|\^[\w-]+)\]|</[A-Za-z][\w-]*>)*(?:<br[ \t]*/?>)?)[ \t]*(?=[^\s|])")
 
 
 def _sentences(text: str) -> str:

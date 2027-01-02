@@ -1228,7 +1228,7 @@ class Spec(Base):
                  ("Use it, e.g. here.", "Use it, e.g. here."),
                  ("| a. | b. |", "| a. | b. |"),
                  ("必须记录。必须关闭。", "必须记录。\n必须关闭。")]
-        cases += [("It must log.%s It must close." % tail, "It must log.%s\nIt must close." % tail) for tail in ("[1]", "[^1]")]
+        cases += [("It must log.%s It must close." % tail, "It must log.%s\nIt must close." % tail) for tail in ("[1]", "[^1]", "[^note]")]
         cases += [("<b>It must log.</b> It must close.", "<b>It must log.</b>\nIt must close."),
                   ("It must log.<br>It must close.", "It must log.<br>\nIt must close.")]
         self.base({"README.md": "r\n", "s.md": "".join(text + "\n\n" for text, _ in cases)})
