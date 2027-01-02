@@ -111,7 +111,10 @@ class Repo(Base):
         (c,) = st["lane_calls"]
         self.assertEqual({k: c[k] for k in ("lane", "shard", "part", "agent", "model", "effort")},
                          {"lane": "defects", "shard": None, "part": 1, "agent": planned["agent"], "model": planned["model"], "effort": planned["effort"]})
-        self.assertTrue(c["prompt"].startswith(planned["prompt"] + "\nPart 1: read all of "))
+        self.assertTrue(c["prompt"].startswith(planned["prompt"] + "\nPart 1: this call has its own scope file, "))
+        with open(os.path.join(self.run_dir, "inputs", "defects.md"), encoding="utf-8") as fh:
+            for text in (c["prompt"], fh.read()):  # one text says how to read a scope file and its rows
+                self.assertEqual((text.count(coverage.READ), text.count(coverage.ROW % "`line`")), (1, 1), text)
         self.assertEqual((st["blocked"], st["verify_calls"], st["lane_state"]["defects"]), ("coverage-open", [], "incomplete"))
         self.assertIsInstance(st["wave_size"], int)
         self.assertEqual(self.reply(c, self.text(c))["lanes"]["defects"], "complete")
@@ -561,6 +564,8 @@ class Spec(Base):
     def test_spec_continuation_keeps_line_numbers(self):
         self.answer(self.call, self.other)
         (c,) = self.calls()
+        self.assertEqual((c["prompt"].count(coverage.READ), c["prompt"].count(coverage.ROW % "`spec_line`")), (1, 1), c["prompt"])
+        self.assertEqual(self.input.count(coverage.READ), 1)
         rows = self.text(c).split("\n")
         nonce = rows[1][len("<<<UNTRUSTED-"):]
         self.assertEqual(rows[1:], ["<<<UNTRUSTED-" + nonce, '=== "inputs/spec.md"', "%d\t- It must close the file." % self.at["close"], nonce + ">>>", ""])

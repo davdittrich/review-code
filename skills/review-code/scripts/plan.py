@@ -253,11 +253,10 @@ def _put_nav(path, hint):
     target.write_private(path, text + ("\n\nNavigation preference: " + hint if hint else "") + "\n")
 
 
-SCOPE = """Scope file: %s (%d lines). Read all of it, to its last line, with numbered reads (Read, or ctx_read mode `lines:N-M`), in as many slices as it takes.
-"""
-SCOPE_TREE = SCOPE + """A row is `<line><TAB><text>` under the `=== "<file>"` of its file. In a finding, `line` is that number inside the row, not the number that the tool adds."""
-SCOPE_DIFF = SCOPE + """In a finding, `line` is counted from the hunk header, not the number that the tool adds."""
-SCOPE_SPEC = """Scope file: this file. Read all of it, to its last line, with numbered reads (Read, or ctx_read mode `lines:N-M`), in as many slices as it takes.
+SCOPE = "Scope file: %s (%d lines). " + coverage.READ + "\n"
+SCOPE_TREE = SCOPE + coverage.ROW % "`line`"
+SCOPE_DIFF = SCOPE + "In a finding, `line` is counted from the hunk header, not the number that the tool adds."
+SCOPE_SPEC = "Scope file: this file. " + coverage.READ + """
 `spec_line` is the number that the tool adds here. In a finding, `line` is a line of the reviewed file."""
 NIT_MODE = """The lane may also report `nit` findings, of two kinds.
 - A rule nit: category `convention`, severity `nit`, with `rule` and `rule_source` exactly as for a convention finding.

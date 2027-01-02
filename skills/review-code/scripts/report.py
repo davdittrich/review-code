@@ -1333,8 +1333,7 @@ def _planned(run):
             and (c.get("shard") is None or _int(c["shard"]))}
 
 
-PART = """%s
-Part %d: read all of %s, to its last line, with numbered reads, in place of the scope file that the input names. It holds the rows that this lane has not covered yet. Report on these rows only. A row is `<line><TAB><text>` under the `=== "<file>"` of its file: in a finding, `line` is that number inside the row, not the number that the tool adds (for rows of inputs/spec.md it is `spec_line`)."""
+PART = "%s\nPart %d: this call has its own scope file, %s, in place of the one that the input names. It holds the rows that this lane has not covered yet: report on these rows only. " + coverage.READ + " " + coverage.ROW
 
 
 def _lane_calls(run, cand):
@@ -1348,7 +1347,8 @@ def _lane_calls(run, cand):
         for key in sorted((k for k in parts if _base(k) == base and k not in lanes), key=_order):
             if left & set(coverage.numbers(parts[key]["ranges"])):
                 n = _order(key)[2]
-                out.append(dict(call, part=n, prompt=PART % (c.get("prompt"), n, json.dumps(_part_file(run, key)))))
+                field = "`spec_line`" if c["lane"] == "spec" else "`line`"
+                out.append(dict(call, part=n, prompt=PART % (c.get("prompt"), n, json.dumps(_part_file(run, key)), field)))
     return out
 
 

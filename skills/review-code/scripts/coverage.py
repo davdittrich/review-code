@@ -90,6 +90,10 @@ def files(tj, blobs):
         yield p, rows, None if rows else why
 
 
+READ = "Read all of it, to its last line, with numbered reads (Read, or ctx_read mode `lines:N-M`), in as many slices as it takes."
+ROW = """A row is `<line><TAB><text>` under the `=== "<file>"` of its file. In a finding, %s is that number inside the row, not the number that the tool adds."""
+
+
 def _home(run, key):
     """(lane, the run directory of its shard)"""
     lane, _, shard = key.partition("+")[0].partition("@")
