@@ -114,11 +114,31 @@ class GateMutations(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-standards-tools", out)
 
-    def test_gate_requires_all_six_agents(self):
+    def test_gate_requires_the_spec_verifier(self):
         os.remove(os.path.join(self.tree, SOURCES, "spec-verifier.md"))
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL - agent-spec-verifier-tools", out)
+
+    def test_gate_lists_a_tracked_symlink(self):
+        os.symlink("README.md", os.path.join(self.tree, "CLAUDE.md"))
+        rc, out = self.gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL - hygiene-tracked: tracked: CLAUDE.md", out)
+
+    def test_an_unmerged_index_fails_the_export_instead_of_checking_head(self):
+        def git(*a, data=None):
+            return subprocess.run(["git", "-C", self.tree, "-c", "user.name=t", "-c", "user.email=t@t", *a], input=data, stdout=subprocess.PIPE, check=True).stdout
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+        blob = git("rev-parse", "HEAD:README.md").decode().strip()
+        git("update-index", "--index-info", data="".join("%s %s %d\tREADME.md\n" % ("100644", blob, n) for n in (1, 2, 3)).encode())
+        gate = shutil.copy(SCRIPT, os.path.join(self.tree, "scripts", "check-package.sh"))  # the working copy, like gate()
+        p = subprocess.run(["sh", gate], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env=dict(os.environ, PATH=self.stub + os.pathsep + os.environ["PATH"]), timeout=GATE_TIMEOUT)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(b"FAIL - export: git stash create failed", p.stdout)
 
     def test_gate_rejects_write_on_fixer(self):  # FIX-04: the fixer holds no native Write
         self.mutate_agent("fixer", "tools: Read, Edit, Grep, Glob", "tools: Read, Edit, Grep, Glob, Write")

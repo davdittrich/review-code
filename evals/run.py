@@ -283,7 +283,7 @@ def meta_warnings(base):
 # ---- ADAPTER: the only code that touches the live `claude` CLI (all of it UNVERIFIED, see README) --------
 
 def run_claude(repo, plugin, case, lean):
-    """Run one headless review in repo; returns (text, cost_usd or None). Raises on a failed or unparsable call."""
+    """Run one headless review in repo; returns (text, cost_usd or None). Raises on a failed call."""
     flags = "--json --own" + (" --lean" if lean else "")
     prompt = ("%s Use the review-code skill on the last commit (HEAD~1..HEAD) with %s. "
               "Reply with the JSON review document it prints and nothing else." % (case["prompt"], flags))
@@ -449,6 +449,9 @@ def main(argv=None):
         return 1 if bad else 0
     lane = "standards" if a.cheap else None
     names = [n for n, c in cases.items() if not lane or not c.get("defects") or any(d["lane"] == lane for d in c["defects"])]
+    if not names:
+        print("no case with a %s defect" % lane, file=sys.stderr)
+        return 2
     base = load_baseline()
     for w in meta_warnings(base):
         print("warning: " + w, file=sys.stderr)

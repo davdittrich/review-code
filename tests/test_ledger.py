@@ -292,7 +292,7 @@ class Categories(Base):
         self.assertEqual((rc, json.loads(buf.getvalue())["label"]), (0, "triage"))
 
     def test_ledger_cli_rejects_extra_or_malformed_args(self):
-        # WR-02: anything but `build --run DIR [--spec PATH]` is a usage refusal
+        # WR-02: a malformed argv is a usage refusal
         for argv in (["build", "--run", "R", "--spec", "x", "extra"], ["build", "--run", "R", "--spec"],
                      ["build", "--run", "R", "--found", "x"], ["build", "--run", "R", "--found"],
                      ["build", "--run", "R", "extra"], ["build", "--run", "R", "--bogus", "x"]):
@@ -479,7 +479,7 @@ class NitConventions(Base):
 
 class Conventions(Base):
     def test_conventions_base_only(self):
-        base = self.base({"CLAUDE.md": "base rule\n", "src/a.py": "pass\n"})
+        self.base({"CLAUDE.md": "base rule\n", "src/a.py": "pass\n"})
         self.branch({"CLAUDE.md": "head rule INJECT-RULE\n", "REVIEW.md": "INJECT-RULE review\n"})
         _, led = self.build()
         with open(os.path.join(self.run_dir, "conventions", "CLAUDE.md"), "rb") as fh:
@@ -494,7 +494,6 @@ class Conventions(Base):
             for n in names:
                 with open(os.path.join(root, n), "rb") as fh:
                     self.assertNotIn(b"INJECT-RULE", fh.read())
-        self.assertTrue(base)
 
     def _fresh(self, name):
         """A new repo and run dir inside the same isolated environment (no second setUp)."""
@@ -974,7 +973,6 @@ class Tree(Base):
         ledger.build(self.run_dir)
         self.assertIn({"path": "p.fifo", "reason": "special"}, self.load()["tree"]["skipped"])
 
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
     def test_tree_hidden_text_in_place_is_scanned(self):
         self.base({"a.md": "x\n"})
         with open(os.path.join(self.repo, "a.md"), "w", encoding="utf-8") as fh:
@@ -2369,6 +2367,7 @@ class GitProcessCount(Base):
             self.assertEqual(sum(s["refs"] for s in led["symbols"]), nsym)
             sizes.append((Counted.n, max(len(h) for h in hits)))
         for calls, nhits in sizes:
+            self.assertGreater(calls, 0)  # the counting wrapper saw the regex
             self.assertLessEqual(calls, nhits)  # at most one pass per hit, whatever the symbol count
 
     def test_commit_messages_equal_one_log_per_commit_in_the_given_order(self):

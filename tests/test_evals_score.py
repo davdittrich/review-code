@@ -112,9 +112,6 @@ class Score(unittest.TestCase):
 
 class Gate(unittest.TestCase):
     def test_worked_numbers(self):
-        # p0 = (7+1)/(8+2... ) -> choose hits_base/n_base giving p0 = 0.8: hits 3, n 3 -> 4/5
-        p0 = (3 + 1) / (3 + 2)
-        self.assertAlmostEqual(p0, 0.8)
         p = [ev.gate_p(h, 3, 3, 3) for h in (0, 1, 2, 3)]
         self.assertAlmostEqual(p[0], 0.008)
         self.assertAlmostEqual(p[1], 0.104)
@@ -230,13 +227,20 @@ class Driver(unittest.TestCase):
             self.assertIn("slice-off-by-one=1/1", out.getvalue())
             self.assertEqual(ev.score(ev.extract_doc("garbled"), case), None)
 
+    def test_cheap_with_no_standards_case_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(ev, "run_cases") as paid:
+            rc = ev.main(["--cheap", "--case", "enum-fix-stale-test", "--yes"])
+        self.assertEqual((rc, paid.called), (2, False))
+        self.assertIn("no case with a standards defect", err.getvalue())
+
     def test_noninteractive_needs_yes(self):
         if shutil.which("claude") is None:
             self.skipTest("claude absent: the earlier guard answers first")
-        # stdin of the test runner is not a tty; the guard must stop before any paid call
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            rc = ev.main(["--case", "clean-diff-negative", "--runs", "1"]) if not os.isatty(0) else 2
-        self.assertEqual(rc, 2)
+        with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(ev, "run_cases") as paid, \
+                mock.patch.object(sys, "stdin", io.StringIO()):
+            rc = ev.main(["--case", "clean-diff-negative", "--runs", "1"])
+        self.assertEqual((rc, paid.called), (2, False))
+        self.assertIn("pass --yes", err.getvalue())
 
 
 class Paid(unittest.TestCase):

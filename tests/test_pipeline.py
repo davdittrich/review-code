@@ -392,10 +392,6 @@ class Tracer(Fixture):
                 ast.parse(fh.read(), filename=f, feature_version=(3, 9))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HostileUserConfig(unittest.TestCase):
     """A hostile global git config changes no output, and no hook or fsmonitor program runs (SC5)."""
 
@@ -445,3 +441,7 @@ class HostileUserConfig(unittest.TestCase):
                         with open(os.path.join(run, "ledger.json"), encoding="utf-8") as fh:
                             self.assertIn("src/use.py", [e["file"] for e in json.load(fh)["callers"]])
                     self.assertFalse(os.path.exists(ran), "a hook or fsmonitor program ran")
+
+
+if __name__ == "__main__":
+    unittest.main()

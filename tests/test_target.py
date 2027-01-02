@@ -637,6 +637,7 @@ class TestRunDirPruning(Local):
         for write in (target.write_private, lambda p, t: target.write_atomic(p, t.encode())):
             run = self.mk("review-code.TOUCH1", target.RETENTION_DAYS + 1)
             os.makedirs(os.path.join(run, "post"))
+            os.utime(run, (time.time() - (target.RETENTION_DAYS + 1) * 86400,) * 2)  # the new folder made the run look fresh
             write(os.path.join(run, "post", "result.json"), "{}")
             with gitfix.isolated(self.tmp):  # _prune also sweeps the per-user captures directory
                 target._prune(os.path.dirname(run))
