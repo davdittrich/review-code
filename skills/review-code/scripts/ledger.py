@@ -53,7 +53,8 @@ STDOUT_KEYS = {"status", "difference", "reason", "detail", "run", "label", "spec
 _ROLES = ("OWNER", "MEMBER", "COLLABORATOR")  # a comment by any other role is no spec: anyone may write one
 _ISSUE = re.compile(r"(?<![\w/&])#([0-9]{1,9})\b")  # nine digits at most: int() of a longer run is attacker-sized
 _MR_REF = re.compile(r"(?<![\w/&])!([0-9]{1,9})\b")
-_HOST = r"[A-Za-z0-9][\w.-]*"
+_HOST = r"[A-Za-z0-9][\w.-]*(?::[0-9]{1,5})?"
+_GL_XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][\w.-]*(?:/[\w.-]+)+)#([0-9]{1,9})\b")
 _XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
 _FILE_EXT = re.compile(r"\.(?:py|js|ts|tsx|jsx|md|rst|txt|go|rs|java|c|h|cpp|rb|php|json|ya?ml|toml|sh|cfg|ini|html|css)\Z", re.I)
 _GH_URL = re.compile(r"https?://(%s)/([\w.-]+/[\w.-]+)/issues/([0-9]{1,9})\b" % _HOST)
@@ -925,7 +926,7 @@ def _xrefs(prose: List[str], tool: str, host: str) -> List[tuple]:
     at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
     seen, out = set(), []
     for t in prose:
-        hits = [(m.start(), tool, at + m.group(1), m.group(2)) for m in _XREF.finditer(t)
+        hits = [(m.start(), tool, at + m.group(1), m.group(2)) for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t)
                 if not _FILE_EXT.search(m.group(1))]  # src/app.py#12 is a file and a line, not a repository
         for m in _GH_URL.finditer(t):
             h = _host(m.group(1))

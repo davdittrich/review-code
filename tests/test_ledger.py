@@ -2376,3 +2376,22 @@ class GitProcessCount(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CrossRepoReferenceRegression(unittest.TestCase):
+    def test_ports_subgroups_and_case(self):
+        refs = ledger._xrefs([
+            "https://git.example.com:8443/g/sub/p/-/issues/3 "
+            "g/sub/p#3 https://GIT.example.com:8443/G/Sub/P/-/issues/3"
+        ], "glab", "git.example.com:8443")
+        self.assertEqual(len(refs), 1)
+        self.assertEqual(refs[0][:3], ("glab", "git.example.com:8443/g/sub/p", "3"))
+
+    def test_github_enterprise_port_and_file_fragments(self):
+        refs = ledger._xrefs([
+            "https://ghe.example.com:8443/O/R/issues/3 "
+            "https://ghe.example.com:8443/o/r/issues/3 "
+            "docs/a/b.md#3 src/app.py#12"
+        ], "gh", "github.com")
+        self.assertEqual(len(refs), 1)
+        self.assertEqual(refs[0][:3], ("gh", "ghe.example.com:8443/O/R", "3"))
