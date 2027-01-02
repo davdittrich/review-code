@@ -2389,5 +2389,57 @@ class GitProcessCount(Base):
         self.assertEqual(ledger._commit_messages(self.repo, []), ([], []))
 
 
+class OneRegex(Base):
+    def test_one_regex_finds_what_a_fixed_string_word_grep_finds(self):
+        self.base({"a.txt": "a.tsx a\nx_a\na.ts b\n.env\nx.env\nf(x)[0]{1}\n$v|w^ \\d\nna\u00efve \u00fca\n*a*\nA\nb a+c\n",
+                   "b.txt": b"\xffa\xff\n\xff_a\na\r\n"})
+        pats = ["a", "a.ts", "a.tsx", ".env", "f(x)[0]{1}", "$v|w^", "\\d", "na\u00efve", "*a*", "a+c", "?", "", "b\nA"]
+        want = target.git_bytes(["grep", "-z", "-a", "-n", "-w", "-F"] + [w for p in pats if p for w in ("-e", p)] + ["HEAD", "--"],
+                                self.repo, check=False, env={"LC_ALL": "C"})
+        real, calls = target._run, []
+
+        def spy(args, *a, **k):
+            r = real(args, *a, **k)
+            calls.append((list(args), r[1]))
+            return r
+
+        with mock.patch.object(target, "_run", spy):
+            hits = ledger._grep(self.repo, "HEAD", pats)
+        (args, raw), = [c for c in calls if "grep" in c[0]]
+        self.assertEqual(raw, want)
+        self.assertEqual((args.count("-e"), args.count("-f")), (0, 1))  # one -e per pattern made git 50 times slower
+        self.assertGreater(len(hits), 8)
+
+    def test_long_names_pass_the_argument_limit(self):
+        names = ["n%d_%s" % (i, "x" * 3500) for i in range(40)]
+        self.base({"a.txt": "\n".join(names) + "\n"})
+        self.assertEqual(len(ledger._grep(self.repo, "HEAD", names)), 40)
+
+
+class Child(Base):
+    def test_bd_child_ticket_in_a_commit_message_is_looked_up_whole(self):
+        self.base({"README.md": "r\n"})
+        self.g("checkout", "-q", "-b", "wip")
+        sha = gitfix.commit(self.repo, {"src/a.py": "a = 1\n"}, "feat: a (repo-ab1.7)\n\nSee repo-cd2.")
+        with mock.patch.object(ledger, "_bd_show", return_value=("T", [])) as bd:
+            self.build(commits=[sha])
+        self.assertEqual([c[0][1] for c in bd.call_args_list], ["repo-ab1.7", "repo-cd2"])
+
+
+class BdHome(Base):
+    def test_bd_ticket_of_a_linked_worktree_is_looked_up_in_the_main_checkout(self):
+        self.base({"README.md": "r\n"})
+        os.makedirs(os.path.join(self.repo, ".beads"))  # untracked: only the main checkout holds it
+        wt = os.path.join(self.tmp, "other-name")
+        self.g("worktree", "add", "-q", "-b", "wip", wt)
+        sha = gitfix.commit(wt, {"src/a.py": "a = 1\n"}, "feat: a (repo-ab1)")
+        head, mb = gitfix.run(["git", "rev-parse", "HEAD"], wt).strip(), self.g("rev-parse", "main")
+        write_target(self.run_dir, wt, "branch", mb, head, mb, ["src/a.py"], commits=[sha])
+        with mock.patch.object(target, "bd_json", return_value={"title": "TICKET-TEXT"}) as bd:
+            ledger.build(self.run_dir, None, (), False)
+        self.assertEqual(bd.call_args_list, [mock.call(["show", "repo-ab1", "--json"], self.repo)])
+        self.assertEqual(self.load()["spec"]["sources"], [{"kind": "ticket", "ref": "repo-ab1", "fetched": True}])
+
+
 if __name__ == "__main__":
     unittest.main()

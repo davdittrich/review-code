@@ -9,7 +9,7 @@ never repaired.
 A line that lost its outer or only its opening bracket is read as if it had it; an inspected or summary line short of its final
 closers is closed and counts as `repaired`.
 
-Gate: every rejected line is kept as `<reason> <line>` (a spec-axis line: `<reason> index <i>`, <i> its place among the reply's wire lines as in `dispositions[].index`) in <run>/rejected/<lane or batch>.txt (batch-K, serial), replaced by a
+Gate: every rejected line is kept as `<reason> <line>` (a spec-axis line: `<reason> index <i>`, <i> its place among the reply's wire lines, marked ones last, as in `dispositions[].index`) in <run>/rejected/<lane or batch>.txt (batch-K, serial), replaced by a
 re-ingest of the same lane or batch. A lane line's reason is `invalid-json[:bad-escape]`, `retired-object-form`, or
 `failed-validation:<check>` (see REASONS; the two copy checks end in `:N:field=a-b`, a word count and positions). `status` shows rejected, rejected_total and no_verdict; `render` shows a Warning
 section and does not go above Needs discussion while either is nonzero.
@@ -75,7 +75,7 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
   Item keys (a finding also carries impact, the verifier's reason): id, path, line, end_line, severity (blocking|required|suggestion|nit|noted), category, title, trigger,
   quote, evidence[{path, line, quote}], evidence_class, score, verified, origin (introduced|pre-existing|
   existing), fix, reason, axis (defects|standards|spec), source_lane (the --lane of the ingest, never model output). A file name that holds a hidden character stays raw in findings[].path and evidence[].path (a machine key); the text report and hidden_content show it escaped.
-Document also: not_run[] (closed words: a lane name with optional @shard, `shard N`, `repro`, `serial`; from plan skipped[] entries, lanes not complete, serial mode, and repro when trust is not own or a finding has no repro outcome while the ledger lists tests or config).
+Document also: not_run[] (closed words: a lane name with optional @shard, `repro`, `serial`; from plan skipped[] entries, lanes not complete, serial mode, and repro when trust is not own or a finding has no repro outcome while the ledger lists tests or config).
 A Standards `convention` item also carries rule and rule_source. A `nit` item (only under --nit; plan.json nit) also carries basis (rule|norm for Standards, evidence for Defects and Spec: its category); a norm item carries norm_for, norm_against, norm_glob and norm{for, against, total}, counted by the skill over the pinned tree. The document carries nit (the nit count) only under --nit. Only under plan.json sweep (true), a finding whose first quoted line (8 characters or more) also occurs in the pinned tree outside the diff carries same_class [{path, line, text}] (5 at most, sorted) and same_class_omitted (the rest), found by git grep -F at report time; no verdict reads them. Under --strict (plan.json strict, not serial) it also carries strict (true) and inferred (the count of class-inferred findings). skipped[] lists what plan.json left out.
 Coverage: the rows a lane must read are those of coverage.scope. A row is read when the transcript of --agent shows that a tool
 returned it. Without a transcript, a row is claimed when `inspected` names its file, in the Defects and Standards lanes; a Spec
@@ -88,8 +88,7 @@ not_reviewed[{path, reason}] (files without text, and the ones left out at intak
 folded into a same-axis neighbour or one with the same id; a lane line is `duplicate` only when its id, title, trigger, line and spec_line repeat an accepted one), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried; of two findings on one quote, a retry with one recovers one), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
 every non-SOTA candidate; spec_ids holds the Spec candidates for review-code:spec-verifier; SOTA candidates are in
 neither), dropped, handoff, lanes, merged, repaired, rejected
-[{lane, index (1-based row of that lane's rejected file), check}], never the wire line. A candidates.json from before
-gh#73 may list capped_ids: those render as unverifiable with reason verifier-cap and reach no verifier.
+[{lane, index (1-based row of that lane's rejected file), check}], never the wire line.
 
 Spec lane: a line cites inputs/spec.md by `spec_line` only, kept when that line lies strictly inside an
 UNTRUSTED block. A spec-lane title, trigger, fix or declined why, or a spec verdict reason, that holds SPEC_RUN
@@ -256,17 +255,6 @@ def _copy_reason(n, hits):
         if runs:
             at.append("%s=%s" % (field, ",".join("%d-%d" % tuple(r) for r in runs)))
     return "copied-from-spec:%d:%s" % (n, ";".join(at))
-
-
-def _shard_skip(x):
-    """True for a legacy plan's skipped shard, spelled 'shard N'; one predicate for the all-clear guard and the text report."""
-    return str(x.get("what", "")).startswith("shard ")
-
-
-def _defects_skipped(skipped):
-    """True when the plan left the Defects lane out, or a shard of it (a legacy plan's shard cap): a run with an unreviewed part proves
-    nothing about bugs."""
-    return any(x.get("what") == "defects" or _shard_skip(x) for x in skipped)
 
 
 def _did(x):
@@ -574,14 +562,19 @@ def _cited(pin, path, line, end, quote):
 _NAME = r"[`'\"]?([\w][\w./+-]*)[`'\"]?"
 # shortcut: a fixed English word list; a claim worded otherwise is not caught and is verified as before; no symbol word (undefined, not defined, name, function ...): a symbol that shares a pinned file's name is no missing file
 _GONE = r"(?:is |are |was )?(?:missing|absent|not found|nonexistent|non-existent|does not exist|doesn't exist)"
-_MISSING = re.compile(r"%s\s+%s(?=\s*(?:$|[.,;:)!]|(?:from|in|at|on|here|there)\b))|(?:missing|absent|undefined|nonexistent|"
-                      r"non-existent|no such)\s+(?:file|module|path)\s+%s(?=$|[\s.,;:)!])"
-                      % (_NAME, _GONE, _NAME), re.I)
+_END = r"\s*(?:$|[.,;:)!](?!\w))"
+_ART = r"(?:(?:the|this|its|our)\s+)?(?:(?:source|working|current|main)\s+)?"
+# the places that mean "this tree has no such file"; any other place ("from the manifest", "in the sdist") names what lacks the entry,
+# and the claim goes to the verifier. The last four count for a name with a "/" only (_SYMBOL_TAIL)
+_PLACE = (r"\s+(?:here|there|(?:from|in|at|on)\s+" + _ART + r"(?:repo|repository|tree|checkout|project|codebase|branch|commit|disk|HEAD|"
+          r"imports?|scope|namespace|module)(?:\s+root)?)(?:\s*(?:$|[.,;:)!?](?!\w)|-+(?!\w)|[\u2013\u2014])|\s+(?:\(|(?:and|so|but)\b))")
+_MISSING = re.compile(r"%s\s+%s(?=%s|%s)|(?:missing|absent|undefined|nonexistent|non-existent|no such)\s+(?:file|module|path)\s+%s"
+                      r"(?=%s|%s|\s+(?!\s|(?:from|in|at|on)\b))" % (_NAME, _GONE, _END, _PLACE, _NAME, _END, _PLACE), re.I)
 
 
-# a name "missing from the imports/scope/namespace/module" is a symbol claim unless it holds a "/"; any other tail stays a file claim;
+# a name "missing from the imports/scope/namespace/module" is a symbol claim unless it holds a "/";
 # shortcut: a slashless file name with this tail ("config.yaml is missing from the module") also stays a finding, left to the verifier
-_SYMBOL_TAIL = re.compile(r"\s*(?:from|in)\s+(?:the\s+|this\s+|its\s+)?(?:imports?|scope|namespace|module)\b", re.I)
+_SYMBOL_TAIL = re.compile(r"\s*(?:from|in)\s+" + _ART + r"(?:imports?|scope|namespace|module)\b", re.I)
 # a name after a preposition ("error handling in x.py is missing", "test for x.py") is where the missing thing lives, not the
 # subject; shortcut: a file claim worded so ("the file at x.py is missing") stays a finding, left to the verifier
 _OBJECT = re.compile(r"\b(?:in|of|for|to|from|within|inside|into|on|at|by|with|under)\s+(?:the\s+|this\s+|its\s+|an?\s+)?$", re.I)
@@ -812,10 +805,33 @@ def _parse(ln, load):
 
 _INSPECTED = re.compile(r'\s*\[\s*\[\s*"(?:inspected|summary)"')  # a lane's attestation or summary line: the only lines _parse closes
 _WIRE = re.compile(r'\s*(\{|\[\s*[\["])')  # the start of a wire line; any other line of a reply is prose
+# List, quote or code marks before a wire line. Only three openings count, so one quoted pair or object stays prose:
+# `[["key"`, `["inspected"` or `["summary"`, and `["key", value], [` (the dropped outer bracket).
+_KEY = '"(?:%s)"' % "|".join(sorted(KEYS))
+_MARK = re.compile(r'(?:[\s>*+`-]|[0-9]{1,9}[.)]|json)+(?=\[\s*(?:\[\s*%(key)s\s*[,:]|"(?:inspected|summary)"\s*[,:]|'
+                   r'%(key)s\s*,(?:\s*"(?:[^"\\]|\\.)*"\s*|[^\]\["]*)\]\s*,\s*\[))' % {"key": _KEY})
 _MARKED = re.compile(r"copied-from-spec" + _COPY_TAIL + r"|bad-type|invalid-json(?::bad-escape)?|retired-object-form|other-batch|unknown-id|duplicate")  # reasons a stored marker may carry
 
 
 _KEPT = ("other-batch", "unknown-id", "duplicate")  # verdict lines dropped before the copy guard: no rejected row, so no spec check
+
+
+def _wires(text):
+    """The wire lines of a reply, the unmarked ones first, then those behind a Markdown mark (`- `, `1. `, `> `, `+`,
+    backticks) without it: a verdict a reply only quotes never comes before its own. One `</message>` at the end of the
+    whole reply (after trailing whitespace) is dropped first: a lane wrote SubagentHandback's closing tag into its message."""
+    body = text.rstrip()
+    if body.endswith("</message>"):  # seen live (review-code-cqca): only this one tag, only at the tail of the reply
+        text = body[:-len("</message>")]  # here, before the reorder moves the tail line
+    marked = []
+    for ln in text.split("\n"):
+        m = _MARK.match(ln)
+        if m and not m.group().isspace():  # indentation alone is no mark
+            rest = ln[m.end():]
+            marked.append(rest.rstrip("` \t\r") if "`" in m.group() else rest)
+        elif _WIRE.match(ln):
+            yield ln
+    yield from marked
 
 
 def _objects(text, total=None):
@@ -823,20 +839,15 @@ def _objects(text, total=None):
     the dict is None when it is not a valid pair array. Prose is skipped. Finding, verdict and lane lines alike: a `["` line
     whose outer bracket is missing, or only its opening bracket, is read as if it had one; an `inspected` or `summary` line
     short of its final closers (one trailing comma allowed) as if it had them (the closed one flagged repaired). The strict parse comes first; only a line it could not parse at all goes to _repair, which draws
-    on `total` (a one-item list, INGEST_STEPS by default) shared by every line of the caller's call. One `</message>` at the
-    end of the whole reply (after trailing whitespace) is dropped first: a lane wrote SubagentHandback's closing tag into its message."""
+    on `total` (a one-item list, INGEST_STEPS by default) shared by every line of the caller's call. The order is _wires'."""
     total = [INGEST_STEPS] if total is None else total
-    body = text.rstrip()
-    if body.endswith("</message>"):  # seen live (review-code-cqca): only this one tag, only at the tail of the reply
-        text = body[:-len("</message>")]
-    for ln in text.split("\n"):
-        if _WIRE.match(ln):
-            # shortcut: only the dropped outer or opening bracket, an inspected or summary line's missing final closers (and a trailing comma) and raw quotes are repaired (seen live); other damage stays invalid, upgrade when a lane shows a new slip
-            parsed, o = _parse(ln, _loads)
-            if not parsed and o is None:
-                line = [REPAIR_STEPS]
-                _, o = _parse(ln, lambda c: _repair(c, total, line))
-            yield ln, o, not parsed and o is not None
+    for ln in _wires(text):
+        # shortcut: only the dropped outer or opening bracket, an inspected or summary line's missing final closers (and a trailing comma) and raw quotes are repaired (seen live); other damage stays invalid, upgrade when a lane shows a new slip
+        parsed, o = _parse(ln, _loads)
+        if not parsed and o is None:
+            line = [REPAIR_STEPS]
+            _, o = _parse(ln, lambda c: _repair(c, total, line))
+        yield ln, o, not parsed and o is not None
 
 
 def _plain(s):
@@ -1314,12 +1325,22 @@ def _sweep(tj, findings, added):
             f["same_class_omitted"] = len(hits) - len(f["same_class"])
 
 
-def _doomed(run, cands):
-    """Ids render always drops (VERI-05): a suggestion or noted candidate wholly on unchanged lines of a change. A verdict can
-    only worsen a severity, and the drop does not read the verdict, so no verifier call can change the outcome."""
-    whole, added = _added_lines(run)
-    return {c["id"] for c in cands if not whole and c["severity"] in SEVERITIES[2:]
-            and not any(n in added.get(c["path"], ()) for n in range(c["line"], c["end_line"] + 1))}
+def _given(c):
+    """Rank of the severity the lane gave, at most the ceiling of the category; no evidence cap."""
+    return max(SEVERITIES.index(c["severity"]), SEVERITIES.index(CEILING.get(c["category"], SEVERITIES[0])))
+
+
+def _origin(c, whole, added):
+    """existing (the target is no change), introduced (an added line lies in the range) or pre-existing."""
+    return "existing" if whole else "introduced" if any(
+        n in added.get(c["path"], ()) for n in range(c["line"], c["end_line"] + 1)) else "pre-existing"
+
+
+def _doomed(c, whole, added):
+    """True for a finding the report always drops (VERI-05): a minor one wholly on unchanged lines of a change. It reads the severity
+    the lane gave, never the verdict: no verifier call can change the outcome, and a Blocking or Required one stays when its
+    evidence is weak (VERI-06, gh#104)."""
+    return _origin(c, whole, added) == "pre-existing" and SEVERITIES[_given(c)] in SEVERITIES[2:]
 
 
 def _queue(cands, skip=()):
@@ -1465,8 +1486,7 @@ def _no_verdict(run, cand, ver, owed=False):
     also counts a call that stored no batch at all (the report: that verifier never answered, review-code-foap)."""
     store = _replies(run)
     have = set(os.listdir(store)) if os.path.isdir(store) else set()
-    cut = set(cand.get("capped_ids", []))
-    queue = [c["id"] for c in _queue(cand["candidates"], cand.get("doomed_ids", ())) if c["id"] not in cut]
+    queue = [c["id"] for c in _queue(cand["candidates"], cand.get("doomed_ids", ()))]
     asked = set(queue) if "serial.txt" in have else {i for c in cand.get("verify_calls", []) if isinstance(c, dict)
                                                        and (owed or "%d.txt" % c["batch"] in have) for i in c["ids"]}
     return sorted(asked - set(ver))
@@ -1481,8 +1501,7 @@ def status(run):
             raise
         cand = {"candidates": []}
     _known(cand.get("lanes", {}))
-    cut = set(cand.get("capped_ids", []))
-    queue = [c for c in _queue(cand["candidates"], cand.get("doomed_ids", ())) if c["id"] not in cut]
+    queue = _queue(cand["candidates"], cand.get("doomed_ids", ()))
     store = _replies(run)
     have = set(os.listdir(store)) if os.path.isdir(store) else set()
     calls = [c for c in cand.get("verify_calls", []) if isinstance(c, dict) and not {"serial.txt", "%d.txt" % c["batch"]} & have]
@@ -1550,14 +1569,14 @@ def _merged_rows(c, e):
                                            e(m["trigger"])) for m in c.get("merged_from", [])]
 
 
-def _dedupe(cands):
+def _dedupe(cands, doomed=lambda c: False):
     """(survivors, merged count). Per axis, candidates on one path and category whose ranges lie within 2 lines merge;
-    the more severe survives, then the longer trigger, then the smaller id. A wrong merge hides a finding and a missed
+    one that `doomed` does not drop survives, then the more severe, then the longer trigger, then the smaller id. A wrong merge hides a finding and a missed
     one shows two, so categories and axes never merge. One id (shards whose trees share a referenced file) always
-    merges first, wherever its lines are: the more severe, then the longer trigger, then the lower line and shard; one
+    merges first, wherever its lines are: not doomed, the more severe, then the longer trigger, then the lower line and shard; one
     whose trigger or line differs from the survivor's is listed in merged_from under that same id."""
     best, folded, merged = {}, {}, 0
-    for c in sorted(cands, key=lambda c: (SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["line"],
+    for c in sorted(cands, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["line"],
                                           c.get("shard") or 0)):
         k = (c["axis"], c["path"], c["category"], c["id"])  # the id is a 40-bit hash: never merge across its inputs
         merged += k in best
@@ -1573,7 +1592,7 @@ def _dedupe(cands):
                and ordered[j]["category"] == ordered[i]["category"] and ordered[j]["line"] <= end + 2):
             end, j = max(end, ordered[j]["end_line"]), j + 1
         group = ordered[i:j]
-        win = min(group, key=lambda c: (SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["id"]))
+        win = min(group, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["id"]))
         away = [c for c in group if c is not win] + [f for c in group for f in folded.get((c["axis"], c["path"], c["category"], c["id"]), {}).values()]
         out.append(dict(win, also_found_by=sorted({c["source_lane"] for c in group} - {win["source_lane"]}),
                         merged_from=[{"id": c["id"], "line": c["line"], "end_line": c["end_line"], "trigger": c["trigger"][:MERGED_TRIGGER]}
@@ -1825,7 +1844,7 @@ def ingest(run, text, lane="defects", shard=None, agent=None, part=None):
             _bind(run, agent, key)
             if text is None:
                 text = _take(run, agent, _planned(run).get(_base(key), {}).get("agent"), True)
-            elif not any(map(_WIRE.match, text.split("\n"))):  # words of an agent that stopped early are no reply
+            elif not any(True for _ in _wires(text)):  # words of an agent that stopped early are no reply
                 raise _refuse("empty-capture")
         out = _ingest(run, text, lane, shard, part, agent)
         if agent is not None:
@@ -1997,12 +2016,14 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     state[base] = "complete" if not left and any(v["proof"] or v["complete"] or v["claimed"] for v in own.values()) else "incomplete"
     tj = target.load_json(run, "target.json")
     every = [c for n in sorted(lanes) for c in lanes[n]["candidates"]]
-    cands, merged = _dedupe([c for c in every if "downgraded" not in c])  # a claims-missing one never absorbs a real one
+    whole, added = _added_lines(run)
+    dooms = lambda c: _doomed(c, whole, added)  # noqa: E731
+    cands, merged = _dedupe([c for c in every if "downgraded" not in c], dooms)  # a claims-missing one never absorbs a real one
     real = {x["id"] for x in cands}
-    down, n = _dedupe([c for c in every if "downgraded" in c and c["id"] not in real])
+    down, n = _dedupe([c for c in every if "downgraded" in c and c["id"] not in real], dooms)
     merged += n
     cands = sorted(cands + down, key=lambda c: c["id"])
-    doomed = _doomed(run, cands)
+    doomed = {c["id"] for c in cands if dooms(c)}
     queue = _queue(cands, doomed)
     dropped = {"invalid": sum(v["dropped"]["invalid"] for v in lanes.values())}
     packs = _packs(run)
@@ -2074,8 +2095,6 @@ def _one(parsed, allowed, cand_ids, pin, spec, copied, got, paths):
                 bad.append((why, ln, n, True))
             disp.append(_disp(n, None, "rejected", why))
             continue
-        if o and isinstance(o.get("evidence"), dict):  # a single cite missing its outer list
-            o = dict(o, evidence=[o["evidence"]])
         raw, o = o, o and {k: o.get(k) for k in VERDICT_KEYS}  # raw: a line is stored as sent, so every string of it is checked
         if o is None or not isinstance(o.get("id"), str) or o.get("verdict") not in VERDICTS:
             why = _syntax(ln) if o is None else "bad-type"
@@ -2142,7 +2161,7 @@ def _one(parsed, allowed, cand_ids, pin, spec, copied, got, paths):
         at[o["id"]] = len(disp)
         disp.append(_disp(n, o["id"], "downgraded" if down else "accepted", down or ("repaired" if fix else None)))
     key = lambda e: (os.path.normpath(e["path"]), e["line"], _ws(e["quote"]))  # noqa: E731
-    used = [key(e) for i in mine if allowed is not None and got[i]["verdict"] == "refuted" for e in got[i]["cites"]]
+    used = [k for i in mine if allowed is not None and got[i]["verdict"] == "refuted" for k in {key(e) for e in got[i]["cites"]}]  # a cite counts once per finding
     for i in mine:
         if got[i]["verdict"] == "refuted" and any(used.count(key(e)) > 1 for e in got[i]["cites"]):
             got[i].update(verdict="unverifiable", downgraded="shared-cite")  # one cite cannot refute two findings
@@ -2154,12 +2173,8 @@ def _stored(text, marks):
     """The reply as kept in replies/verify (CTX-03): each wire line at a position of `marks` (position -> reason) becomes a
     marker wire line that judges again as the same rejection, so the positions after it hold. Prose is dropped: no check
     judges it and replay ignores it."""
-    n, out = 0, []
-    for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if _WIRE.match(ln):
-            n += 1
-            out.append(json.dumps([["redacted", marks[n]]]) if n in marks else ln)
-    return "\n".join(out)
+    return "\n".join(json.dumps([["redacted", marks[n]]]) if n in marks else ln
+                     for n, ln in enumerate(_wires(text.replace("\r\n", "\n").replace("\r", "\n")), 1))
 
 
 def _verdicts(run, text, batch, agent=None):
@@ -2167,8 +2182,8 @@ def _verdicts(run, text, batch, agent=None):
     cand = target.load_json(run, "candidates.json")
     _gate(run, cand)
     _counts(run)
-    ids = {c["id"] for c in cand["candidates"] if c["category"] != "sota"} - set(cand.get("capped_ids", []))  # a cut one never reached a verifier
-    queued = {c["id"] for c in _queue(cand["candidates"], cand.get("doomed_ids", ()))} - set(cand.get("capped_ids", []))  # what status owes
+    ids = {c["id"] for c in cand["candidates"] if c["category"] != "sota"}
+    queued = {c["id"] for c in _queue(cand["candidates"], cand.get("doomed_ids", ()))}  # what status owes
     paths = {c["id"]: c["path"] for c in cand["candidates"]}
     spec = {c["id"] for c in cand["candidates"] if c["axis"] == "spec"}
     prep = _spec_prep(run, _spec_lines(run)) if spec else None  # before any write below, marks.json included; one lookup for both guards
@@ -2202,7 +2217,8 @@ def _verdicts(run, text, batch, agent=None):
             else:
                 with open(os.path.join(store, n), encoding="utf-8") as fh:
                     body = fh.read()
-            replies.append((k, list(_objects(body, [INGEST_STEPS]))))  # each stored batch has its own repair budget
+            replies.append((k, [(ln, dict(o, evidence=[o["evidence"]]) if o and isinstance(o.get("evidence"), dict) else o, fix)  # a single cite missing its outer list
+                                for ln, o, fix in _objects(body, [INGEST_STEPS])]))  # each stored batch has its own repair budget
     # every stored batch is judged again, so all their cites share one ls-tree and one cat-file; the pin and the record
     # reads run before the store is touched, so their refusals (pin-pruned, bad-ref, record-unreadable) write nothing
     cited = set(paths.values()) | {e.get("path") for _, parsed in replies for _, o, _ in parsed
@@ -2284,7 +2300,7 @@ def _repro(run, fid, modes=None):
     return rec.get("outcome") if modes is None or rec.get("mode") in modes else None
 
 
-NOT_RUN_ITEM = r"(?:defects|standards|spec|sota)(?:@[0-9]+)?|shard [0-9]+|repro|serial"
+NOT_RUN_ITEM = r"(?:defects|standards|spec|sota)(?:@[0-9]+)?|repro|serial"
 
 
 # plan.py skips that mean there was nothing to run on (no spec given, no dependency to check), not a lane that failed to run
@@ -2330,7 +2346,6 @@ def _build(run):
             raise
         ver = {}
     whole, added = _added_lines(run)
-    capped = set(cand.get("capped_ids", []))
     plan = _plan(run)
     serial = plan.get("mode") == "serial"
     strict = _strict(plan)
@@ -2356,23 +2371,17 @@ def _build(run):
             cls, reason, lifted = STRICT_CLASS, v["reason"], True  # the verifier re-derived the trigger by reading: a finding, capped like a traced finding of its category
         else:
             cls = "inferred" if cites else "speculative"
-            reason = "refuted: " + v["reason"] if kind == "refuted" else v["reason"] if kind == "unverifiable" else v.get("downgraded") or "no-valid-cite" if kind == "confirmed" else (
-                "verifier-cap" if c["id"] in capped else c.get("downgraded", "no-verdict"))
+            reason = "refuted: " + v["reason"] if kind == "refuted" else v["reason"] if kind == "unverifiable" else v.get("downgraded") or "no-valid-cite" if kind == "confirmed" else c.get("downgraded", "no-verdict")
         # a partial drop still says so, whatever the class; a confirmed verdict left no cite already has the note as its reason (the recorded state, not a prefix of the verifier's text, review-code-lqf5)
         if v.get("cites_dropped") and not (kind == "confirmed" and not cites and v.get("downgraded") == "cites-dropped-wire-token"):
             reason = "cites-dropped-wire-token; " + reason
-        origin = "existing" if whole else "introduced" if any(
-            n in added.get(c["path"], ()) for n in range(c["line"], c["end_line"] + 1)) else "pre-existing"
-        given = max(SEVERITIES.index(c["severity"]), SEVERITIES.index(CEILING.get(c["category"], SEVERITIES[0])))
-        sev = SEVERITIES[max(given, SEVERITIES.index(_cap("traced" if lifted else cls, c["category"])))]
-        keep = SEVERITIES[given] if serial else sev  # serial: nothing else checks it, so the evidence cap must not hide it (gh#104)
-        # VERI-05; Blocking and Required stay (VERI-06); a cut id never got a verdict, so it shows as verifier-cap
-        if origin == "pre-existing" and keep in SEVERITIES[2:] and c["id"] not in capped:
+        sev = SEVERITIES[max(_given(c), SEVERITIES.index(_cap("traced" if lifted else cls, c["category"])))]
+        if _doomed(c, whole, added):
             dropped["do_not_flag"] += 1
             listed.append(_dropped_row(c, "minor finding on an unchanged line"))
             continue
         items.append(dict({k: x for k, x in c.items() if k != "downgraded"}, severity=sev, evidence=cites, evidence_class=cls, score=SCORE[cls],
-                          verified=lifted or cls in ("reproduced", "traced"), origin=origin, reason=reason))
+                          verified=lifted or cls in ("reproduced", "traced"), origin=_origin(c, whole, added), reason=reason))
     items.sort(key=lambda i: (AXES.index(i["axis"]), SEVERITIES.index(i["severity"]), i["path"], i["line"], i["id"]))
     findings = [i for i in items if i["verified"]]
     for i in findings:
@@ -2398,7 +2407,7 @@ def _build(run):
     areas = sorted(set(cand["inspected"]))  # checked against the lane's own tree at ingest
     skipped = plan.get("skipped")
     skipped = [s for s in skipped if isinstance(s, dict)] if isinstance(skipped, list) else []
-    if label == "No blocking findings" and _defects_skipped(skipped):
+    if label == "No blocking findings" and any(s.get("what") == "defects" for s in skipped):
         label = "Needs discussion"  # a tier that never ran Defects proves nothing about bugs (review-code-2og)
     done = sorted({coverage.parse(n).shard for n in cand.get("lane_state", {})} - {None})
     sh = plan.get("shards") if isinstance(plan.get("shards"), list) else []
@@ -2604,8 +2613,6 @@ def _text(doc):
             (i["severity"] for i in mine), key=SEVERITIES.index, default="none")))
     sh = doc["shards"]
     out += ["shards reviewed: " + ", ".join("%d (%s files)" % (n, sh["files"].get(str(n), "?")) for n in sh["reviewed"])] if sh["reviewed"] else []
-    out += ["shard skipped: %s (%s)%s" % (e(x.get("what")), e(x.get("why")), " %s files" % x["files"] if _int(x.get("files")) else "")
-            for x in doc["skipped"] if _shard_skip(x)]  # legacy plans, from before the shard cap went (gh#71)
     cov = doc["coverage"]
     out += ["coverage claimed, not verified: %s (%d files)" % (e(", ".join(cov["claimed"])), cov["files"]) if cov["claimed"] else
             "coverage: every line %s%d files read" % ("of " if doc["target"]["not_a_change"] else "of the change in ", cov["files"])]
@@ -2635,7 +2642,6 @@ def _text(doc):
         out.append(ax.capitalize())
         sota = [i for i in doc["unverifiable"] if i["category"] == "sota"] if ax == "standards" else []
         unv = [i for i in doc["unverifiable"] if i["axis"] == ax and i not in sota]
-        # narrower than _defects_skipped on purpose: a Defects lane that ran on some shards still prints its empty sections
         if (ax != "defects" or any(x.get("what") == "defects" for x in doc["skipped"])) and not unv and not sota and not any(i["axis"] == ax for i in fs) and not (ax == "spec" and doc["declined"]):
             why = [s.get("why") for s in doc["skipped"] if s.get("what") == ax]
             out += ["%s: skipped (%s)" % (ax.capitalize(), e(why[0])) if why else "none", ""]

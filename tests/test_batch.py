@@ -81,11 +81,6 @@ class Batches(BigRun):
             calls = self.calls()
             self.assertEqual(sum(len(c["ids"]) for c in calls), len(out["ids"]), tier)
             self.assertEqual(max(len(c["ids"]) for c in calls), 5)
-            with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
-                self.assertNotIn("capped_ids", json.load(fh))
-            self.rep("render", extra=["--format", "json"])  # above the print limit for the large tiers: read the file
-            with open(os.path.join(self.run_dir, "report.json"), encoding="utf-8") as fh:
-                self.assertNotIn("verifier-cap", [i["reason"] for i in json.load(fh)["unverifiable"]], tier)
             self.rep("discard")
 
     def test_a_call_lists_one_paths_ids_together(self):
@@ -187,6 +182,28 @@ class Verdicts(BigRun):
         bare = lambda i, v: dict(self.line(i, v), evidence=self.line(i, v)["evidence"][0])
         out = self.batch(1, bare(self.first[0], "confirmed"), bare(self.first[1], "refuted"))
         self.assertEqual((out["confirmed"], out["refuted"]), ([self.first[0]], [self.first[1]]))
+
+    def test_a_single_cite_in_another_file_without_its_outer_list_counts(self):  # review-code-e36a
+        other = {"path": "src/other.py", "line": 2, "quote": "w1 = a + 1"}
+        out = self.batch(1, dict(self.line(self.first[0]), evidence=other))
+        self.assertEqual((out["confirmed"], self.stored()[self.first[0]]["cites"]), ([self.first[0]], [other]))
+
+    def test_one_refutation_that_lists_its_cite_twice_stands(self):  # review-code-fl3y
+        ln = self.line(self.first[0], "refuted")
+        out = self.batch(1, dict(ln, evidence=ln["evidence"] * 2))
+        self.assertEqual((out["refuted"], self.reasons(out)), ([self.first[0]], [(self.first[0], "accepted", None)]))
+
+    def test_marked_verdict_lines_are_read(self):  # review-code-cod4
+        a, b = (tr.lines(self.line(i)).strip() for i in self.first[:2])
+        out = self.batch(1, "- " + a, "2. `%s`" % b)
+        self.assertEqual(out["confirmed"], sorted(self.first[:2]))
+
+    def test_a_quoted_marked_verdict_never_beats_the_own_line(self):  # review-code-cod4: "+" is how a diff under review is quoted
+        quoted = tr.lines(self.line(self.first[0], "refuted")).strip()
+        for mark in ("+", "- ", "> "):
+            with self.subTest(mark=mark):
+                out = self.batch(1, mark + quoted, self.line(self.first[0]))
+                self.assertEqual((out["confirmed"], out["refuted"]), ([self.first[0]], []))
 
     def test_a_batched_refutation_with_no_valid_cite_is_a_visible_downgrade(self):  # gh#27
         out = self.batch(1, self.line(self.first[0], "refuted", False))
