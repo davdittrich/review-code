@@ -236,11 +236,11 @@ class Repo(Base):
 
     def test_smallest_piece_without_progress_is_stalled(self):
         starts = 0
-        while calls := self.calls():
-            for c in calls:
+        for _ in range(len(coverage.SIZES) + 1):  # one round more than the sizes: the loop must end by itself
+            for c in self.calls():
                 self.lost(c)
                 starts += 1
-        self.assertLessEqual(starts, len(coverage.SIZES))
+        self.assertEqual((self.calls(), starts), ([], len(coverage.SIZES)))
         st = self.status()
         self.assertEqual(st["stalled"], {"defects": {"rows": 11, "spans": [["a.py", 1, 5], ["b.py", 1, 6]]}})
         self.assertEqual((st["blocked"], st["verify_calls"]), ("coverage-open", []))
@@ -360,6 +360,120 @@ class Claimed(Base):
         self.assertNotIn("No blocking findings", text)
         self.assertNotIn("every line of", text)
         self.assertTrue(json.dumps(self.rendered("sarif")).count('"coverageClaimed": ["defects"]'))
+
+
+class ClaimedPart(Base):
+    base_files = {"a.py": "".join("a%d = '%s'\n" % (n, "x" * 40) for n in range(400))}
+    feat_files = {"b.py": "".join("b%d = '%s'\n" % (n, "y" * 40) for n in range(400))}
+
+    def test_a_name_counts_for_the_rows_of_its_own_part(self):  # R7
+        (c,) = self.calls()
+        self.lost(c)
+        (c,) = self.calls()
+        self.assertIn('=== "b.py"', self.text(c))  # the part holds a.py and the first rows of b.py
+        self.reply(c)  # it names a.py and b.py
+        ((name, first, last),) = self.spans()
+        self.assertEqual((name, last), ("b.py", 400))
+        self.assertGreater(first, 1)
+
+
+SPEC_MD = """# Title
+
+The loader must return bytes.
+
+- It must close the file.
+- It must log each call.
+
+Thanks for the review.
+"""
+
+
+class Spec(Base):
+    """The Spec lane owes two things: every row of inputs/spec.md read, and an answer for each text block of the author."""
+    pin_args, lane = ["main"], "spec"
+
+    def pin(self, args):
+        run = super().pin(args)
+        path = os.path.join(self.repo, "local-spec.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(SPEC_MD)
+        rc, out, _ = cli("ledger.py", ["build", "--run", run, "--spec", "local-spec.md"], self.repo, self.tmp)
+        self.assertEqual(rc, 0, out)
+        return run
+
+    def setUp(self):
+        super().setUp()
+        (self.call,) = self.calls()
+        self.assertEqual(self.call["lane"], "spec")
+        self.input = self.text(self.call)
+        rows = self.input.split("\n")
+        self.at = {w: next(n for n, r in enumerate(rows, 1) if w in r) for w in ("bytes", "close", "log", "Thanks")}
+        self.blocks = coverage.blocks(self.run_dir)
+        self.other = [b for b in self.blocks if not b[0] <= self.at["close"] <= b[1]]  # every block but "close the file"
+
+    def answer(self, call, met=(), none=(), read=None, **kw):
+        return self.reply(call, self.text(call) if read is None else read, {"answered": {"met": list(met), "no_requirement": list(none)}}, inspected=[], **kw)
+
+    def open(self):
+        return [x[1:3] for x in self.spans("spec")]
+
+    def test_answered_by_finding_declined_entry_or_range(self):
+        found = dict(bug("b.py", 2, "return 1"), category="spec-wrong", spec_line=self.at["bytes"])
+        rest = [b for b in self.other if not b[0] <= self.at["bytes"] <= b[1]]
+        out = self.answer(self.call, [self.at["log"]], rest, more=[found, {"declined": [{"spec_line": self.at["close"], "why": "w"}]}])
+        self.assertEqual((out["lanes"]["spec"], self.calls()), ("complete", []))
+
+    def test_spec_unread_input_is_incomplete(self):
+        last = len(self.input.split("\n")) - 1
+        out = self.answer(self.call, self.blocks, numbers=(1, self.at["close"] - 1))  # every block answered, and half of them never read
+        self.assertEqual((out["lanes"]["spec"], self.open()), ("incomplete", [[self.at["close"], last]]))
+        self.refused()
+        (c,) = self.calls()
+        self.answer(c, [1])  # read now, and the answer of the agent that had not read it does not count
+        self.assertEqual(self.open(), [[self.at["close"], self.at["log"]], [self.at["Thanks"]] * 2])
+        (c,) = self.calls()
+        self.assertEqual(self.answer(c, [[1, last]])["lanes"]["spec"], "complete")
+
+    def test_spec_block_without_answer_is_incomplete(self):
+        out = self.answer(self.call, self.other)
+        self.assertEqual((out["lanes"]["spec"], self.open()), ("incomplete", [[self.at["close"]] * 2]))
+        self.refused()
+        (c,) = self.calls()
+        self.assertEqual(self.answer(c, none=[self.at["close"]])["lanes"]["spec"], "complete")
+        self.assertEqual(self.rendered()["verdict"], "No blocking findings")
+
+    def test_spec_continuation_keeps_line_numbers(self):
+        self.answer(self.call, self.other)
+        (c,) = self.calls()
+        rows = self.text(c).split("\n")
+        nonce = rows[1][len("<<<UNTRUSTED-"):]
+        self.assertEqual(rows[1:], ["<<<UNTRUSTED-" + nonce, '=== "inputs/spec.md"', "%d\t- It must close the file." % self.at["close"], nonce + ">>>", ""])
+        self.assertNotIn(nonce, self.input)
+        found = dict(bug("b.py", 2, "return 1"), category="spec-wrong", spec_line=self.at["close"])
+        out = self.reply(c, self.text(c), found, inspected=[])
+        self.assertEqual((len(out["spec_ids"]), out["lanes"]["spec"], self.calls()), (1, "complete", []))
+
+    def test_spec_answer_ranges_outside_input_are_rejected(self):
+        last = len(self.input.split("\n")) - 1
+        for bad in ([1, last + 1], last + 1, 0, [5, 4], [0, 3], True, "7", [1, 2, 3], None, [[1, 2]]):
+            with self.subTest(bad):
+                self.rep("discard")
+                out = self.answer(self.call, [bad], self.other)
+                self.assertEqual(([(r["check"], r["lane"]) for r in out["rejected"]], out["dispositions"][0]["disposition"]), ([("answered-invalid", "spec")], "downgraded"))
+                self.assertEqual(self.open(), [[self.at["close"]] * 2])  # the good ranges of the line count
+        for bad in ([[1, last]], "all", {"meet": [[1, last]]}, {"met": 7}):
+            with self.subTest(bad):
+                self.rep("discard")
+                out = self.reply(self.call, self.input, {"answered": bad}, inspected=[])
+                self.assertEqual((out["dispositions"][0]["disposition"], out["lanes"]["spec"]), ("rejected", "incomplete"))
+
+    def test_a_claimed_spec_lane_is_judged_by_its_answers(self):  # R7
+        self.reply(self.call, None, {"answered": {"met": self.other}}, inspected=["b.py"])
+        self.assertEqual(self.open(), [[self.at["close"]] * 2])
+        (c,) = self.calls()
+        self.reply(c, None, {"answered": {"met": [self.at["close"]]}}, inspected=["b.py"])
+        doc = self.rendered()
+        self.assertEqual((doc["coverage"]["claimed"], doc["verdict"]), (["spec"], "Needs discussion"))
 
 
 class Excluded(Base):

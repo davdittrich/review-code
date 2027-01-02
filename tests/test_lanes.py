@@ -740,7 +740,7 @@ class WireContract(tp.Fixture):
         rc, out = self.plan("plan", "--run", self.run_dir)
         self.assertEqual((rc, out["status"]), (0, "ok"))
         self.assertIn("spec", [c["lane"] for c in self.plan_json()["calls"]])
-        out = self.ingest_examples("spec", "spec", '[["path"', '[["inspected"', '[["declined"')
+        out = self.ingest_examples("spec", "spec", '[["path"', '[["inspected"', '[["answered"', '[["declined"')
         self.assertEqual((len(out["ids"]), len(out["spec_ids"])), (0, 1))
 
     def test_sota_example_ingests_against_the_inventory(self):

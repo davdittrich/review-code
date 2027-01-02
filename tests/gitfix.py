@@ -245,16 +245,25 @@ def reads(tmp, args, proof=True):
     return args + ["--stdin", "--agent", agent]
 
 
+def answers(run, lane="spec"):
+    """The line that answers every text block of the Spec input; "" for another lane."""
+    import coverage
+    if lane != "spec" or not os.path.isfile(os.path.join(run, coverage.SPEC)):
+        return ""
+    return lines({"answered": {"no_requirement": coverage.blocks(run)}})
+
+
 def finish(case, run):
     """A reply without findings, with the transcript of a full read, for every lane call that `status` still lists."""
     def report(*args, stdin=""):
         rc, out, err = cli("report.py", args, case.repo, case.tmp, stdin)
         case.assertEqual((rc, err), (0, ""), out)
         return json.loads(out)
-    while calls := report("status", "--run", run)["lane_calls"]:
-        for c in calls:
+    for _ in range(9):  # a loop without an end must fail, not hang
+        for c in report("status", "--run", run)["lane_calls"]:
             extra = [x for k in ("lane", "shard", "part") if c[k] is not None for x in ("--" + k, str(c[k]))]
-            report(*reads(case.tmp, ["ingest", "--run", run] + extra), stdin=lines({"inspected": []}))
+            report(*reads(case.tmp, ["ingest", "--run", run] + extra), stdin=lines({"inspected": []}) + answers(run, c["lane"]))
+    case.assertEqual(report("status", "--run", run)["lane_calls"], [])
 
 
 def nested_reads_as_corrupt(case, path, call):

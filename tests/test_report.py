@@ -60,6 +60,8 @@ class Base(gitfix.FeatureRepo):
 
     def rep(self, sub, stdin="", extra=()):
         args = [sub, "--run", self.run_dir] + list(extra)
+        if self.proven and sub == "ingest" and "spec" in args and stdin:
+            stdin += gitfix.answers(self.run_dir)
         rc, out, err = cli("report.py", gitfix.reads(self.tmp, args, self.proven), self.repo, self.tmp, stdin)
         self.assertEqual(err, "")
         return rc, out
@@ -1571,7 +1573,7 @@ class SpecAxis(Base):
     def test_a_spec_ingest_and_a_spec_verdicts_call_scan_spec_md_once_each(self):  # review-code-le7m
         rows, inner, _, _ = self.spec_rows()
         (sid,) = self.lane(self.spec(inner), {"inspected": ["src/calc.py"]})["spec_ids"]
-        for sub, extra, reply in (("ingest", ["--lane", "spec"], lines(self.spec(inner), {"inspected": ["src/calc.py"]})),
+        for sub, extra, reply in (("ingest", ["--lane", "spec"], lines(self.spec(inner), {"inspected": ["src/calc.py"]}) + gitfix.answers(self.run_dir)),
                                   ("verdicts", [], lines({"id": sid, "verdict": "confirmed", "evidence": [CITE], "reason": "r"}))):
             with gitfix.isolated(self.tmp), mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(reply.encode()))), mock.patch("sys.stdout", io.StringIO()), \
                     mock.patch.object(report, "_spec_lines", wraps=report._spec_lines) as spy:
@@ -1599,7 +1601,7 @@ class SpecAxis(Base):
         lane = "copied-from-spec:20:title=4-13;trigger=1-10,13-22;fix=2-11"
         why = "declined-invalid:copied-from-spec:10:why@2=2-11"
         self.assertEqual([r["check"] for r in out["rejected"]], [lane, why])
-        self.assertEqual([d["reason"] for d in out["dispositions"]], [lane, why, None])
+        self.assertEqual([d["reason"] for d in out["dispositions"][:3]], [lane, why, None])
         self.assertEqual(self.rejected_text(), "failed-validation:%s index 1\nfailed-validation:%s index 2\n" % (lane, why))
         self.assertNotIn(CANARY, json.dumps(out))
 
@@ -1674,7 +1676,7 @@ class SpecAxis(Base):
         self.assertEqual(out["lane_dropped"]["invalid"], 3)
         self.assertEqual([r["check"] for r in out["rejected"]],
                          ["declined-invalid:bad-entry", "declined-invalid:too-long", "declined-invalid:copied-from-spec:10:why@4=1-10"])
-        (d1, d2) = out["dispositions"]
+        d1, d2 = out["dispositions"][:2]
         self.assertEqual((d1["disposition"], d1["reason"]), ("downgraded", "declined-invalid:bad-entry"))  # the good entry is kept
         self.assertEqual(d2["disposition"], "accepted")
         with open(os.path.join(self.run_dir, "rejected", "spec.txt"), encoding="utf-8") as fh:

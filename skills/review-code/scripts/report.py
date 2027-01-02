@@ -79,8 +79,10 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
 Document also: not_run[] (closed words: a lane name with optional @shard, `shard N`, `repro`, `serial`; from plan skipped[] entries, lanes not complete, serial mode, and repro when trust is not own or a finding has no repro outcome while the ledger lists tests or config).
 A Standards `convention` item also carries rule and rule_source. A `nit` item (only under --nit; plan.json nit) also carries basis (rule|norm for Standards, evidence for Defects and Spec: its category); a norm item carries norm_for, norm_against, norm_glob and norm{for, against, total}, counted by the skill over the pinned tree. The document carries nit (the nit count) only under --nit. Only under plan.json sweep (true), a finding whose first quoted line (8 characters or more) also occurs in the pinned tree outside the diff carries same_class [{path, line, text}] (5 at most, sorted) and same_class_omitted (the rest), found by git grep -F at report time; no verdict reads them. Under --strict (plan.json strict, not serial) it also carries strict (true) and inferred (the count of class-inferred findings). skipped[] lists what plan.json left out.
 Coverage: the rows a lane must read are those of coverage.scope. A row is read when the transcript of --agent shows that a tool
-returned it. Without a transcript, a row is claimed when `inspected` names its file, in the Defects and Standards lanes only. While a row is neither,
-the lane is incomplete: _ingest cuts the open rows into parts/<key>.txt, smaller each time a part covers nothing new, and _gate refuses
+returned it. Without a transcript, a row is claimed when `inspected` names its file, in the Defects and Standards lanes; a Spec
+reply claims its whole part. Each text block of inputs/spec.md (coverage.blocks) also needs an answer: a finding or declined entry with a spec_line in
+it, or a range in the ["answered", [["met", [[31, 34], 40]], ["no_requirement", [[1, 12]]]]] line. That proves an answer, not that it is right. While a
+row is open, the lane is incomplete: _ingest cuts the open rows into parts/<key>.txt, smaller each time a part covers nothing new, and _gate refuses
 every verdict and report (coverage-incomplete, with the open lane_calls).
 Document also: coverage{claimed[lanes whose rows are not all proven], files: n} (a claimed lane keeps the verdict at Needs discussion or above),
 not_reviewed[{path, reason}] (files without text, and the ones left out at intake; only when non-empty), summary[{lane, text}] (model-written change summary, sorted by shard, untrusted), lean_lines (sum of end_line - line + 1 over verified lean findings, an estimate), lanes{lane: complete|incomplete}, merged (candidates
@@ -187,6 +189,7 @@ REASONS = {
     "spec-line-invalid": "cite a spec_line that lies inside an UNTRUSTED block of the spec",
     "sota-invalid": "cite a checklist item, its name as the quote and 1 to 5 https sources",
     "declined-invalid:bad-entry": "send each declined entry as spec_line (inside an UNTRUSTED block) and a why",
+    "answered-invalid": "send `met` and `no_requirement` as lists of line numbers or [first, last] pairs of inputs/spec.md, none past its last line",
     "declined-invalid:too-long": "keep a declined why to 300 characters",
     # a copy reason ends in `:N:field=a-b` (_copy_reason): the count and positions of its words in a run of SPEC_RUN copied
     # from the spec, never the text; a run the cited lines also hold is the quote of a code finding and is not counted (GitHub #62)
@@ -631,7 +634,7 @@ SUMMARY_MAX = 600  # characters of a change summary: one to three sentences
 REPLY_MAX = 16 * 1024 * 1024
 LITERAL = ("title", "trigger", "quote", "fix", "reason", "summary")  # the only keys whose string may hold a raw quote (e7e)
 KEYS = frozenset(CANDIDATE_REQUIRED + CANDIDATE_OPTIONAL + VERDICT_KEYS + CITE_KEYS + tuple(k for v in LANE_OPTIONAL.values() for k in v) + (
-    "item", "inspected", "declined", "why", "summary"))
+    "item", "inspected", "answered", "declined", "why", "summary"))
 _TOKEN = re.compile(r'\[\s*"(%s)"\s*,' % "|".join(sorted(KEYS)))
 _VTOKEN = re.compile(r'\[\s*"(%s)"\s*,' % "|".join(sorted(VERDICT_KEYS + CITE_KEYS)))  # keys a verdict line carries
 _ESC = re.compile(r'(\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))|\\|"')  # a valid escape (kept), else a lone backslash or quote
@@ -1332,7 +1335,7 @@ def _planned(run):
 
 
 PART = """%s
-Part %d: read all of %s, to its last line, with numbered reads, in place of the scope file that the input names. It holds the rows that no agent of this lane has read. Report on these rows only. A row is `<line><TAB><text>` under the `=== "<file>"` of its file: in a finding, `line` is that number inside the row, not the number that the tool adds (for rows of inputs/spec.md it is `spec_line`)."""
+Part %d: read all of %s, to its last line, with numbered reads, in place of the scope file that the input names. It holds the rows that this lane has not covered yet. Report on these rows only. A row is `<line><TAB><text>` under the `=== "<file>"` of its file: in a finding, `line` is that number inside the row, not the number that the tool adds (for rows of inputs/spec.md it is `spec_line`)."""
 
 
 def _lane_calls(run, cand):
@@ -1629,6 +1632,19 @@ def _declined(o, ctx, copied):
     return good, bad
 
 
+def _answered(o, last):
+    """(line ranges, whether any entry is invalid) of an {"answered": {"met": [...], "no_requirement": [...]}} line: an entry is a line
+    or a [first, last] pair inside 1 to `last`."""
+    said = o["answered"] if isinstance(o["answered"], dict) else {"": None}
+    good, bad = [], not set(said) <= {"met", "no_requirement"}
+    for k in ("met", "no_requirement"):
+        for x in said[k] if isinstance(said.get(k), list) else [None] if k in said else []:
+            a, b = x if isinstance(x, list) and len(x) == 2 else (x, x)
+            ok = _int(a) and _int(b) and 1 <= a <= b <= last
+            good, bad = good + [[a, b]] * ok, bad or not ok
+    return good, bad
+
+
 def diff_sections(run):
     """[(new name, old name, text)] of each file section of change.diff, names as shown."""
     with open(os.path.join(run, "change.diff"), encoding="utf-8", errors="replace", newline="") as fh:
@@ -1655,13 +1671,14 @@ def _same(c):
 
 
 def _read_lane(text, lane, run, shard=None):
-    kept, areas, invalid, complete, declined, rejected, repaired = {}, [], 0, False, [], [], 0  # kept: (id, title, trigger, line) -> candidate
+    kept, areas, invalid, complete, answered, declined, rejected, repaired = {}, [], 0, False, [], [], [], 0  # kept: (id, title, trigger, line) -> candidate
     summary = None
     disp = []
     ctx = _spec_lines(run) if lane == "spec" else _inventory(run) if lane == "sota" else None
     spec_lane = lane == "spec"  # CTX-03: a rejected row of this lane keeps no wire line
     prep = _spec_prep(run, ctx) if lane == "spec" else None  # one ledger read and one hidden-name lookup for both guards (review-code-lfya)
     spec_text = _spec_copy(run, prep) if prep else None
+    last = max((x.line for x in coverage.scope(run, "spec")), default=0) if prep else 0
     adr = _spec_refs(run, prep) if prep else []
     base = run if shard is None else os.path.join(run, "shards", str(shard))  # conventions/ lives beside the tree
     pl = _plan(run)
@@ -1698,7 +1715,7 @@ def _read_lane(text, lane, run, shard=None):
             else:  # not counted invalid and not a rejected row: a summary holds no finding, so it never flips the verdict
                 disp.append(_disp(n, None, "rejected", "bad-summary"))
             continue
-        if o is not None and "path" not in o and ("inspected" in o or ("declined" in o and lane == "spec")):
+        if o is not None and "path" not in o and ("inspected" in o or (lane == "spec" and ("declined" in o or "answered" in o))):
             if "inspected" in o:
                 complete = True
                 got = o["inspected"] if isinstance(o["inspected"], list) else []
@@ -1716,14 +1733,21 @@ def _read_lane(text, lane, run, shard=None):
                     claims.append(_names(a, roots))
                     areas += next(([q] for s in _names(a, roots) for q in [_norm(s) if _norm(s) in pin.files else (esc or {}).get(s) or changed.get(target.shown(_norm(s) or ""))] if q), [])
                 unmatched += given - (len(areas) - before)
+            row = ("accepted", ok)
+            if "answered" in o and lane == "spec":
+                good, bad = _answered(o, last)
+                answered += good
+                if bad:
+                    invalid += 1
+                    rejected.append(("answered-invalid", ln, n, spec_lane))
+                    row = ("downgraded" if good else "rejected", "answered-invalid")
             if "declined" in o and lane == "spec":
                 good, bad = _declined(o, ctx, copied)
                 declined, invalid = declined + good, invalid + len(bad)
                 rejected += [(b, ln, n, spec_lane) for b in bad]  # one row per invalid entry
                 if bad:
-                    disp.append(_disp(n, None, "downgraded" if good else "rejected", bad[0]))
-                    continue
-            disp.append(_disp(n, None, "accepted", ok))
+                    row = ("downgraded" if good else "rejected", bad[0])
+            disp.append(_disp(n, None, *row))
             continue
         if lane == "sota" and o is not None:  # the inventory, never the lane, picks the path and line
             o = dict(o, path=ctx[o["item"]][0], line=ctx[o["item"]][1]) if _int(o.get("item")) and o["item"] in ctx else None
@@ -1750,7 +1774,7 @@ def _read_lane(text, lane, run, shard=None):
             disp.append(_disp(n, c["id"], "downgraded" if "downgraded" in c else "accepted", c.get("downgraded", ok)))
             kept[same] = dict(c, shard=shard) if shard is not None else c
     return {"candidates": sorted(kept.values(), key=lambda c: c["id"]), "inspected": areas, "complete": complete,
-            **({"summary": summary} if summary else {}), "declined": declined, "dropped": {"invalid": invalid}, "rejected": rejected,
+            **({"summary": summary} if summary else {}), "answered": answered, "declined": declined, "dropped": {"invalid": invalid}, "rejected": rejected,
             "repaired": repaired, "dispositions": disp, "unmatched": unmatched, "claims": claims}
 
 
@@ -1851,9 +1875,15 @@ def _drop(run, agent):
                 os.remove(capture.path(agent, kind, caps))
 
 
-def _left(rows, own):
-    """The open row numbers of a lane whose stored calls are `own`."""
-    return set(coverage.numbers(coverage.uncovered(rows, [r for v in own for r in v["read"] + v["claimed"]])))
+def _left(rows, own, asked=()):
+    """The open row numbers of a lane whose stored calls are `own`: what none of them covers, and each text block of `asked` (Spec lane)
+    that got no answer: a finding, a declined entry or an `answered` range, from a call that covered the line it names."""
+    left, told = set(coverage.numbers(coverage.uncovered(rows, [r for v in own for r in v["read"] + v["claimed"]]))), set()
+    for v in own if asked else ():
+        told |= ({x["spec_line"] for x in v["candidates"] + v["declined"]} | set(coverage.numbers(v["answered"]))) & {
+            rows[i - 1].line for i in coverage.numbers(v["read"] + v["claimed"])}
+    silent = {n for a, b in asked if told.isdisjoint(range(a, b + 1)) for n in range(a, b + 1)}
+    return left | {i for i, r in enumerate(rows, 1) if r.line in silent}
 
 
 def _seen(run, key, given, agent, new, rows):
@@ -1890,7 +1920,7 @@ def _next_parts(rows, left, lanes, parts, base):
 
 def _no_reply():
     """What a call that ended without a reply stores."""
-    return {"candidates": [], "inspected": [], "complete": False, "declined": [], "dropped": {"invalid": 0}, "rejected": [], "repaired": 0,
+    return {"candidates": [], "inspected": [], "complete": False, "answered": [], "declined": [], "dropped": {"invalid": 0}, "rejected": [], "repaired": 0,
             "dispositions": [], "unmatched": 0, "claims": []}
 
 
@@ -1932,14 +1962,15 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     lanes[key] = new
     rejected, repaired, disp, unmatched, _ = (new.pop(k) for k in ("rejected", "repaired", "dispositions", "unmatched", "claims"))  # unmatched: a count only, an entry's text may hold spec text or a hidden character
     own = {n: v for n, v in lanes.items() if _base(n) == base}
-    left = _left(rows, own.values())
-    new["barren"] = _left(rows, [v for n, v in own.items() if n != key]) <= left
+    asked = coverage.blocks(run) if lane == "spec" else ()
+    left = _left(rows, list(own.values()), asked)
+    new["barren"] = _left(rows, [v for n, v in own.items() if n != key], asked) <= left
     more = _next_parts(rows, left, lanes, parts, base)
     parts.update(more)
     open_ = coverage.ranges_of(left)
     cover[base] = {"open": open_, "spans": coverage.spans(rows, open_), "proof": any(v["proof"] for v in own.values())
                    and not coverage.uncovered(rows, [r for v in own.values() for r in v["read"]])}
-    state[base] = "complete" if not left and any(v["proof"] or v["complete"] for v in own.values()) else "incomplete"
+    state[base] = "complete" if not left and any(v["proof"] or v["complete"] or v["claimed"] for v in own.values()) else "incomplete"
     tj = target.load_json(run, "target.json")
     every = [c for n in sorted(lanes) for c in lanes[n]["candidates"]]
     cands, merged = _dedupe([c for c in every if "downgraded" not in c])  # a claims-missing one never absorbs a real one
