@@ -97,10 +97,10 @@ def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: 
         raise target.Refuse("no-merge-base")
     wt, home, tmp = (os.path.join(run_dir, p + fid) for p in ("wt-", "repro-home-", "repro-tmp-"))
     wth = os.path.join(run_dir, "wt-head-" + fid)  # base mode only: where the head's copy of the test is read
-    # review-code-6f3w/vb7w: target.stop raises SystemExit; a signal inside setup-to-cleanup would leak wt-<id>. Block both from
+    # review-code-6f3w/vb7w: target.stop raises SystemExit; a signal inside setup-to-cleanup would leak wt-<id>. Block them from
     # here: they are delivered only around _execute, and the cleanup below runs masked. Git children started during
     # setup inherit the blocked mask (harmless).
-    sigs = {getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if getattr(signal, n, None)}
+    sigs = set(target.STOPS)
     prev = signal.pthread_sigmask(signal.SIG_BLOCK, sigs) if hasattr(signal, "pthread_sigmask") else None
     try:
         target.git_bytes(["worktree", "add", "--detach", wth if base else wt, head], repo)
@@ -132,6 +132,8 @@ def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: 
         code = [ln.strip() for ln in source.decode("utf-8", "replace").split("\n") if mark in ln]
         # a line that starts with the mark is text of a here-document or a multi-line string: printing it is the message
         echoes = [ln for ln in code if not ln.startswith(mark)] + [os.path.basename(test)] * (mark in test)
+        stem = os.path.splitext(os.path.basename(test))[0]  # a runner names the module without its suffix
+        echoes += [stem] * (mark in stem and stem != mark)
         env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
         env.update(HOME=home, TMPDIR=tmp)
         try:  # unmask before the call: the test's child process inherits the mask
