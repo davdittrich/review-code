@@ -49,11 +49,12 @@ _CTX = ("callers", "tests", "fixtures", "config", "ci", "docs", "siblings")  # t
 PIN_KEYS = ("pinned_tree", "pinned_head", "checkout_head", "difference", "difference_list", "difference_count", "integrity")  # gh#48, gh#51
 STDOUT_KEYS = {"status", "difference", "reason", "detail", "run", "label", "spec_status", "counts", "trust", "asked", "effective", "command",
                "excluded", "notes", "conventions", "ignored", "hidden_text", "hidden_routine", "hidden_chars", "more", "ledger", "adr_only",
-               "source"}
+               "source", "comments_left_out"}
+_ROLES = ("OWNER", "MEMBER", "COLLABORATOR")  # a comment by any other role is no spec: anyone may write one
 _ISSUE = re.compile(r"(?<![\w/&])#([0-9]{1,9})\b")  # nine digits at most: int() of a longer run is attacker-sized
 _MR_REF = re.compile(r"(?<![\w/&])!([0-9]{1,9})\b")
 _HOST = r"[A-Za-z0-9][\w.-]*"
-_XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N: GitHub
+_XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
 _FILE_EXT = re.compile(r"\.(?:py|js|ts|tsx|jsx|md|rst|txt|go|rs|java|c|h|cpp|rb|php|json|ya?ml|toml|sh|cfg|ini|html|css)\Z", re.I)
 _GH_URL = re.compile(r"https?://(%s)/([\w.-]+/[\w.-]+)/issues/([0-9]{1,9})\b" % _HOST)
 _GL_URL = re.compile(r"https?://(%s)/([\w.-]+(?:/[\w.-]+)+?)/-/issues/([0-9]{1,9})\b" % _HOST)
@@ -869,54 +870,62 @@ def _forge(tj: dict, hidden: list) -> Optional[dict]:
         return None
 
 
-def _repo_args(tj: dict) -> List[str]:
-    """`-R host/owner/repo` from the PR or MR URL, so #N resolves in the repository the target was matched to."""
+def _own_repo(tj: dict) -> Tuple[str, str]:
+    """(forge tool, host/owner/repo) of the target's repository: from the PR or MR URL, else from the checkout's remotes."""
     u = urlparse(tj.get("url") or "")
     m = re.match(r"(/.+?)/(?:-/)?(?:pull|merge_requests)/\d+\Z", u.path.rstrip("/"))
-    return ["-R", u.netloc + m.group(1)] if u.netloc and m else []
+    tool, repo = ("", _host(u.netloc) + m.group(1)) if u.netloc and m else target.own_repo(tj["repo"])
+    return {"pr": "gh", "mr": "glab"}.get(tj["kind"], tool), repo.removeprefix("www.")
 
 
-def _issue_text(tj: dict, n: int, hidden: list) -> Optional[str]:
+def _host(netloc: str) -> str:
+    """One spelling per host: the target's URL and an issue URL are compared as text."""
+    return netloc.lower().removeprefix("www.")
+
+
+def _issue(tool: str, where: List[str], n, cwd: str, label: str, hidden: list) -> Optional[Tuple[str, List[Tuple[str, str]], int]]:
+    """(title and body of issue `n`, its trusted comments (heading, text) oldest first, comments left out), or None when the forge call fails.
+    `where` is the `-R` argument pair, or empty. Each part is cleaned alone, so no hidden span reaches past its part; its records join `hidden`."""
     try:
-        if tj["kind"] == "mr":
-            j = target.glab_json(["issue", "view", str(n), "-F", "json"] + _repo_args(tj), tj["repo"])
-        else:
-            j = target.gh_json(["issue", "view", str(n), "--json", "title,body"] + _repo_args(tj), tj["repo"])
-        return _clean_pair(j.get("title"), j.get(_BODY.get(tj["kind"], "body")), "issue #%d" % n, hidden)
+        if tool == "glab":  # notes are only counted: reading them takes more calls
+            j = target.glab_json(["issue", "view", str(n), "-F", "json"] + where, cwd)
+            notes = j.get("user_notes_count")
+            return _clean_pair(j.get("title"), j.get("description"), label, hidden), [], notes if type(notes) is int and notes > 0 else 0
+        j = target.gh_json(["issue", "view", str(n), "--json", "title,body,url,comments"] + where, cwd)
+        text, parts, out = _clean_pair(j.get("title"), j.get("body"), label, hidden), [], 0
+        comments = j.get("comments")
+        # a pull request's number: its conversation is no spec
+        for i, c in enumerate(comments if isinstance(comments, list) and not re.search(r"/pull/\d+\Z", str(j.get("url"))) else (), 1):
+            if isinstance(c, dict) and c.get("authorAssociation") in _ROLES and not c.get("isMinimized"):
+                at = "%s comment %d" % (label, i)
+                parts.append((", comment by %s, %s" % (c["authorAssociation"], _clean(c.get("createdAt"), at, hidden)[:10]), _clean(c.get("body"), at, hidden)))
+            else:
+                out += 1
+        return text, parts, out
     except (target.Refuse, AttributeError):
         return None
 
 
-def _xrefs(prose: List[str]) -> List[tuple]:
-    """Issues named outside the target's repository, in text order: (tool, `-R` value, number, label) for
-    owner/repo#N and GitHub issue URLs (gh) and GitLab issue URLs (glab). Other trackers cannot be fetched."""
+def _xrefs(prose: List[str], tool: str, host: str) -> List[tuple]:
+    """Issues named with their repository, in text order: (tool, `-R` value, number, label) for
+    owner/repo#N (the target's `tool` and `host`), GitHub issue URLs (gh) and GitLab issue URLs (glab).
+    Other trackers cannot be fetched."""
+    at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
     seen, out = set(), []
     for t in prose:
-        hits = [(m.start(), "gh", m.group(1), m.group(2), m.group(1) + "#" + m.group(2)) for m in _XREF.finditer(t)
+        hits = [(m.start(), tool, at + m.group(1), m.group(2)) for m in _XREF.finditer(t)
                 if not _FILE_EXT.search(m.group(1))]  # src/app.py#12 is a file and a line, not a repository
         for m in _GH_URL.finditer(t):
-            repo = m.group(2) if m.group(1) == "github.com" else m.group(1) + "/" + m.group(2)
-            hits.append((m.start(), "gh", repo, m.group(3), repo + "#" + m.group(3)))
+            h = _host(m.group(1))
+            hits.append((m.start(), "gh", m.group(2) if h == "github.com" else h + "/" + m.group(2), m.group(3)))
         for m in _GL_URL.finditer(t):
-            repo = m.group(1) + "/" + m.group(2)
-            hits.append((m.start(), "glab", repo, m.group(3), repo + "#" + m.group(3)))
-        for _, tool, repo, n, label in sorted(hits):
-            if label not in seen:
-                seen.add(label)
-                out.append((tool, repo, n, label))
+            hits.append((m.start(), "glab", _host(m.group(1)) + "/" + m.group(2), m.group(3)))
+        for _, by, repo, n in sorted(hits):
+            label = repo + "#" + n
+            if label.lower() not in seen:  # a forge ignores case; the first spelling stays the label
+                seen.add(label.lower())
+                out.append((by, repo, n, label))
     return out
-
-
-def _xref_text(tj: dict, tool: str, repo: str, n: str, hidden: list) -> Optional[str]:
-    label = "issue %s#%s" % (repo, n)
-    try:
-        if tool == "glab":
-            j = target.glab_json(["issue", "view", n, "-F", "json", "-R", repo], tj["repo"])
-            return _clean_pair(j.get("title"), j.get("description"), label, hidden)
-        j = target.gh_json(["issue", "view", n, "--json", "title,body", "-R", repo], tj["repo"])
-        return _clean_pair(j.get("title"), j.get("body"), label, hidden)
-    except (target.Refuse, AttributeError):
-        return None
 
 
 def _tokens(text: str) -> set:
@@ -924,13 +933,15 @@ def _tokens(text: str) -> set:
 
 
 def _bd_show(repo: str, ref: str, hidden: list) -> Optional[str]:
-    """Title and description of the bd ticket `ref`; None when the repo has no .beads, bd is missing or the lookup fails."""
+    """Title, description and acceptance criteria of the bd ticket `ref`; None when the repo has no .beads, bd is missing or the lookup fails."""
     if not os.path.isdir(os.path.join(repo, ".beads")):
         return None
     try:
         j = target.bd_json(["show", ref, "--json"], repo)
         o = j[0] if isinstance(j, list) else j
-        return _clean_pair(o.get("title"), o.get("description"), "ticket " + ref, hidden)
+        text = _clean_pair(o.get("title"), o.get("description"), "ticket " + ref, hidden)
+        criteria = _clean(o.get("acceptance_criteria"), "ticket %s acceptance criteria" % ref, hidden)
+        return text + "\n\nAcceptance criteria:\n" + criteria if criteria.strip() else text
     except (target.Refuse, AttributeError, IndexError, KeyError, TypeError):
         return None
 
@@ -1059,8 +1070,8 @@ def _spec_files(repo: str, head_ls: dict, spec: Optional[str], toks: set, every:
 
 
 def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[str], found, hidden: list) -> tuple:
-    """(sources, capped_issues, sections, found, adr_only). sources hold kinds and ids only; every text is in sections, and the
-    record of each hidden span in it joins `hidden`."""
+    """(sources, capped_issues, sections, found, adr_only). sources hold kinds, ids, flags and counts only; every text is in sections, and
+    the record of each hidden span in it joins `hidden`."""
     kind, sources, pr_blocks = tj["kind"], [], []
     forge = None
     if kind in ("pr", "mr"):
@@ -1079,25 +1090,43 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
 
     prose = messages + [body]
     ids = {int(n) for t in prose for n in _ISSUE.findall(t)} | (forge["closing"] if forge else set())
+    # a reference that names the target's own repository is an own issue: one fetch, one section
+    tool, own = _own_repo(tj)
+    where, here = ["-R", own] if own else [], own.lower().removeprefix("github.com/")
+    xrefs = _xrefs(prose, tool, own.split("/")[0])
+    ids |= {int(x[2]) for x in xrefs if x[1].lower() == here}
+    xrefs = [x for x in xrefs if x[1].lower() != here]
     if kind == "pr":
         ids.discard(tj["number"])
     if kind == "mr":
         mrs = {int(n) for t in prose for n in _MR_REF.findall(t)} - {tj["number"]}
         sources += [{"kind": "gitlab-ref", "ref": "!%d" % n, "fetched": False} for n in sorted(mrs)]
     ids = sorted(ids)
-    texts = {}
-    for n in ids[:CAP_ISSUES]:
-        t = _issue_text(tj, n, hidden)
-        if t is not None:
-            texts[n] = t
-    sources += [{"kind": "issue", "ref": "#%d" % n, "fetched": n in texts} for n in ids]
-    xrefs = _xrefs(prose)
-    xtexts = {}
-    for tool, repo, n, label in xrefs[:CAP_ISSUES]:
-        t = _xref_text(tj, tool, repo, n, hidden)
-        if t is not None:
-            xtexts[label] = t
-    sources += [{"kind": "issue", "ref": x[3], "fetched": x[3] in xtexts} for x in xrefs]
+    issues = []  # section order: own issues by number, then cross-repository ones by label
+    groups = (([("#%d" % n, tool, where, n) for n in ids], list),
+              ([(label, ref_tool, ["-R", repo], n) for ref_tool, repo, n, label in xrefs], sorted))
+    got = {}  # one dict for both groups: an own label starts with "#", a cross-repository one never does
+    for refs, _ in groups:
+        for label, ref_tool, repo_args, n in refs[:CAP_ISSUES]:
+            found_issue = _issue(ref_tool, repo_args, n, tj["repo"], "issue " + label, hidden)
+            if found_issue is not None:
+                got[label] = found_issue
+    # the comments of all issues share one cap; the longest thread loses its oldest first, as a later ruling replaces it
+    size = {k: sum(len("".join(c).encode("utf-8", "replace")) for c in v[1]) for k, v in got.items()}
+    cut = dict.fromkeys(got, 0)
+    while sum(size.values()) > history.CAP_BYTES:
+        k = max(size, key=size.get)
+        size[k] -= len("".join(got[k][1].pop(0)).encode("utf-8", "replace"))
+        cut[k] += 1
+    for refs, order in groups:
+        for label, *_ in refs:
+            left_out = got[label][2] + cut[label] if label in got else 0
+            sources.append(dict({"kind": "issue", "ref": label, "fetched": label in got}, **({"comments_left_out": left_out} if left_out else {})))
+        for label in order([r[0] for r in refs if r[0] in got]):
+            text, comments, _ = got[label]
+            note = " (older trusted comments left out by the 64 KB cap: %d)" % cut[label] if cut[label] else ""
+            issues.append(("issue " + label + note, text))
+            issues += [("issue " + label + by, c) for by, c in comments]  # the role stands outside the block: a body cannot forge it
 
     # bd tickets named `<repo-dir>-xyz` in the commit messages (a whole-file target reads the recent history instead)
     recent = target.git(["log", "-30", "--format=%B"], tj["repo"], check=False) if kind in WHOLE else ""
@@ -1119,8 +1148,7 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
         texts_of[p], recs = sanitize.strip_prose(files[p])
         hidden += _spec_records(p, recs)
     sections = {"adrs": [(json.dumps(sanitize.escape_for_code(p)[0]), adrs[p]) for p in adrs],
-                "pr": pr_blocks, "issues": [("issue #%d" % n, texts[n]) for n in sorted(texts)] +
-                [("issue " + r, xtexts[r]) for r in sorted(xtexts)] + [("ticket " + r, tickets[r]) for r in sorted(tickets)],
+                "pr": pr_blocks, "issues": issues + [("ticket " + r, tickets[r]) for r in sorted(tickets)],
                 "files": [(json.dumps(sanitize.escape_for_code(p)[0]), t) for p, t in texts_of.items()]}
     other = bool(body.strip() or any(x.get("fetched", True) for x in sources if x["kind"] in ("issue", "gitlab-ref", "ticket", "file")))
     return sources, len(ids) > CAP_ISSUES or len(xrefs) > CAP_ISSUES, sections, other or bool(adrs), bool(adrs) and not other
@@ -1299,9 +1327,14 @@ def build(run: str, spec: Optional[str] = None, spec_paths=(), nit: bool = False
                led["label"], diff, "\n".join("- " + v for v in copies.values()) or "none",
                copies.get("CODING_STANDARDS.md", "absent at base"), contrib,
                "\n".join("- %s: %s" % (json.dumps(i["file"]), i["reason"]) for i in ignored) or "none", load_sec) + whole_std + skip + sib_sec + rub_sec)
+    # stdout is read before trust is recorded: another repository's issue is named by its place, never by a name the change wrote
+    others = [x["ref"] for x in sources if x["kind"] == "issue" and not x["ref"].startswith("#")]
+    left = {"other %d" % (others.index(x["ref"]) + 1) if x["ref"] in others else x["ref"]: x["comments_left_out"]
+            for x in sources if x.get("comments_left_out")}
     return {"status": "ok", "run": run, "label": led["label"], "spec_status": spec_status,
             "counts": {c: len(led[c]) for c in CATEGORIES},
-            "trust": stored_trust(led), "asked": led["trust_asked"] is True, **_source(led), **({"adr_only": True} if adr_only else {})}
+            "trust": stored_trust(led), "asked": led["trust_asked"] is True, **_source(led), **({"adr_only": True} if adr_only else {}),
+            **({"comments_left_out": left} if left else {})}
 
 
 TRUST_VALUES = ("own", "external")
