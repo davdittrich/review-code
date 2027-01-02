@@ -2657,7 +2657,10 @@ class LostRecovery(Lanes):  # gh-14: a lost line counts as recovered only when t
         bad = dict(b, severity="urgent")
         for first, retry, lost in (((a, bad), (a,), {"defects": 1}), ((a, bad), (dict(a, title="reworded"),), {"defects": 1}),
                                    ((a, bad), (a, b), None), ((dict(a, severity="urgent"), bad), (a,), {"defects": 1}),
-                                   ((bad, b), (b,), None), ((dict(b, trigger=None), b), (b,), None)):
+                                   ((bad, b), (b,), None), ((dict(b, trigger=None), b), (b,), None),
+                                   ((a, bad), (b,), None), ((dict(a, severity="urgent"), bad), (b,), {"defects": 1}),
+                                   ((a, bad), (b, dict(a, title="reworded")), None), ((a, bad), (dict(b, title="corrected"), a), None),
+                                   ((a, dict(b, trigger=None)), (b,), None)):
             with self.subTest(first=first, retry=retry):
                 self.rep("discard")
                 self.lane("defects", *first, self.INS)

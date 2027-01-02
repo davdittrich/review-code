@@ -1087,22 +1087,24 @@ def _sources(x):
     return x
 
 
-def _lost_ids(lines, lane, sent):
+def _digests(*values):
+    """A short digest of each value, "-" for one that is no text: a correction may supply it."""
+    return ":".join(hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest()[:8] if isinstance(v, str) and v else "-" for v in values)
+
+
+def _alike(a, b):
+    """Two _digests are of one finding: what both hold is equal, and both hold something."""
+    both = [(x, y) for x, y in zip(a.split(":"), b.split(":")) if "-" not in (x, y)]
+    return bool(both) and all(x == y for x, y in both)
+
+
+def _lost_ids(lines, lane, sent, prior=()):
     """(the id of each lost wire line, the ids `sent` carries), for _counts. `sent` is (id, title, trigger) of each accepted line, under each id its
-    quote may have: the stored quote may be rewritten. One id may name several findings of a lane, so the distinct (title, trigger) of an id are
-    numbered, those of `sent` first: X, X#2, X#3. A retry that carries one of two then recovers one. A line that names no id gives
-    None; a line whose finding `sent` holds is not lost."""
-    seen, found, out = {}, set(), []
-
-    def nth(i, title, trigger):
-        keys, k = seen.setdefault(i, []), json.dumps([title, trigger])  # JSON: a rejected line's title may be a list
-        if k not in keys:
-            keys.append(k)
-        n = keys.index(k) + 1
-        return i if n == 1 else "%s#%d" % (i, n)
-
-    for i, title, trigger in sent:
-        found.add(nth(i, title, trigger))
+    quote may have: the stored quote may be rewritten. One id may name several findings of a lane, so the findings of an id are
+    numbered: X, X#2, X#3. A finding that an earlier try lost (`prior`, the stored ids) keeps its number; the others take the free
+    numbers, those of `sent` first. A retry that carries one of two then recovers that one. A lost id is stored as "<number form> <_digests of title
+    and trigger>". A line that names no id gives None; a line whose finding `sent` holds is not lost."""
+    rows, out = [(i, _digests(title, trigger)) for i, title, trigger in sent], []
     for ln in lines:
         i = _lost_id(ln, lane)
         if i is None:
@@ -1111,8 +1113,19 @@ def _lost_ids(lines, lane, sent):
         o = _parse(ln, _loads)[1]
         said = [(n, o[k]) for n, k in ((1, "title"), (2, "trigger")) if isinstance(o.get(k), str)]
         if not any(c[0] == i and all(c[n] == v for n, v in said) for c in sent):
-            out.append(nth(i, o.get("title"), o.get("trigger")))
-    return out, found
+            out.append((i, _digests(o.get("title"), o.get("trigger"))))
+    rows += [r for r in out if r]
+    kept = [(n, n.partition("#")[0], was) for n, _, was in (p.partition(" ") for p in prior if p)]
+    name = {}
+    for i, k in rows:
+        n = next((n for n, of, was in kept if of == i and _alike(was, k)), None)
+        if n:
+            name[i, k] = n
+    for i, k in rows:
+        if (i, k) not in name:
+            used = set(name.values())
+            name[i, k] = next(n for n in itertools.chain([i], ("%s#%d" % (i, x) for x in itertools.count(2))) if n not in used)
+    return [r and name[r] + " " + r[1] for r in out], {name[r] for r in rows[:len(sent)]}
 
 
 def _candidate(o, pin, lane, base, ctx=None, nit_mode=False):
@@ -1437,7 +1450,7 @@ def _counts(run, name=None, lost=0, repaired=None, drop=lambda n: False, ids=Non
             # a complete retry that again loses no id-less line is taken as having recovered it. A heuristic: the retry may
             # have dropped that finding instead. Upgrade only if a stable per-line key (e.g. the line's index) is ever stored.
             clear = complete and None not in ids
-            keep = [i for i in prior if (i is None and not clear) or (i is not None and i not in found)]
+            keep = [i for i in prior if (i is None and not clear) or (i is not None and i.partition(" ")[0] not in found)]
             c["recovered"][name] = c["recovered"].get(name, 0) + len(prior) - len(keep)
             c["lost_ids"][name] = keep + ids
             c["lost"][name] = len(c["lost_ids"][name])
@@ -1961,7 +1974,7 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     new.update(proof=proof, read=read, claimed=claimed)
     rejected, repaired, disp, unmatched, _, sent = (new.pop(k) for k in ("rejected", "repaired", "dispositions", "unmatched", "claims", "sent"))  # unmatched: a count only, an entry's text may hold spec text or a hidden character
     lost = [ln for why, ln, _, _ in rejected if why not in nit.REFUSED]  # the rejected file and the disposition keep a refused nit
-    (ids, found), full = _lost_ids(lost, lane, sent), new["complete"]  # of this reply alone: a try recovers only what it carries
+    (ids, found), full = _lost_ids(lost, lane, sent, _counts(run)["lost_ids"].get(key, ())), new["complete"]  # of this reply alone: a try recovers only what it carries
     if prior:  # a try adds to the earlier ones of its call; a repeat stays as first sent
         new = dict(prior, **new)
         new.update({k: prior[k] or new[k] for k in ("proof", "complete")}, candidates=sorted(

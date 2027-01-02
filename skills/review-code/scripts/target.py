@@ -1545,6 +1545,17 @@ def _checkout_root(top: str, head: str) -> str:
     return os.path.realpath(top) if os.path.realpath(top) in held or not held else held[0]
 
 
+def _write_difference(run: str, tree: Optional[str], paths: dict) -> Tuple[str, str]:
+    """Write the checkout difference `paths` (escaped path -> tag) against the pinned `tree`: (difference.json, difference.txt)."""
+    full, names = os.path.join(run, "difference.json"), os.path.join(run, "difference.txt")
+    # the fallback for runs without difference_list: a path as written (gh#52); shown() leaves no lone surrogate
+    write_private(full, json.dumps({"version": 1, "pinned_tree": tree, "paths": [
+        {"path": p, "tag": paths[p]} for p in sorted(paths)]}, sort_keys=True, indent=2, ensure_ascii=False))
+    # what lanes search: one path per line, so ^path$ anchors and no JSON escape hides a name
+    write_private(names, "".join(p + "\n" for p in sorted(p.replace("\n", "<U+000A>").replace("\r", "<U+000D>") for p in paths)))
+    return full, names
+
+
 def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
     top = _toplevel(cwd)
     kind = candidate["kind"]
@@ -1598,13 +1609,7 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
     marks = [(sanitize.escape_for_code(n), n) for n in names + [e["path"] for e in excluded]]
     named = [{"file": esc, "name": True, "codepoints": [c for h in hits for c in h["codepoints"]]}
              for (esc, hits), _ in marks if hits]
-    diff_path = os.path.join(run, "difference.json")
-    write_private(diff_path, json.dumps({"version": 1, "pinned_tree": pt["pinned_tree"], "paths": [
-        {"path": shown(p), "tag": pt["paths"][p]} for p in sorted(pt["paths"])]}, sort_keys=True, indent=2,
-        ensure_ascii=False))  # the fallback for runs without difference_list: a path as written (gh#52); shown() leaves no lone surrogate
-    list_path = os.path.join(run, "difference.txt")  # what lanes search: one path per line, so ^path$ anchors and no JSON escape hides a name
-    write_private(list_path, "".join(p + "\n" for p in sorted(
-        shown(p).replace("\n", "<U+000A>").replace("\r", "<U+000D>") for p in pt["paths"])))
+    diff_path, list_path = _write_difference(run, pt["pinned_tree"], {shown(p): tag for p, tag in pt["paths"].items()})
     rec = {
         "difference_list": list_path, "pinned_tree": pt["pinned_tree"], "pinned_head": pt["pinned_head"], "checkout_head": pt["checkout_head"],
         "difference": diff_path, "difference_count": len(pt["paths"]), "integrity": integ,
@@ -1756,10 +1761,25 @@ def _resume(run: str, rec: dict, other: bool = False) -> Optional[dict]:
             return None
         if other:
             return {"run": run, "created": old["created"],
-                    "options": [shown(o) for o in was["options"] if not o.startswith(_TIER_SETTING)]}
+                    "options": [w for o in was["options"] if not o.startswith(_TIER_SETTING) for w in shown(o).split(" ", 1)]}
         return {"run": run, "mode": load_json(run, "plan.json")["mode"], "created": old["created"]}
     except (OSError, Refuse, KeyError, TypeError):  # TypeError: a run without a stored request
         return None
+
+
+def _renew(run: str, rec: dict) -> None:
+    """Give the resumed `run` the checkout difference of now, against its own pinned tree: its lanes read the checkout as it is now.
+    The new pin of an in-place target holds the edits since, so the paths that differ between the two pins count too."""
+    old = load_json(run, "target.json")
+    paths = {e["path"]: e["tag"] for e in load_json(rec["run"], "difference.json")["paths"]}
+    if old["pinned_tree"] != rec["pinned_tree"]:
+        paths.update((shown(p), "modified") for p in _split(git_bytes(
+            ["diff-tree", "-r", "-z", "--name-only", old["pinned_tree"], rec["pinned_tree"]], rec["root"])))
+    _write_difference(run, old["pinned_tree"], paths)
+    write_atomic(os.path.join(run, "target.json"), json.dumps(dict(old, difference_count=len(paths)), sort_keys=True, indent=2).encode())
+    sys.modules.setdefault("target", sys.modules[__name__])  # ledger imports target: as a script, this module is __main__
+    import ledger
+    ledger.retree(run)
 
 
 def _unfinished(rec: dict, other: bool = False) -> Optional[dict]:
@@ -1808,9 +1828,8 @@ def main(argv: List[str], cwd: Optional[str] = None) -> int:
         if runs and not resume:
             raise _stale(old)
         other = None if resume else _unfinished(rec, True)
-        for name in ("difference.json", "difference.txt") if resume else ():  # its lanes read the checkout as it is now
-            with open(os.path.join(rec["run"], name), "rb") as fh:
-                write_atomic(os.path.join(resume["run"], name), fh.read())
+        if resume:
+            _renew(resume["run"], rec)
     except Refuse as r:
         emit({"status": "skip" if r.reason in SKIP_REASONS else "refuse", "reason": r.reason, "detail": r.detail})
         return 1
