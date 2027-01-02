@@ -998,6 +998,11 @@ class TestFilter(Local):
         self.assertEqual((rc, t["included"]), (0, ["bad<BYTES:1>.txt"]))
         self.assertIn({"file": "bad<BYTES:1>.txt", "name": True, "codepoints": ["BYTES:1"]}, t["hidden_chars"])
 
+    def test_repo_key_reads_a_port_only_after_a_scheme(self):
+        for url, key in (("git@github.com:1234/tool.git", "github.com/1234/tool"), ("ssh://git@github.com:22/o/r", "github.com/o/r"),
+                         ("https://ghe.example:8443/o/r.git", "ghe.example/o/r")):
+            self.assertEqual(target._repo_key(url), key, url)
+
     def test_forge_key_ignores_web_port(self):
         self.assertEqual(target._forge_key("ghe.example:8443", "O/R"),
                          target._repo_key("git@ghe.example:O/R.git"))

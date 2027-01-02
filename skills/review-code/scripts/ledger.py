@@ -53,9 +53,11 @@ STDOUT_KEYS = {"status", "difference", "reason", "detail", "run", "label", "spec
 _ROLES = ("OWNER", "MEMBER", "COLLABORATOR")  # a comment by any other role is no spec: anyone may write one
 _ISSUE = re.compile(r"(?<![\w/&])#([0-9]{1,9})\b")  # nine digits at most: int() of a longer run is attacker-sized
 _MR_REF = re.compile(r"(?<![\w/&])!([0-9]{1,9})\b")
-_HOST = r"[A-Za-z0-9][\w.-]*"
+_HOST = r"[A-Za-z0-9][\w.-]*(?::[0-9]+)?"
 _XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
+_GL_XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][\w.-]*(?:/[\w.-]+)+)#([0-9]{1,9})\b")  # the same on GitLab: a group may hold subgroups
 _FILE_EXT = re.compile(r"\.(?:py|js|ts|tsx|jsx|md|rst|txt|go|rs|java|c|h|cpp|rb|php|json|ya?ml|toml|sh|cfg|ini|html|css)\Z", re.I)
+_ANY_EXT = re.compile(r"/.*/.*\.[A-Za-z]\w{0,4}\Z")  # shortcut: g/sub/my.app#1 is taken for a file too, its issue URL is not
 _GH_URL = re.compile(r"https?://(%s)/([\w.-]+/[\w.-]+)/issues/([0-9]{1,9})\b" % _HOST)
 _GL_URL = re.compile(r"https?://(%s)/([\w.-]+(?:/[\w.-]+)+?)/-/issues/([0-9]{1,9})\b" % _HOST)
 INDEX = "--cached"  # _grep rev that searches the index (staged target)
@@ -184,9 +186,7 @@ def _diff_symbols(diff: Iterable[str]) -> Iterator[Tuple[str, str, str]]:
                 yield from _def_names([("hunk header", parts[2])], cur)
         elif hdr:
             if line.startswith(("--- ", "+++ ")):
-                p = sanitize.unquote_path(line[4:])
-                if p != "/dev/null":
-                    cur = p[2:]
+                cur = sanitize._hdr_path(line[4:], "a/" if line[0] == "-" else "b/") or cur
         elif line[:1] in ("+", "-"):
             yield from _def_names([("changed line", line[1:])], cur)
         elif line[:1] == " ":
@@ -894,6 +894,11 @@ def _host(netloc: str) -> str:
     return netloc.lower().removeprefix("www.")
 
 
+def _repo_id(repo: str) -> str:
+    """A `-R` value as compared with another: lowercase, without a port (an ssh remote names none) and the default host."""
+    return re.sub(r"\A([^/]+):[0-9]+/", r"\1/", repo.lower()).removeprefix("github.com/")
+
+
 def _issue(tool: str, where: List[str], n, cwd: str, label: str) -> Optional[Tuple[str, List[Tuple[str, str]], int, List[dict]]]:
     """(title and body of issue `n`, its trusted comments (heading, text) oldest first, comments left out, hidden records), or None when
     the forge call fails. `where` is the `-R` argument pair, or empty. Each part is cleaned alone, so no hidden span reaches past its part."""
@@ -927,8 +932,9 @@ def _xrefs(prose: List[str], tool: str, host: str) -> List[tuple]:
     at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
     seen, out = set(), []
     for t in prose:
-        hits = [(m.start(), tool, at + m.group(1), m.group(2)) for m in _XREF.finditer(t)
-                if not _FILE_EXT.search(m.group(1))]  # src/app.py#12 is a file and a line, not a repository
+        hits = [(m.start(), tool, r if at and r.startswith(at) else at + r, m.group(2))
+                for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t) for r in [m.group(1)]
+                if not _FILE_EXT.search(r) and not _ANY_EXT.search(r)]  # src/app.py#12 is a file and a line, not a repository
         for m in _GH_URL.finditer(t):
             h = _host(m.group(1))
             hits.append((m.start(), "gh", m.group(2) if h == "github.com" else h + "/" + m.group(2), m.group(3)))
@@ -1106,10 +1112,10 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     ids = {int(n) for t in prose for n in _ISSUE.findall(t)} | (forge["closing"] if forge else set())
     # a reference that names the target's own repository is an own issue: one fetch, one section
     tool, own = _own_repo(tj)
-    where, here = ["-R", own] if own else [], own.lower().removeprefix("github.com/")
+    where, here = ["-R", own] if own else [], _repo_id(own)
     xrefs = _xrefs(prose, tool, own.split("/")[0])
-    ids |= {int(x[2]) for x in xrefs if x[1].lower() == here}
-    xrefs = [x for x in xrefs if x[1].lower() != here]
+    ids |= {int(x[2]) for x in xrefs if _repo_id(x[1]) == here}
+    xrefs = [x for x in xrefs if _repo_id(x[1]) != here]
     if kind == "pr":
         ids.discard(tj["number"])
     if kind == "mr":

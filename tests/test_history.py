@@ -195,6 +195,16 @@ class Renamed(Repo):
         self.assertIn("five before the move", log)
 
 
+class RecordMark(Repo):
+    def test_a_changed_line_that_holds_the_record_mark_makes_no_row(self):
+        self.edit({5: "'\x01junk'"}, "five holds the mark")
+        self.feature({5: "new"})
+        self.build()
+        log = self.history(FILE).split("## log")[1]
+        self.assertIn("five holds the mark", log)
+        self.assertNotIn("unknown :", log)
+
+
 class Caps(Repo):
     def test_a_hunk_blamed_on_more_than_five_commits_keeps_five_and_records_the_cut(self):
         for n in range(10, 18):  # eight consecutive lines, each last written by its own commit

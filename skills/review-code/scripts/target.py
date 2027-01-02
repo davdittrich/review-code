@@ -51,7 +51,7 @@ OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # SHA-1 or SHA-256, lowercas
 PR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/pull/([0-9]+)(?:[/?#].*)?", re.S)
 MR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/-/merge_requests/([0-9]+)(?:[/?#].*)?", re.S)
 _DIGITS = re.compile(r"[0-9]+")
-_REMOTE_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?[:/](.+?)/?", re.I | re.S)
+_REMOTE_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://(?:[^@/]+@)?(?P<host>[^/:]+)(?::[0-9]+)?/|(?:[^@/]+@)?(?P<scp>[^/:]+)[:/])(?P<path>.+?)/?", re.I | re.S)
 _SSH_443 = {"ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com"}  # a forge's ssh host for port 443
 _WEB_HOST = re.compile(r".+\.[a-z]{2,}(?::[0-9]+)?")  # a host such as github.com-work is an unresolved ssh alias, no forge
 _OWN_ORDER = ("upstream", "origin")  # gh's order without its "github": a mirror beside a GitLab origin must not win
@@ -473,10 +473,10 @@ def _repo_key(url: str) -> Optional[str]:
     m = _REMOTE_URL.fullmatch(url.strip())
     if not m:
         return None
-    path = m.group(2)
+    host, path = m["host"] or m["scp"], m["path"]
     if path.lower().endswith(".git"):
         path = path[:-4]
-    return (_SSH_443.get(m.group(1).lower(), m.group(1)) + "/" + path).lower()
+    return (_SSH_443.get(host.lower(), host) + "/" + path).lower()
 
 
 def _forge_key(host: str, path: str) -> str:

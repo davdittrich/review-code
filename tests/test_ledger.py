@@ -1561,6 +1561,21 @@ class Spec(Base):
         _, led = self.build(kind="path", included=["notes/prd.md"], found=["notes/prd.md", "notes/other.md"])
         self.assertEqual([s["ref"] for s in led["spec"]["sources"]], ["notes/other.md"])
 
+    def test_a_reference_with_a_port_or_a_subgroup_is_found(self):  # GitHub #124
+        for tool, text, want in (
+                ("glab", "https://git.example.com:8443/g/p/-/issues/3", "git.example.com:8443/g/p"),
+                ("gh", "https://ghe.example.com:8443/o/r/issues/3", "ghe.example.com:8443/o/r"),
+                ("glab", "see g/sub/p#5", "git.example.com/g/sub/p"), ("gh", "see g/sub/p#5", None),
+                ("glab", "src/app.py#12 docs/a/b.md#3 src/main/Foo.kt#1", None),
+                ("glab", "see git.example.com/g/sub/p#5", "git.example.com/g/sub/p")):
+            with self.subTest(text=text, tool=tool):
+                self.assertEqual([r[1] for r in ledger._xrefs([text], tool, "git.example.com" if tool == "glab" else "github.com")],
+                                 [want] if want else [])
+
+    def test_the_symbols_of_a_file_name_with_a_space_keep_the_name(self):
+        diff = "diff --git a/my file.py b/my file.py\n--- a/my file.py\t\n+++ b/my file.py\t\n@@ -0,0 +1 @@\n+def foo(): pass\n"
+        self.assertEqual({s[1] for s in ledger._diff_symbols(diff.split("\n"))}, {"my file.py"})
+
     def test_file_fragments_are_not_cross_repo_refs(self):
         refs = ledger._xrefs(["see src/app.py#12, docs/guide.md#3 and Makefile#4 but acme/widgets#7"], "gh", "")
         self.assertEqual([r[3] for r in refs], ["acme/widgets#7"])
