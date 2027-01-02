@@ -566,14 +566,19 @@ def _cited(pin, path, line, end, quote):
 _NAME = r"[`'\"]?([\w][\w./+-]*)[`'\"]?"
 # shortcut: a fixed English word list; a claim worded otherwise is not caught and is verified as before; no symbol word (undefined, not defined, name, function ...): a symbol that shares a pinned file's name is no missing file
 _GONE = r"(?:is |are |was )?(?:missing|absent|not found|nonexistent|non-existent|does not exist|doesn't exist)"
-_MISSING = re.compile(r"%s\s+%s(?=\s*(?:$|[.,;:)!]|(?:from|in|at|on|here|there)\b))|(?:missing|absent|undefined|nonexistent|"
-                      r"non-existent|no such)\s+(?:file|module|path)\s+%s(?=$|[\s.,;:)!])"
-                      % (_NAME, _GONE, _NAME), re.I)
+_END = r"\s*(?:$|[.,;:)!](?!\w))"
+_ART = r"(?:(?:the|this|its|our)\s+)?(?:(?:source|working|current)\s+)?"
+# the places that mean "this tree has no such file"; any other place ("from the manifest", "in the sdist") names what lacks the entry,
+# and the claim goes to the verifier. The last four count for a name with a "/" only (_SYMBOL_TAIL)
+_PLACE = (r"\s+(?:here|there|(?:from|in|at|on)\s+" + _ART + r"(?:repo|repository|tree|checkout|project|codebase|branch|commit|disk|HEAD|"
+          r"imports?|scope|namespace|module)(?:\s+root)?)(?:\s*(?:$|[.,;:)!?](?!\w)|-+(?!\w)|[\u2013\u2014])|\s+(?:and|so|but)\b)")
+_MISSING = re.compile(r"%s\s+%s(?=%s|%s)|(?:missing|absent|undefined|nonexistent|non-existent|no such)\s+(?:file|module|path)\s+%s"
+                      r"(?=%s|%s|\s+(?!\s|(?:from|in|at|on)\b))" % (_NAME, _GONE, _END, _PLACE, _NAME, _END, _PLACE), re.I)
 
 
-# a name "missing from the imports/scope/namespace/module" is a symbol claim unless it holds a "/"; any other tail stays a file claim;
+# a name "missing from the imports/scope/namespace/module" is a symbol claim unless it holds a "/";
 # shortcut: a slashless file name with this tail ("config.yaml is missing from the module") also stays a finding, left to the verifier
-_SYMBOL_TAIL = re.compile(r"\s*(?:from|in)\s+(?:the\s+|this\s+|its\s+)?(?:imports?|scope|namespace|module)\b", re.I)
+_SYMBOL_TAIL = re.compile(r"\s*(?:from|in)\s+" + _ART + r"(?:imports?|scope|namespace|module)\b", re.I)
 # a name after a preposition ("error handling in x.py is missing", "test for x.py") is where the missing thing lives, not the
 # subject; shortcut: a file claim worded so ("the file at x.py is missing") stays a finding, left to the verifier
 _OBJECT = re.compile(r"\b(?:in|of|for|to|from|within|inside|into|on|at|by|with|under)\s+(?:the\s+|this\s+|its\s+|an?\s+)?$", re.I)

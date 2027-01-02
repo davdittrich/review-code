@@ -182,6 +182,33 @@ class MissingSymbolNamedLikeAFile(tr.Base):
                           tr.cand("def load():", 1, title="load is missing from the repo", trigger="x"))
         self.assertEqual(reasons(out), [("downgraded", "claims-missing")] * 2)
 
+    def test_a_file_missing_from_some_other_list_stays_a_finding(self):  # review-code-1024
+        for title in ("src/calc.py is missing from the manifest", "src/calc.py is missing in the sdist", "src/calc.py is not found on the include path",
+                      "src/calc.py is missing from the project manifest", "missing file src/calc.py in the manifest",
+                      "missing file `src/calc.py`  from MANIFEST.in", "no such file src/calc.py at the install target",
+                      "src/calc.py is missing from the wheel", "src/calc.py is missing from our wheel and the import fails",
+                      "src/calc.py is not found at runtime", "missing file src/calc.py at runtime",
+                      "src/calc.py is missing from the source distribution", "src/calc.py is missing from the repository root manifest",
+                      "src/calc.py is missing in the tree-shaken bundle"):
+            with self.subTest(title=title):
+                self.rep("discard")
+                self.assertEqual(reasons(self.ingest(tr.cand("return a - b", 5, title=title, trigger="x"))), [("accepted", None)])
+
+    def test_a_file_missing_from_the_tree_still_downgrades(self):  # review-code-1024
+        for title in ("src/calc.py is missing from this repository", "src/calc.py does not exist in the tree.", "src/calc.py is missing here",
+                      "src/calc.py does not exist on disk", "src/calc.py is missing at HEAD, so", "missing file src/calc.py in the repo",
+                      "missing file src/calc.py breaks the import", "missing file `src/calc.py`.",
+                      "src/calc.py is missing from the repository root", "src/calc.py is missing from the source tree",
+                      "src/calc.py is missing from the working tree", "src/calc.py is missing in the current branch",
+                      "src/calc.py does not exist at this commit", "src/calc.py is missing in our repo",
+                      "src/calc.py is missing in the repository and import fails", "src/calc.py is missing in the tree - build breaks",
+                      "src/calc.py is missing from the tree\u2014build breaks", "Is src/calc.py missing in the repo?",
+                      "src/calc.py is missing from the checkout so imports fail", "src/calc.py is missing from the project but referenced",
+                      "src/calc.py is missing from our imports"):
+            with self.subTest(title=title):
+                self.rep("discard")
+                self.assertEqual(reasons(self.ingest(tr.cand("return a - b", 5, title=title, trigger="x"))), [("downgraded", "claims-missing")])
+
 
 class InvisibleEntryPoints(tr.Lanes):
     """review-code-kiq3: every other place a lane's raw quote enters (a repaired control character, a lost line's id) reads
