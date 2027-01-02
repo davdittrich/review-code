@@ -143,13 +143,14 @@ class Repo(Base):
         self.assertEqual([x["part"] for x in self.calls()], [1])
         self.assertEqual(self.spans(), [["b.py", 1, 6]])
 
-    def test_a_retry_replaces_findings_and_keeps_what_was_read(self):  # R9
+    def test_a_retry_keeps_the_findings_of_the_first_try(self):  # F6
         (c,) = self.calls()
         text = self.text(c)
         self.reply(c, text, bug("a.py", 5, "return open(path).read()"), numbers=(1, 6))
-        out = self.reply(c, text, bug("b.py", 2, "return 1"), numbers=(7, 13))
-        self.assertEqual(out["lanes"]["defects"], "complete")
-        self.assertEqual([x["path"] for x in tr.tp.load(self.run_dir, "candidates.json")["candidates"]], ["b.py"])
+        again = dict(bug("a.py", 5, "return open(path).read()"), severity="noted")  # the same finding: one row, as first sent
+        out = self.reply(c, text, again, bug("b.py", 2, "return 1"), numbers=(7, 13))
+        self.assertEqual((out["lanes"]["defects"], out["merged"]), ("complete", 0))
+        self.assertEqual(sorted((x["path"], x["severity"]) for x in tr.tp.load(self.run_dir, "candidates.json")["candidates"]), [("a.py", "required"), ("b.py", "required")])
         self.assertEqual(self.calls(), [])
 
     def test_continuation_has_its_own_tries(self):
@@ -503,6 +504,14 @@ class Spec(Base):
         (c,) = self.calls()
         self.assertEqual(self.answer(c, none=[self.at["close"]])["lanes"]["spec"], "complete")
         self.assertEqual(self.rendered()["verdict"], "No blocking findings")
+
+    def test_a_retry_keeps_the_answers_of_the_first_try(self):  # F6
+        entry = {"declined": [{"spec_line": self.at["bytes"], "why": "w"}]}
+        rest = [b for b in self.other if not b[0] <= self.at["bytes"] <= b[1]]
+        self.answer(self.call, rest, more=[entry])
+        out = self.answer(self.call, [self.at["close"]], more=[entry])
+        self.assertEqual((out["lanes"]["spec"], self.calls()), ("complete", []))
+        self.assertEqual(self.rendered()["declined"], entry["declined"])
 
     def test_spec_continuation_keeps_line_numbers(self):
         self.answer(self.call, self.other)

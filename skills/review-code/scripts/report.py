@@ -30,8 +30,8 @@ writes the report to a file and prints it, bounded):
     report.py ingest   --run DIR [--lane defects|standards|spec|sota] [--shard N] [--part N] [--agent ID [--stdin] | --no-reply]
                                    candidate lines + one ["inspected", [path, ...]] pair line (SOTA: item numbers); Defects lane only: one ["summary", text] pair (text up to SUMMARY_MAX characters), alone on its line or glued as the first pair of the first finding line; the first wins, and a later, over-long or blank separate one gets disposition rejected `bad-summary` (no rejected row, not counted in dropped); one `</message>` ending the whole reply is dropped;
                                    one reply per call: the key is <lane>, or <lane>@N for shard N (a plan.json shard id), and +K after
-                                   it for part K, a continuation that `status` lists. A later reply of the same call replaces its
-                                   findings; what it read and claimed adds up. --stdin with --agent takes the reply from stdin and
+                                   it for part K, a continuation that `status` lists. A later reply of the same call adds to
+                                   the earlier ones. --stdin with --agent takes the reply from stdin and
                                    only the transcript from the agent. --no-reply: the call ended without a usable reply.
                                    Conventions of a shard are checked in <run>/shards/N/conventions. Every
                                    cite of ingest and verdicts is checked in the pinned tree (target.json pinned_tree)
@@ -44,9 +44,7 @@ writes the report to a file and prints it, bounded):
                                    capture-incomplete (only a stop capture, and it lacks that line), agent-mismatch (the stored
                                    agent type is not the plan's for the lane or batch, or a verdicts reply names none of the
                                    batch's ids), agent-reused (the id served another call of this run), empty-capture (no
-                                   inspected line for ingest, no wire line for verdicts). A retry without an `inspected`
-                                   line is refused no-inspected-line when the stored reply of the call has one or the retry has no
-                                   wire line at all, and still counts as a try. A successful call consumes the capture; verdicts needs --batch.
+                                   inspected line for ingest, no wire line for verdicts). A successful call consumes the capture; verdicts needs --batch.
     report.py render   --run DIR [--format text|json|sarif]
                                    writes <run>/report.txt, .json or .sarif and prints it when within target.MAX_PREVIEW
                                    characters (text adds `full report: <path>`); longer text prints the unindented lines, then the nit places that fit, cut
@@ -1951,19 +1949,20 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
         _counts(run, key)
         return {"status": "ok", "lanes": state}
     new = _read_lane(text, lane, run, shard) if text is not None else _no_reply()
-    if prior and not new["complete"] and (prior["complete"] or not new["dispositions"]):  # a partial retry would lose the rest
-        _counts(run, key)  # a refused retry is still a try
-        raise target.Refuse("no-inspected-line", "the reply has no inspected line, so it may be partial, and it would replace the stored "
-                            "findings of the call: send the full corrected reply, the inspected line included")
     rows = coverage.scope(run, base)
     given = parts[key]["ranges"] if part is not None else [[1, len(rows)]] if rows else []
     proof, read, claimed = _seen(run, key, given, agent, new, rows)
     new.update(proof=proof, read=read, claimed=claimed)
-    if prior:  # what the earlier tries of this call read and named stays; its findings are replaced
-        new.update(proof=proof or prior["proof"], read=coverage.ranges_of(coverage.numbers(prior["read"] + read)), claimed=coverage.ranges_of(coverage.numbers(prior["claimed"] + claimed)),
-                   inspected=prior["inspected"] + [a for a in new["inspected"] if a not in prior["inspected"]])
-    lanes[key] = new
     rejected, repaired, disp, unmatched, _ = (new.pop(k) for k in ("rejected", "repaired", "dispositions", "unmatched", "claims"))  # unmatched: a count only, an entry's text may hold spec text or a hidden character
+    lost = [ln for why, ln, _, _ in rejected if why not in nit.REFUSED]  # the rejected file and the disposition keep a refused nit
+    (ids, found), full = _lost_ids(lost, lane, new["candidates"]), new["complete"]  # of this reply alone: a try recovers only what it carries
+    if prior:  # a try adds to the earlier ones of its call; a repeat stays as first sent
+        new = dict(prior, **new)
+        new.update({k: prior[k] or new[k] for k in ("proof", "complete")}, candidates=sorted(
+            {_same(c): c for c in new["candidates"] + prior["candidates"]}.values(), key=lambda c: c["id"]))
+        new.update((k, prior[k] + [x for x in new[k] if x not in prior[k]]) for k in ("inspected", "declined"))
+        new.update((k, coverage.ranges_of(coverage.numbers(prior[k] + new[k]))) for k in ("read", "claimed", "answered"))
+    lanes[key] = new
     own = {n: v for n, v in lanes.items() if _base(n) == base}
     asked = coverage.blocks(run) if lane == "spec" else ()
     left = _left(rows, list(own.values()), asked)
@@ -2008,11 +2007,7 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     for k, x in more.items():
         target.write_private(_part_file(run, k), coverage.render(rows, x["ranges"]))
     _reject(run, key, rejected)
-    lost = [(why, ln) for why, ln, _, _ in rejected if why not in nit.REFUSED]  # the rejected file and the disposition keep a refused nit
-    ids, found = _lost_ids([ln for _, ln in lost], lane, lanes[key]["candidates"])
-    _counts(run, key, len(ids), {key: repaired}, lambda n: n == key or n == "serial" or n.startswith("batch-"),
-            ids, found,
-            lanes[key].get("complete") is True)
+    _counts(run, key, len(ids), {key: repaired}, lambda n: n == key or n == "serial" or n.startswith("batch-"), ids, found, full)
     short = _short(run, {"lane_state": state})
     _put(os.path.join(run, "candidates.json"), json.dumps(
         {"candidates": cands, "dropped": dropped, "inspected": [a for n in sorted(lanes) for a in lanes[n]["inspected"]],

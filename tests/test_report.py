@@ -934,7 +934,7 @@ class MultiLane(Lanes):
         self.assertEqual(out["lanes"], {"defects": "complete"})
         out = self.lane("standards", mc(2, "lean"))
         self.assertEqual(out["lanes"], {"defects": "complete", "standards": "incomplete"})
-        self.assertEqual(self.lane("defects", rc=1)["reason"], "no-inspected-line")  # an empty reply takes no finding away
+        self.assertEqual(self.lane("defects")["ids"], out["ids"])  # an empty reply takes no finding away
         self.assertEqual(self.status()["lane_state"], out["lanes"])
 
     def test_one_pair_inspected_line_without_its_outer_bracket_completes_the_lane(self):  # gh-14
@@ -948,24 +948,19 @@ class MultiLane(Lanes):
         self.assertEqual(rc, 0, out)
         self.assertEqual(json.loads(out)["lanes"], {"defects": "complete"})
 
-    def test_a_retry_without_an_inspected_line_is_refused_and_keeps_the_complete_lane(self):  # gh-14
-        first = self.lane("defects", mc(2), mc(6), {"inspected": ["src/calc.py"]})
-        out = self.lane("defects", mc(2), rc=1)
-        self.assertEqual(out["reason"], "no-inspected-line")
-        self.assertEqual(self.doc()["lanes"], {"defects": "complete"})
-        self.assertEqual(self.lane("defects", mc(2), mc(6), {"inspected": ["src/calc.py"]})["ids"], first["ids"])  # full retry still replaces
+    def test_a_retry_without_an_inspected_line_adds_and_keeps_the_complete_lane(self):  # gh-14
+        self.proven = False
+        first = self.lane("defects", [["summary", "s"]], mc(2), {"inspected": ["src/calc.py"]})
+        out = self.lane("defects", mc(6))
+        self.assertEqual((len(out["ids"]), set(first["ids"]) < set(out["ids"])), (2, True))
+        self.assertEqual((self.doc()["lanes"], self.doc()["summary"]), ({"defects": "complete"}, [{"lane": "defects", "text": "s"}]))
+        self.assertEqual(self.status()["attempts"]["defects"]["attempts"], 2)  # SKILL.md step 7: the script counts every ingest
 
-    def test_a_refused_retry_still_counts_as_a_try(self):  # SKILL.md step 7: the script counts every ingest
-        self.lane("defects", mc(2), mc(6), {"inspected": ["src/calc.py"]})
-        self.lane("defects", mc(2), rc=1)
-        rc, out = self.rep("status")
-        self.assertEqual(json.loads(out)["attempts"]["defects"]["attempts"], 2)
-
-    def test_reingest_replaces_only_that_lane(self):
+    def test_reingest_adds_to_its_lane(self):
         self.lane("defects", mc(2))
         self.lane("standards", mc(3, "lean"))
         out = self.lane("standards", mc(5, "smell"))
-        self.assertEqual(len(out["ids"]), 2)
+        self.assertEqual(len(out["ids"]), 3)
         self.assertEqual(sorted(os.listdir(out["handoff"])), sorted(i + ".md" for i in out["ids"]))
 
 
@@ -1683,6 +1678,7 @@ class SpecAxis(Base):
             ({"spec_line": inner, "why": "y" * 301}, "declined-invalid:too-long"),
             ({"spec_line": inner, "why": rows[inner - 1]}, "declined-invalid:copied-from-spec:10:why@1=1-10"),
         ):
+            self.rep("discard")  # a retry would keep the entry of the first reply
             out = self.lane({"declined": bad}, {"inspected": ["src/calc.py"]})
             self.assertEqual(out["lane_dropped"]["invalid"], 1, bad)
             self.assertEqual([r["check"] for r in out["rejected"]], [reason])
