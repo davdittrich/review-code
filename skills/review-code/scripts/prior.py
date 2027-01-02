@@ -105,7 +105,7 @@ def derive(old: dict, now: Dict[str, str], scope, complete: bool, unverifiable=(
     """Set algebra over P (`old["findings"]`, with the carried sets) and R (`now`: this run's finding id -> path).
     new = R - P, plus any id earlier found fixed; open = R & P; a prior id absent from R is `outdated` when a new id sits
     on its path (the quote moved or changed, so the hash did; not claimed fixed), `fixed` when the run is complete, the
-    path was in scope, no new id sits there and `changed` (the paths git says differ between the prior review head and this
+    path was in scope, no new id sits there, the id is not in `unverifiable` (this run saw it, but lists it elsewhere) and `changed` (the paths git says differ between the prior review head and this
     head; None when that is unknown) holds the path ("no longer found by this review", never proven), else `unknown`, as is a prior nit when `nit_run` is false; an
     absent id whose file did not change is also listed in `unchanged`, since a lane that missed it proves nothing.
     Ids already carried as fixed or outdated are not reported again. `fixed_out` and `outdated_out` are the sets to carry."""

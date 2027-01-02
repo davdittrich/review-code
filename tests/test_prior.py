@@ -254,6 +254,23 @@ class Rereview(tp.Base):
         self.assertIn(", 1 unknown\n", self.body())
         self.assertNotIn("fixed", self.body())  # not in the review marker either
 
+    def test_a_finding_this_run_refuted_is_unknown_not_fixed(self):
+        self.run1()
+        self.post()
+        self.rebase()
+        self.run2([self.cand("src/util.py", 5, "u05 = 50"), self.cand("src/calc.py", 33, tp.row(33)), self.cand("src/calc.py", 36, "w036 = 36")],
+                  {5: (5, tp.row(5)), 33: (33, tp.row(33)), 36: (36, "w036 = 36")})
+        path, i = os.path.join(self.run_dir, "verdicts.json"), self.ids[("src/util.py", 5, "bug")]
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        (doc.get("verdicts") or doc)[i]["verdict"] = "refuted"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        rc, out, st = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.body(), r"\*\*Prior:\*\* .*\b1 unknown")
+        self.assertNotRegex(self.body(), r"fixed \([^)]*" + i)
+
     def test_a_fixed_finding_that_comes_back_is_posted_again(self):
         self.run1()
         self.post()
