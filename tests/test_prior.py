@@ -284,6 +284,24 @@ class Rereview(tp.Base):
         self.assertEqual(rc, 0, out)
         self.assertNotRegex(self.body(), r"fixed \([^)]*" + i)
 
+    def test_a_finding_absorbed_by_an_undecided_one_is_unknown_not_fixed(self):  # review-code-el5y
+        self.run1()
+        self.post()
+        self.rebase()
+        near = dict(self.cand("src/util.py", 6, "u06 = 6"), trigger="a longer trigger on an unchanged line")
+        self.run2([self.cand("src/util.py", 5, "u05 = 50"), near, self.cand("src/calc.py", 33, tp.row(33)), self.cand("src/calc.py", 36, "w036 = 36")],
+                  {5: (5, tp.row(5)), 6: (6, "u06 = 6"), 33: (33, tp.row(33)), 36: (36, "w036 = 36")})
+        path, i, kept = os.path.join(self.run_dir, "verdicts.json"), self.ids[("src/util.py", 5, "bug")], self.ids[("src/util.py", 6, "bug")]
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        doc[kept]["verdict"] = "unverifiable"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        rc, out, st = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.body(), r"\*\*Prior:\*\* .*\b1 unknown")
+        self.assertNotRegex(self.body(), r"fixed \([^)]*" + i)
+
     def test_a_fixed_finding_that_comes_back_is_posted_again(self):
         self.run1()
         self.post()

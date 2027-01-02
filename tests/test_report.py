@@ -290,11 +290,18 @@ class Derivation(Base):
         self.assertEqual(d["dropped"]["do_not_flag"], 1)
         self.assertEqual([i["id"] for i in d["unverifiable"]], [mul])  # introduced noted/suggestion is kept
 
-    def test_pre_existing_inferred_and_speculative_are_dropped(self):
-        self.ingest(cand(Q_OLD, 5, severity="required"), cand("return 1", 2, severity="required"))
-        self.verdicts(verdict((Q_OLD, 5), "unverifiable"))
+    def test_a_required_finding_on_an_unchanged_line_stays_without_a_proof(self):  # VERI-06, review-code-el5y
+        out = self.ingest(cand(Q_OLD, 5, severity="blocking", category="security"), cand("return 1", 2), {"inspected": ["src/calc.py"]})
+        old = fid("src/calc.py", "security", Q_OLD)
+        self.verdicts(dict(verdict((Q_OLD, 5), "unverifiable"), id=old))  # the other one gets no verdict
         d = self.doc()
-        self.assertEqual((d["findings"], d["unverifiable"], d["dropped"]["do_not_flag"]), ([], [], 2))
+        self.assertEqual(sorted(i["id"] for i in d["unverifiable"]), sorted(out["ids"]))
+        self.assertEqual({i["origin"] for i in d["unverifiable"]}, {"pre-existing"})
+        self.assertEqual((d["findings"], d["dropped"]["do_not_flag"], d["verdict"]), ([], 0, "Needs discussion"))
+
+    def test_a_minor_category_on_an_unchanged_line_is_doomed_at_ingest(self):  # the ceiling of `smell` is suggestion: no verifier call
+        rc, out = self.rep("ingest", lines(cand(Q_OLD, 5, category="smell"), {"inspected": ["src/calc.py"]}), extra=["--lane", "standards"])
+        self.assertEqual((rc, json.loads(out)["ids"]), (0, []))
 
     def test_pre_existing_suggestions_never_reach_a_verifier(self):  # review-code-rg6
         out = self.ingest(cand(Q_OLD, 5, severity="suggestion", category="security"),
@@ -881,6 +888,21 @@ class MultiLane(Lanes):
         self.assertEqual((len(out["ids"]), out["rejected"], out["lanes"]), (1, [], {"defects": "complete"}))
         self.assertEqual(self.doc()["summary"], [{"lane": "defects", "text": "Adds mode flags."}])
         self.assertEqual(json.loads(self.rep("status")[1])["rejected_total"], 0)
+
+    def test_a_minor_finding_on_an_unchanged_line_never_absorbs_one_on_a_changed_line(self):  # review-code-n0i6
+        old = dict(CAND, line=1, quote="def f(a):", severity="suggestion", trigger="a much longer trigger than the other one")
+        new = mc(2, severity="suggestion", trigger="short")
+        out = self.lane("defects", old, new, self.INS)
+        with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
+            (c,) = json.load(fh)["candidates"]
+        self.assertEqual((c["line"], [m["line"] for m in c["merged_from"]], out["ids"]), (2, [1], [c["id"]]))
+        d = self.doc()
+        self.assertEqual(([i["id"] for i in d["unverifiable"]], d["dropped"]["do_not_flag"], d["verdict"]), ([c["id"]], 0, "Needs discussion"))
+
+    def test_the_changed_line_wins_among_lines_with_one_id(self):  # review-code-n0i6, the same-id fold
+        node = lambda n, trigger: dict(mc(2, severity="suggestion", trigger=trigger), line=n, end_line=n, id="F-1", axis="defects", source_lane="defects")
+        (c,), _ = report._dedupe([node(1, "longer trigger"), node(40, "x")], lambda c: c["line"] == 1)
+        self.assertEqual((c["line"], [m["line"] for m in c["merged_from"]]), (40, [1]))
 
     def test_every_candidate_reaches_a_verifier_and_none_is_cut(self):  # gh#73
         out = self.lane("defects", mc(2, severity="suggestion"), mc(5, severity="blocking", category="security"), mc(8))

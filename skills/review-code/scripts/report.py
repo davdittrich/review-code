@@ -1287,12 +1287,22 @@ def _sweep(tj, findings, added):
             f["same_class_omitted"] = len(hits) - len(f["same_class"])
 
 
-def _doomed(run, cands):
-    """Ids render always drops (VERI-05): a suggestion or noted candidate wholly on unchanged lines of a change. A verdict can
-    only worsen a severity, and the drop does not read the verdict, so no verifier call can change the outcome."""
-    whole, added = _added_lines(run)
-    return {c["id"] for c in cands if not whole and c["severity"] in SEVERITIES[2:]
-            and not any(n in added.get(c["path"], ()) for n in range(c["line"], c["end_line"] + 1))}
+def _given(c):
+    """Rank of the severity the lane gave, at most the ceiling of the category; no evidence cap."""
+    return max(SEVERITIES.index(c["severity"]), SEVERITIES.index(CEILING.get(c["category"], SEVERITIES[0])))
+
+
+def _origin(c, whole, added):
+    """existing (the target is no change), introduced (an added line lies in the range) or pre-existing."""
+    return "existing" if whole else "introduced" if any(
+        n in added.get(c["path"], ()) for n in range(c["line"], c["end_line"] + 1)) else "pre-existing"
+
+
+def _doomed(c, whole, added):
+    """True for a finding the report always drops (VERI-05): a minor one wholly on unchanged lines of a change. It reads the severity
+    the lane gave, never the verdict: no verifier call can change the outcome, and a Blocking or Required one stays when its
+    evidence is weak (VERI-06, gh#104)."""
+    return _origin(c, whole, added) == "pre-existing" and SEVERITIES[_given(c)] in SEVERITIES[2:]
 
 
 def _queue(cands, skip=()):
@@ -1521,14 +1531,14 @@ def _merged_rows(c, e):
                                            e(m["trigger"])) for m in c.get("merged_from", [])]
 
 
-def _dedupe(cands):
+def _dedupe(cands, doomed=lambda c: False):
     """(survivors, merged count). Per axis, candidates on one path and category whose ranges lie within 2 lines merge;
-    the more severe survives, then the longer trigger, then the smaller id. A wrong merge hides a finding and a missed
+    one that `doomed` does not drop survives, then the more severe, then the longer trigger, then the smaller id. A wrong merge hides a finding and a missed
     one shows two, so categories and axes never merge. One id (shards whose trees share a referenced file) always
-    merges first, wherever its lines are: the more severe, then the longer trigger, then the lower line and shard; one
+    merges first, wherever its lines are: not doomed, the more severe, then the longer trigger, then the lower line and shard; one
     whose trigger or line differs from the survivor's is listed in merged_from under that same id."""
     best, folded, merged = {}, {}, 0
-    for c in sorted(cands, key=lambda c: (SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["line"],
+    for c in sorted(cands, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["line"],
                                           c.get("shard") or 0)):
         k = (c["axis"], c["path"], c["category"], c["id"])  # the id is a 40-bit hash: never merge across its inputs
         merged += k in best
@@ -1544,7 +1554,7 @@ def _dedupe(cands):
                and ordered[j]["category"] == ordered[i]["category"] and ordered[j]["line"] <= end + 2):
             end, j = max(end, ordered[j]["end_line"]), j + 1
         group = ordered[i:j]
-        win = min(group, key=lambda c: (SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["id"]))
+        win = min(group, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["id"]))
         away = [c for c in group if c is not win] + [f for c in group for f in folded.get((c["axis"], c["path"], c["category"], c["id"]), {}).values()]
         out.append(dict(win, also_found_by=sorted({c["source_lane"] for c in group} - {win["source_lane"]}),
                         merged_from=[{"id": c["id"], "line": c["line"], "end_line": c["end_line"], "trigger": c["trigger"][:MERGED_TRIGGER]}
@@ -1967,12 +1977,14 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     state[base] = "complete" if not left and any(v["proof"] or v["complete"] or v["claimed"] for v in own.values()) else "incomplete"
     tj = target.load_json(run, "target.json")
     every = [c for n in sorted(lanes) for c in lanes[n]["candidates"]]
-    cands, merged = _dedupe([c for c in every if "downgraded" not in c])  # a claims-missing one never absorbs a real one
+    whole, added = _added_lines(run)
+    dooms = lambda c: _doomed(c, whole, added)  # noqa: E731
+    cands, merged = _dedupe([c for c in every if "downgraded" not in c], dooms)  # a claims-missing one never absorbs a real one
     real = {x["id"] for x in cands}
-    down, n = _dedupe([c for c in every if "downgraded" in c and c["id"] not in real])
+    down, n = _dedupe([c for c in every if "downgraded" in c and c["id"] not in real], dooms)
     merged += n
     cands = sorted(cands + down, key=lambda c: c["id"])
-    doomed = _doomed(run, cands)
+    doomed = {c["id"] for c in cands if dooms(c)}
     queue = _queue(cands, doomed)
     dropped = {"invalid": sum(v["dropped"]["invalid"] for v in lanes.values())}
     packs = _packs(run)
@@ -2323,18 +2335,13 @@ def _build(run):
         # a partial drop still says so, whatever the class; a confirmed verdict left no cite already has the note as its reason (the recorded state, not a prefix of the verifier's text, review-code-lqf5)
         if v.get("cites_dropped") and not (kind == "confirmed" and not cites and v.get("downgraded") == "cites-dropped-wire-token"):
             reason = "cites-dropped-wire-token; " + reason
-        origin = "existing" if whole else "introduced" if any(
-            n in added.get(c["path"], ()) for n in range(c["line"], c["end_line"] + 1)) else "pre-existing"
-        given = max(SEVERITIES.index(c["severity"]), SEVERITIES.index(CEILING.get(c["category"], SEVERITIES[0])))
-        sev = SEVERITIES[max(given, SEVERITIES.index(_cap("traced" if lifted else cls, c["category"])))]
-        keep = SEVERITIES[given] if serial else sev  # serial: nothing else checks it, so the evidence cap must not hide it (gh#104)
-        # VERI-05; Blocking and Required stay (VERI-06)
-        if origin == "pre-existing" and keep in SEVERITIES[2:]:
+        sev = SEVERITIES[max(_given(c), SEVERITIES.index(_cap("traced" if lifted else cls, c["category"])))]
+        if _doomed(c, whole, added):
             dropped["do_not_flag"] += 1
             listed.append(_dropped_row(c, "minor finding on an unchanged line"))
             continue
         items.append(dict({k: x for k, x in c.items() if k != "downgraded"}, severity=sev, evidence=cites, evidence_class=cls, score=SCORE[cls],
-                          verified=lifted or cls in ("reproduced", "traced"), origin=origin, reason=reason))
+                          verified=lifted or cls in ("reproduced", "traced"), origin=_origin(c, whole, added), reason=reason))
     items.sort(key=lambda i: (AXES.index(i["axis"]), SEVERITIES.index(i["severity"]), i["path"], i["line"], i["id"]))
     findings = [i for i in items if i["verified"]]
     for i in findings:
