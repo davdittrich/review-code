@@ -49,7 +49,7 @@ _CTX = ("callers", "tests", "fixtures", "config", "ci", "docs", "siblings")  # t
 PIN_KEYS = ("pinned_tree", "pinned_head", "checkout_head", "difference", "difference_list", "difference_count", "integrity")  # gh#48, gh#51
 STDOUT_KEYS = {"status", "difference", "reason", "detail", "run", "label", "spec_status", "counts", "trust", "asked", "effective", "command",
                "excluded", "notes", "conventions", "ignored", "hidden_text", "hidden_routine", "hidden_chars", "more", "adr_only",
-               "source"}
+               "source", "omitted_comments"}
 _ISSUE = re.compile(r"(?<![\w/&])#([0-9]{1,9})\b")  # nine digits at most: int() of a longer run is attacker-sized
 _MR_REF = re.compile(r"(?<![\w/&])!([0-9]{1,9})\b")
 _HOST = r"[A-Za-z0-9][\w.-]*"
@@ -846,13 +846,38 @@ def _repo_args(tj: dict) -> List[str]:
     return ["-R", u.netloc + m.group(1)] if u.netloc and m else []
 
 
-def _issue_text(tj: dict, n: int) -> Optional[str]:
+def _issue_content(j: dict, body_key: str) -> Tuple[str, int]:
+    """Include only comments from repository collaborators in the specification."""
+    parts = [_clean(j.get("title")), _clean(j.get(body_key))]
+    omitted = 0
+    comments = j.get("comments") if body_key != "description" else None
+    for comment in comments if isinstance(comments, list) else []:
+        if (not isinstance(comment, dict) or comment.get("isMinimized")
+                or not isinstance(comment.get("authorAssociation"), str)
+                or comment["authorAssociation"] not in {"OWNER", "MEMBER", "COLLABORATOR"}):
+            omitted += 1
+            continue
+        role = comment["authorAssociation"]
+        date = _clean(comment.get("createdAt"))
+        parts.append("%s comment (%s)\n%s" % (role, date, _clean(comment.get("body"))))
+    if body_key == "description":
+        # GitLab may expose only a count, without author roles. Never treat
+        # those notes as specification text.
+        count = j.get("user_notes_count", 0)
+        omitted = count if isinstance(count, int) and count > 0 else 0
+    return "\n\n".join(parts), omitted
+
+
+def _issue_text(tj: dict, n: int, omitted: Optional[dict] = None) -> Optional[str]:
     try:
         if tj["kind"] == "mr":
             j = target.glab_json(["issue", "view", str(n), "-F", "json"] + _repo_args(tj), tj["repo"])
         else:
-            j = target.gh_json(["issue", "view", str(n), "--json", "title,body"] + _repo_args(tj), tj["repo"])
-        return _clean(j.get("title")) + "\n\n" + _clean(j.get(_BODY.get(tj["kind"], "body")))
+            j = target.gh_json(["issue", "view", str(n), "--json", "title,body,comments"] + _repo_args(tj), tj["repo"])
+        text, count = _issue_content(j, _BODY.get(tj["kind"], "body"))
+        if omitted is not None and count:
+            omitted["#%d" % n] = count
+        return text
     except (target.Refuse, AttributeError):
         return None
 
@@ -877,13 +902,17 @@ def _xrefs(prose: List[str]) -> List[tuple]:
     return out
 
 
-def _xref_text(tj: dict, tool: str, repo: str, n: str) -> Optional[str]:
+def _xref_text(tj: dict, tool: str, repo: str, n: str, omitted: Optional[dict] = None) -> Optional[str]:
     try:
         if tool == "glab":
             j = target.glab_json(["issue", "view", n, "-F", "json", "-R", repo], tj["repo"])
-            return _clean(j.get("title")) + "\n\n" + _clean(j.get("description"))
-        j = target.gh_json(["issue", "view", n, "--json", "title,body", "-R", repo], tj["repo"])
-        return _clean(j.get("title")) + "\n\n" + _clean(j.get("body"))
+            text, count = _issue_content(j, "description")
+        else:
+            j = target.gh_json(["issue", "view", n, "--json", "title,body,comments", "-R", repo], tj["repo"])
+            text, count = _issue_content(j, "body")
+        if omitted is not None and count:
+            omitted[repo + "#" + n] = count
+        return text
     except (target.Refuse, AttributeError):
         return None
 
@@ -899,7 +928,10 @@ def _bd_show(repo: str, ref: str) -> Optional[str]:
     try:
         j = target.bd_json(["show", ref, "--json"], repo)
         o = j[0] if isinstance(j, list) else j
-        return _clean(o.get("title")) + "\n\n" + _clean(o.get("description"))
+        parts = [_clean(o.get("title")), _clean(o.get("description"))]
+        if o.get("acceptance_criteria"):
+            parts.append(_clean(o["acceptance_criteria"]))
+        return "\n\n".join(parts)
     except (target.Refuse, AttributeError, IndexError, KeyError, TypeError):
         return None
 
@@ -1044,19 +1076,22 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
         mrs = {int(n) for t in prose for n in _MR_REF.findall(t)} - {tj["number"]}
         sources += [{"kind": "gitlab-ref", "ref": "!%d" % n, "fetched": False} for n in sorted(mrs)]
     ids = sorted(ids)
-    texts = {}
+    texts, omitted = {}, {}
     for n in ids[:CAP_ISSUES]:
-        t = _issue_text(tj, n)
+        t = _issue_text(tj, n, omitted)
         if t is not None:
             texts[n] = t
     sources += [{"kind": "issue", "ref": "#%d" % n, "fetched": n in texts} for n in ids]
     xrefs = _xrefs(prose)
     xtexts = {}
     for tool, repo, n, label in xrefs[:CAP_ISSUES]:
-        t = _xref_text(tj, tool, repo, n)
+        t = _xref_text(tj, tool, repo, n, omitted)
         if t is not None:
             xtexts[label] = t
     sources += [{"kind": "issue", "ref": x[3], "fetched": x[3] in xtexts} for x in xrefs]
+    for source in sources:
+        if source["ref"] in omitted:
+            source["omitted_comments"] = omitted[source["ref"]]
 
     # bd tickets named `<repo-dir>-xyz` in the commit messages (a whole-file target reads the recent history instead)
     recent = target.git(["log", "-30", "--format=%B"], tj["repo"], check=False) if kind in WHOLE else ""
@@ -1165,7 +1200,9 @@ def build(run: str, spec: Optional[str] = None, spec_paths=(), nit: bool = False
         "trust": "unset", "trust_asked": False,
         "symbols": found["symbols"], "callers": found["callers"], "tests": found["tests"],
         "fixtures": found["fixtures"], "config": found["config"], "ci": found["ci"], "docs": found["docs"], "siblings": [],
-        "notes": list(tj.get("notes", [])) + conv_notes, "conventions": conventions, "ignored": ignored,
+        "notes": list(tj.get("notes", [])) + conv_notes + [
+            "%s: %d untrusted or minimized comments excluded" % (s["ref"], s["omitted_comments"])
+            for s in sources if s.get("omitted_comments")], "conventions": conventions, "ignored": ignored,
         "spec": dict({"status": spec_status, "sources": sources}, **({"adr_only": True} if adr_only else {})),
         "hidden_chars": list(tj["hidden_chars"]), "hidden_text": list(tj.get("hidden_text", [])), "capped": capped,
         "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1253,9 +1290,11 @@ def build(run: str, spec: Optional[str] = None, spec_paths=(), nit: bool = False
                led["label"], diff, "\n".join("- " + v for v in copies.values()) or "none",
                copies.get("CODING_STANDARDS.md", "absent at base"), contrib,
                "\n".join("- %s: %s" % (json.dumps(i["file"]), i["reason"]) for i in ignored) or "none", load_sec) + whole_std + skip + sib_sec + rub_sec)
+    omitted_counts = {s["ref"]: s["omitted_comments"] for s in sources if s.get("omitted_comments")}
     return {"status": "ok", "run": run, "label": led["label"], "spec_status": spec_status,
             "counts": {c: len(led[c]) for c in CATEGORIES},
-            "trust": stored_trust(led), "asked": led["trust_asked"] is True, **_source(led), **({"adr_only": True} if adr_only else {})}
+            "trust": stored_trust(led), "asked": led["trust_asked"] is True, **_source(led),
+            **({"omitted_comments": omitted_counts} if omitted_counts else {}), **({"adr_only": True} if adr_only else {})}
 
 
 TRUST_VALUES = ("own", "external")

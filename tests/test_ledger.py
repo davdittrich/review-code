@@ -1102,6 +1102,46 @@ class Spec(Base):
     ISSUES = {12: {"title": "t12", "body": "CANARY-ISSUE-41 twelve"},
               13: {"title": "t13", "body": "CANARY-ISSUE-41 thirteen"}}
 
+    def test_only_trusted_issue_comments_enter_spec(self):
+        issues = {12: {"title": "task", "body": "description", "comments": [
+            {"authorAssociation": "OWNER", "createdAt": "2027-01-01", "body": "OWNER CRITERION"},
+            {"authorAssociation": "NONE", "createdAt": "2027-01-02", "body": "UNTRUSTED COMMENT"},
+            {"authorAssociation": "MEMBER", "isMinimized": True, "body": "MINIMIZED COMMENT"},
+        ]}}
+        out, led = self.run_pr(issues=issues)
+        spec = self.read("inputs/spec.md")
+        self.assertIn("OWNER CRITERION", spec)
+        self.assertNotIn("UNTRUSTED COMMENT", spec)
+        self.assertNotIn("MINIMIZED COMMENT", spec)
+        self.assertEqual(out["omitted_comments"], {"#12": 2})
+        self.assertEqual(led["spec"]["sources"][1]["omitted_comments"], 2)
+
+    def test_malformed_comments_and_gitlab_counts(self):
+        for comments in (None, "bad", 42):
+            self.assertEqual(ledger._issue_content({"title": "T", "body": "B", "comments": comments}, "body"),
+                             ("T\n\nB", 0))
+        self.assertEqual(ledger._issue_content({"title": "T", "description": "D", "user_notes_count": 3}, "description"),
+                         ("T\n\nD", 3))
+
+    def test_cross_repo_comments_use_the_same_filter(self):
+        issue = {"title": "T", "body": "B", "comments": [
+            {"authorAssociation": "COLLABORATOR", "createdAt": "today", "body": "criterion\u200b text"},
+            {"authorAssociation": "NONE", "body": "outside"},
+        ]}
+        omitted = {}
+        with mock.patch.object(target, "gh_json", return_value=issue):
+            text = ledger._xref_text({"repo": self.repo}, "gh", "acme/widgets", "7", omitted)
+        self.assertIn("COLLABORATOR comment (today)", text)
+        self.assertNotIn("\u200b", text)
+        self.assertNotIn("outside", text)
+        self.assertEqual(omitted, {"acme/widgets#7": 1})
+
+    def test_bd_acceptance_criteria_is_included(self):
+        os.mkdir(os.path.join(self.repo, ".beads"))
+        with mock.patch.object(target, "bd_json", return_value={"title": "T", "description": "D",
+                                                                 "acceptance_criteria": "ACCEPTANCE"}):
+            self.assertIn("ACCEPTANCE", ledger._bd_show(self.repo, "example-1"))
+
     def pr_repo(self, msgs=("feat: parser", "fix: handle empty\n\nCloses #12 CANARY-COMMIT-41"), files=None):
         """main plus branch feat-parser; returns the branch commits oldest first."""
         self.base({"README.md": "root\n"})
@@ -1248,7 +1288,7 @@ class Spec(Base):
     def test_cross_repo_github_ref_is_fetched_as_spec(self):  # review-code-rmj
         out, led, calls = self.xref_build("feat: a\n\nsee acme/widgets#7",
                                           gh={("7", "acme/widgets"): {"title": "T7", "body": "XREF-TEXT"}})
-        self.assertEqual(calls, [("gh", ["issue", "view", "7", "--json", "title,body", "-R", "acme/widgets"])])
+        self.assertEqual(calls, [("gh", ["issue", "view", "7", "--json", "title,body,comments", "-R", "acme/widgets"])])
         self.assertEqual(led["spec"]["sources"], [{"kind": "issue", "ref": "acme/widgets#7", "fetched": True}])
         self.assertEqual(out["spec_status"], "found")
         self.assertIn("XREF-TEXT", self.read("inputs/spec.md"))
