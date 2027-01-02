@@ -282,6 +282,24 @@ class Repo(Base):
         self.lost(st["lane_calls"][0])
         self.assertEqual((list(self.status()["stalled"]), len(self.calls())), (["defects"], 1))
 
+    def test_a_corrupt_candidates_file_is_refused_not_replaced(self):
+        (c,) = self.calls()
+        self.reply(c, self.text(c), numbers=(1, 3), inspected=[])
+        (c,) = self.calls()
+        path = os.path.join(self.run_dir, "candidates.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{")
+        rc, out, _ = self.ingest_raw(self.where(c), {"inspected": []})
+        self.assertEqual((rc, json.loads(out)["reason"]), (1, "bad-candidates"))
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "{")
+
+    def test_a_retry_without_a_summary_keeps_the_one_it_has(self):
+        (c,) = self.calls()
+        for x in ({"summary": "first"}, {"inspected": []}):
+            self.reply(c, self.text(c), x)
+        self.assertEqual([s["text"] for s in self.rendered()["summary"]], ["first"])
+
     def test_a_run_of_an_older_version_is_refused(self):  # R14
         self.first()
         self.assertEqual(cli("ledger.py", ["trust", "set", "own", "--run", self.run_dir], self.repo, self.tmp)[0], 0)
@@ -359,6 +377,18 @@ class Shards(Base):
         self.assertTrue(all(1 < len(self.text(c).encode()) <= 3000 for c in self.calls()))
         self.finish()
         self.assertIsNone(self.status()["blocked"])
+
+    def test_one_row_after_lost_calls_does_not_start_a_call_per_row(self):
+        one, c = self.calls()
+        self.reply(one, self.text(one))
+        for _ in range(len(coverage.SIZES) - 1):
+            self.lost(c)
+            (c,) = self.calls()
+        self.reply(c, self.text(c))
+        wave = self.calls()
+        sizes = [len(self.text(x).encode()) for x in wave]
+        self.assertEqual((len(wave) < 70, max(sizes) <= 3000, min(sizes) > 100), (True, True, True), (len(wave), sizes[:3]))
+        self.finish()
 
 
 class Diff(Base):
@@ -486,7 +516,7 @@ class Spec(Base):
     def answer(self, call, met=(), none=(), read=None, **kw):
         return self.reply(call, self.text(call) if read is None else read, {"answered": {"met": list(met), "no_requirement": list(none)}}, inspected=[], **kw)
 
-    def open(self):
+    def open_spans(self):
         return [x[1:3] for x in self.spans("spec")]
 
     def test_answered_by_finding_declined_entry_or_range(self):
@@ -498,17 +528,17 @@ class Spec(Base):
     def test_spec_unread_input_is_incomplete(self):
         last = len(self.input.split("\n")) - 1
         out = self.answer(self.call, self.blocks, numbers=(1, self.at["close"] - 1))  # every block answered, and half of them never read
-        self.assertEqual((out["lanes"]["spec"], self.open()), ("incomplete", [[self.at["close"], last]]))
+        self.assertEqual((out["lanes"]["spec"], self.open_spans()), ("incomplete", [[self.at["close"], last]]))
         self.refused()
         (c,) = self.calls()
         self.answer(c, [1])  # read now, and the answer of the agent that had not read it does not count
-        self.assertEqual(self.open(), [[self.at["close"], self.at["log"]], [self.at["Thanks"]] * 2])
+        self.assertEqual(self.open_spans(), [[self.at["close"], self.at["log"]], [self.at["Thanks"]] * 2])
         (c,) = self.calls()
         self.assertEqual(self.answer(c, [[1, last]])["lanes"]["spec"], "complete")
 
     def test_spec_block_without_answer_is_incomplete(self):
         out = self.answer(self.call, self.other)
-        self.assertEqual((out["lanes"]["spec"], self.open()), ("incomplete", [[self.at["close"]] * 2]))
+        self.assertEqual((out["lanes"]["spec"], self.open_spans()), ("incomplete", [[self.at["close"]] * 2]))
         self.refused()
         (c,) = self.calls()
         self.assertEqual(self.answer(c, none=[self.at["close"]])["lanes"]["spec"], "complete")
@@ -541,7 +571,7 @@ class Spec(Base):
                 self.rep("discard")
                 out = self.answer(self.call, [bad], self.other)
                 self.assertEqual(([(r["check"], r["lane"]) for r in out["rejected"]], out["dispositions"][0]["disposition"]), ([("answered-invalid", "spec")], "downgraded"))
-                self.assertEqual(self.open(), [[self.at["close"]] * 2])  # the good ranges of the line count
+                self.assertEqual(self.open_spans(), [[self.at["close"]] * 2])  # the good ranges of the line count
         for bad in ([[1, last]], "all", {"meet": [[1, last]]}, {"met": 7}):
             with self.subTest(bad):
                 self.rep("discard")
@@ -550,7 +580,7 @@ class Spec(Base):
 
     def test_a_claimed_spec_lane_is_judged_by_its_answers(self):  # R7
         self.reply(self.call, None, {"answered": {"met": self.other}}, inspected=["b.py"])
-        self.assertEqual(self.open(), [[self.at["close"]] * 2])
+        self.assertEqual(self.open_spans(), [[self.at["close"]] * 2])
         (c,) = self.calls()
         self.reply(c, None, {"answered": {"met": [self.at["close"]]}}, inspected=["b.py"])
         doc = self.rendered()

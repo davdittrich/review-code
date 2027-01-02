@@ -37,7 +37,7 @@ class Base(tr.Base):
         transcript(self.config, agent, self.kind, *results)
         return coverage.returned(self.run_dir, self.key, agent, self.kind, self.rows, part)
 
-    def open(self, *results, **kw):
+    def open_spans(self, *results, **kw):
         return coverage.spans(self.rows, coverage.uncovered(self.rows, self.read(*results, **kw)))
 
 
@@ -59,14 +59,14 @@ class Tree(Base):
                          ['=== "a.py"', "1\timport os", "2\t", '=== "b.py"', "1\tdef one():", "2\t    return 1", ""])
 
     def test_a_full_read_leaves_nothing(self):
-        self.assertEqual(self.open(numbered(self.text)), [])
+        self.assertEqual(self.open_spans(numbered(self.text)), [])
 
     def test_partial_read_leaves_exact_ranges(self):
-        self.assertEqual(self.open(numbered(self.text, 1, 5), numbered(self.text, 9, 11)),
+        self.assertEqual(self.open_spans(numbered(self.text, 1, 5), numbered(self.text, 9, 11)),
                          [["a.py", 5, 7], ["a.py", 11, 14], ["b.py", 1, 2]])
 
     def test_named_file_without_result_is_uncovered(self):
-        self.assertEqual(self.open("a.py 14L\n  fn load(path)\n  fn drop(path)\nb.py 2L", numbered(self.text, 1, 15)), [["b.py", 1, 2]])
+        self.assertEqual(self.open_spans("a.py 14L\n  fn load(path)\n  fn drop(path)\nb.py 2L", numbered(self.text, 1, 15)), [["b.py", 1, 2]])
 
     def test_reads_of_two_results_add_up(self):
         first = self.read(numbered(self.text, 1, 8))
@@ -88,27 +88,27 @@ class Tree(Base):
 
     def test_cut_output_is_no_evidence(self):
         cut = "\n".join(ln[:12] for ln in numbered(self.text).split("\n"))  # as `cut -c1-12` gives it
-        self.assertEqual(self.open(cut), [["a.py", 1, 1], ["a.py", 4, 6], ["a.py", 9, 10], ["a.py", 13, 14], ["b.py", 1, 2]])
+        self.assertEqual(self.open_spans(cut), [["a.py", 1, 1], ["a.py", 4, 6], ["a.py", 9, 10], ["a.py", 13, 14], ["b.py", 1, 2]])
 
     def test_line_number_prefixes(self):
         whole = self.text.split("\n")[:-1]
         forms = {"Read": "%d\t%s", "ctx_read lines": "%4d| %s", "ctx_expand": "%4d|%s", "grep -n": "%d:%s", "anchored": "%d:a3ed|%s"}
         for name, form in forms.items():
             with self.subTest(name):
-                self.assertEqual(self.open(numbered(self.text, 2, 4, form), numbered(self.text, 17, 18, form)), [["a.py", 4, 14]])
+                self.assertEqual(self.open_spans(numbered(self.text, 2, 4, form), numbered(self.text, 17, 18, form)), [["a.py", 4, 14]])
         with self.subTest("a saved output read again"):
-            self.assertEqual(self.open("\n".join("%d\t%4d| %s" % (n + 7, n, ln) for n, ln in enumerate(whole, 1))), [])
+            self.assertEqual(self.open_spans("\n".join("%d\t%4d| %s" % (n + 7, n, ln) for n, ln in enumerate(whole, 1))), [])
         with self.subTest("an excerpt with its own numbers"):
-            self.assertEqual(self.open("\n".join("%d| %s" % (n, ln) for n, ln in enumerate(whole[3:], 1))), [["a.py", 1, 2]])
+            self.assertEqual(self.open_spans("\n".join("%d| %s" % (n, ln) for n, ln in enumerate(whole[3:], 1))), [["a.py", 1, 2]])
 
     def test_unnumbered_output_needs_three_rows_that_occur_once(self):
         rows = self.text.split("\n")
-        self.assertEqual(self.open("\n".join(rows[4:6])), coverage.spans(self.rows, self.all))
-        self.assertEqual(self.open("\n".join(rows[4:7])), [["a.py", 1, 3], ["a.py", 7, 14], ["b.py", 1, 2]])
+        self.assertEqual(self.open_spans("\n".join(rows[4:6])), coverage.spans(self.rows, self.all))
+        self.assertEqual(self.open_spans("\n".join(rows[4:7])), [["a.py", 1, 3], ["a.py", 7, 14], ["b.py", 1, 2]])
 
     def test_an_output_without_some_lines_gives_no_credit_for_them(self):
         rows = numbered(self.text).split("\n")
-        self.assertEqual(self.open("\n".join(rows[:5] + ["[6 lines omitted]"] + rows[11:])), [["a.py", 5, 10]])
+        self.assertEqual(self.open_spans("\n".join(rows[:5] + ["[6 lines omitted]"] + rows[11:])), [["a.py", 5, 10]])
 
     def test_a_transcript_needs_the_agent_type_of_the_call(self):
         path = transcript(self.config, AGENT, "review-code:standards", numbered(self.text))
@@ -128,6 +128,16 @@ class Tree(Base):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write('{"kind": "user", "parts": []}\n{"broken\n[]\n')
         self.assertIsNone(coverage.returned(self.run_dir, "defects", AGENT, FINDER, self.rows))
+
+    def test_tool_results_of_an_unknown_form_are_no_proof(self):
+        ask = lambda: coverage.returned(self.run_dir, "defects", AGENT, FINDER, self.rows)  # noqa: E731
+        for block in ({"type": "tool_output", "content": "x"}, {"type": "tool_result", "content": {"text": "x"}}, {"type": "tool_result"}):
+            path = transcript(self.config, AGENT, FINDER)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": [block]}}) + "\n")
+            self.assertIsNone(ask(), block)
+        transcript(self.config, AGENT, FINDER, "nothing of the scope")
+        self.assertEqual(ask(), [])
 
     def test_tampered_scope_file_is_not_trusted(self):
         fake = '=== "a.py"\n1\tpass\n2\tpass\n3\tpass\n'
@@ -174,17 +184,17 @@ class Odd(Base):
         self.assertIn("[hidden-comment removed", text)
         self.assertNotIn("text -->", text)
         seen = text.replace('"tok-1"', '"[REDACTED:API key param]"')
-        self.assertEqual(self.open(numbered(seen)), [])
+        self.assertEqual(self.open_spans(numbered(seen)), [])
         block = re.sub(r"-----BEGIN.*?END RSA PRIVATE KEY-----", "[REDACTED:Private key block]", seen, flags=re.S)
         self.assertLess(block.count("\n"), seen.count("\n"))
-        self.assertEqual(self.open(numbered(block)), [])  # lean-ctx counts a key block as one line, so later numbers move
-        self.assertEqual(self.open(numbered(text.replace('TOKEN = "tok-1"', 'NAME = "[REDACTED:API key param]"'))), [["secret.py", 2, 2]])
-        self.assertEqual(self.open("[REDACTED:Private key block]\n" * 5), coverage.spans(self.rows, self.all))
+        self.assertEqual(self.open_spans(numbered(block)), [])  # lean-ctx counts a key block as one line, so later numbers move
+        self.assertEqual(self.open_spans(numbered(text.replace('TOKEN = "tok-1"', 'NAME = "[REDACTED:API key param]"'))), [["secret.py", 2, 2]])
+        self.assertEqual(self.open_spans("[REDACTED:Private key block]\n" * 5), coverage.spans(self.rows, self.all))
 
     def test_long_line_is_wrapped_and_covered(self):
         self.assertEqual([(n, len(t)) for n, t in self.lines_of("wide.txt")], [(1, 1000), (1, 1000), (1, 500), (2, 3), (3, 4)])
         text = coverage.render(self.rows, self.all)
-        self.assertEqual(self.open(numbered(text)), [])
+        self.assertEqual(self.open_spans(numbered(text)), [])
         first = [i for i, r in enumerate(self.rows, 1) if r.name == "wide.txt"][1]
         part = [[first, first]]
         self.assertEqual(self.read(numbered(coverage.render(self.rows, part)), part=part), part)
@@ -215,9 +225,9 @@ class Diff(Base):
     def test_hunk_rows_are_the_scope(self):
         self.assertEqual([(r.name, r.line, r.text) for r in self.rows[-3:]],
                          [("src/b.py", 1, "-old = 1"), ("src/b.py", 1, "+new = 1"), ("src/b.py", 2, " keep = 2")])
-        self.assertEqual(self.open(numbered(self.text)), [])
-        self.assertEqual(self.open(self.text), [])
-        self.assertEqual(self.open("\n".join(ln for ln in self.text.split("\n") if not ln.startswith(("index ", "--- ", "+++ ")))), [])
+        self.assertEqual(self.open_spans(numbered(self.text)), [])
+        self.assertEqual(self.open_spans(self.text), [])
+        self.assertEqual(self.open_spans("\n".join(ln for ln in self.text.split("\n") if not ln.startswith(("index ", "--- ", "+++ ")))), [])
 
     def test_a_claim_or_a_read_of_the_file_is_no_read_of_the_diff(self):
         with open(os.path.join(self.repo, "src/a.py"), encoding="utf-8") as fh:
@@ -259,7 +269,7 @@ class WideDiff(Base):
         with open(os.path.join(self.run_dir, "change.diff"), encoding="utf-8") as fh:
             text = fh.read()
         self.assertEqual([len(r.text) for r in self.rows], [6, 1001, 501])
-        self.assertEqual(self.open(numbered(text)), [])
+        self.assertEqual(self.open_spans(numbered(text)), [])
         cut = "\n".join(ln[:1200] for ln in numbered(text).split("\n"))
         self.assertEqual(coverage.uncovered(self.rows, self.read(cut)), [[2, 3]])
         self.assertEqual(self.read(numbered(coverage.render(self.rows, [[3, 3]])), part=[[3, 3]]), [[3, 3]])
@@ -319,8 +329,8 @@ class Spec(Base):
         with open(os.path.join(self.run_dir, "inputs", "spec.md"), encoding="utf-8") as fh:
             text = fh.read()
         self.assertIn("\n## Scope\n\nScope file: this file. Read all of it", text)
-        self.assertEqual(self.open(numbered(text)), [])
-        self.assertEqual(self.open(numbered(text, 1, 10)), [["inputs/spec.md", 11, len(self.rows)]])
+        self.assertEqual(self.open_spans(numbered(text)), [])
+        self.assertEqual(self.open_spans(numbered(text, 1, 10)), [["inputs/spec.md", 11, len(self.rows)]])
 
     def test_a_piece_is_untrusted_and_keeps_its_line_numbers(self):
         self.put(SPEC_MD)

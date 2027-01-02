@@ -244,11 +244,7 @@ def _transcript(agent, kind):
         return None
     base = os.environ.get("CLAUDE_CONFIG_DIR")
     if not base:
-        try:  # the account's home, as in capture.captures_dir: a session hook can change $HOME
-            import pwd
-            base = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude")
-        except (ImportError, KeyError):
-            base = os.path.expanduser("~/.claude")
+        base = os.path.join(capture.home(), ".claude")
     for path in glob.glob(os.path.join(glob.escape(base), "projects", "*", "*", "subagents", "**", "agent-%s.jsonl" % agent), recursive=True):
         try:
             with open(path[:-len("jsonl")] + "meta.json", encoding="utf-8") as fh:
@@ -260,9 +256,9 @@ def _transcript(agent, kind):
 
 
 def _results(path):
-    """The texts of the non-error tool results, or None when no line has the known form. Only message.content counts: toolUseResult
-    beside it holds text that the agent never saw."""
-    out, known = [], False
+    """The texts of the non-error tool results, or None when no line, or no tool result, has the known form. Only message.content
+    counts: toolUseResult beside it holds text that the agent never saw."""
+    out, known, form, other = [], False, False, False
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
@@ -272,11 +268,12 @@ def _results(path):
                 continue
             known = known or e.get("type") in ("user", "assistant")
             for b in blocks if e.get("type") == "user" and isinstance(blocks, list) else []:
-                if isinstance(b, dict) and b.get("type") == "tool_result" and not b.get("is_error"):
-                    c = b.get("content")
+                c = b.get("content") if isinstance(b, dict) and b.get("type") == "tool_result" else None
+                form, other = form or isinstance(c, (str, list)), other or not (isinstance(b, dict) and b.get("type") == "text")
+                if c is not None and not b.get("is_error"):
                     out += [c] if isinstance(c, str) else [x["text"] for x in c if isinstance(x, dict) and isinstance(x.get("text"), str)
                                                            ] if isinstance(c, list) else []
-    return out if known else None
+    return out if known and (form or not other) else None
 
 
 _PREFIX = re.compile(r"\s*([0-9]{1,8})(?:\t|:[0-9a-f]{2,8}\||(\|)|:)(.*)\Z", re.S)

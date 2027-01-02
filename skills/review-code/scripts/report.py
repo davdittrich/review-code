@@ -57,7 +57,7 @@ writes the report to a file and prints it, bounded):
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict), hidden_text and hidden_routine as in the ledger's
                                    context (at most 40 each; hidden_more {key: count left out} and ledger, the file that holds all),
                                    dropped_findings (the refuted findings known so far, as in the report, escaped)
-    report.py discard  --run DIR   removes candidates.json, verdicts.json, agents.json, handoff/, replies/, repro/, rejected/, parts/ and report.{txt,json,sarif} (a re-plan starts clean;
+    report.py discard  --run DIR   removes candidates.json, counters.json, verdicts.json, agents.json, handoff/, replies/, repro/, rejected/, parts/ and report.{txt,json,sarif} (a re-plan starts clean;
                                    the captures are kept until --agent consumes them or they age out)
 
 Document (json output; no run path, no timestamps, so it is byte-reproducible):
@@ -1908,7 +1908,8 @@ def _seen(run, key, given, agent, new, rows):
 def _next_parts(rows, left, lanes, parts, base):
     """{key: part} of the next wave of continuations: the open rows, cut once every call that holds one is stored. A wave that
     covered nothing new moves its lane to the next size, for good, or at the last size marks the next wave `stalled`. Then one piece
-    probes that size: an agent that cannot read costs one start per size, not one per piece. While a row is open, a call follows."""
+    probes that size: an agent that cannot read costs one start per size, not one per piece. One call per row is for the last few rows:
+    while the open rows need more than one piece of the size before, that size is tried again. While a row is open, a call follows."""
     mine = {k: p for k, p in parts.items() if _base(k) == base}
     if not left or base not in lanes or any(k not in lanes and left & set(coverage.numbers(p["ranges"])) for k, p in mine.items()):
         return {}
@@ -1918,6 +1919,8 @@ def _next_parts(rows, left, lanes, parts, base):
     barren = bool(done) and all(done)
     size = max(p["size"] for p in last.values()) + barren
     stalled = size == len(coverage.SIZES)
+    if not barren and size == len(coverage.SIZES) - 1 and len(coverage.cut(rows, coverage.ranges_of(left), coverage.SIZES[size - 1])) > 1:
+        size -= 1  # calls that failed for another reason, such as a rate limit, must not end in a call for each row
     pieces = coverage.cut(rows, coverage.ranges_of(left), coverage.SIZES[size - stalled])
     return {"%s+%d" % (base, len(mine) + n): {"ranges": x, "size": size - stalled, "wave": wave + 1, "stalled": stalled}
             for n, x in enumerate(pieces[:1] if barren else pieces, 1)}
@@ -1939,10 +1942,7 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
         if not any(isinstance(x, dict) and x.get("id") == shard and _int(x["id"]) for x in (sh if isinstance(sh, list) else [])):
             raise target.Refuse("bad-shard", "--shard is not a shard id of plan.json")
     nonce = secrets.token_hex(8)
-    try:
-        cand = target.load_json(run, "candidates.json")
-    except target.Refuse:
-        cand = {}
+    cand = target.load_json(run, "candidates.json") if os.path.exists(os.path.join(run, "candidates.json")) else {}
     lanes, parts, cover, state = (x if isinstance(x, dict) else {} for x in map(cand.get, ("lanes", "parts", "coverage", "lane_state")))
     _known(lanes)
     base, key = _key(lane, shard), _key(lane, shard, part)
