@@ -55,7 +55,7 @@ writes the report to a file and prints it, bounded):
                                    covered nothing at the smallest size, or a scope without rows got no usable reply; the next
                                    call stays in lane_calls), confirmed,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict), hidden_text and hidden_routine as in the ledger's
-                                   context (at most 40 each; hidden_more {key: count left out} and ledger, the file that holds all),
+                                   context (every kept span, other rows up to 40 in all; hidden_more {key: count left out} and ledger, the file that holds all),
                                    dropped_findings (the refuted findings known so far, as in the report, escaped)
     report.py discard  --run DIR   removes candidates.json, counters.json, verdicts.json, agents.json, handoff/, replies/, repro/, rejected/, parts/ and report.{txt,json,sarif} (a re-plan starts clean;
                                    the captures are kept until --agent consumes them or they age out)
