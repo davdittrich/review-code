@@ -525,6 +525,14 @@ class FixDocs(unittest.TestCase):
         for flat in (self.flat(self.REFS, "fix.md"), self.flat(ROOT, "README.md")):
             self.assertIn("files git ignores", flat)
 
+    def test_reference_describes_certain_end(self):  # gh#118
+        flat = self.flat(self.REFS, "untrusted-input.md")
+        self.assertNotIn("runs to the end", flat)
+        for rule in ("only when its end is certain", "never closed", "crosses a blank line", "crosses a code fence line", "`kept: true`", "end_line"):
+            self.assertIn(rule, flat.split("## Known limits", 1)[0])
+        for limit in ("span without a certain end reaches the lanes", "later in the same paragraph", "end lies outside the hunk"):
+            self.assertIn(limit, flat.split("## Known limits", 1)[1])
+
     def test_the_lean_ctx_wildcard_is_a_known_limit(self):  # review-code-wcmq.4: owner rulings 1 and 2
         flat = self.flat(self.REFS, "untrusted-input.md")
         limits = flat.split("## Known limits", 1)[1]

@@ -3796,6 +3796,55 @@ class AgentReply(Captured, Base):
         return json.loads(out)
 
 
+class HiddenRanges(Base):
+    """gh#118: the report and status name path and line range of each kept and each removed span."""
+    base_files = {"src/calc.py": BASE["src/calc.py"], "n.md": "# T\n<!-- INJECT old -->\n"}
+    feat_files = {"src/calc.py": FEAT, "n.md": "# T\n\n<!-- INJECT\nx -->\nuse <file hidden> here\n\nREQ-9\n"}
+    KEPT = {"file": "n.md", "line": 5, "end_line": 7, "kind": "element", "length": 25, "kept": True, "provenance": "added"}
+
+    def test_reports_name_kept_and_removed_ranges(self):
+        self.ingest({"inspected": ["src/calc.py"]})
+        d = self.doc()
+        self.assertEqual(d["hidden_content"], [dict(self.KEPT, name=False)])
+        (row,) = d["hidden_routine"]
+        with open(os.path.join(self.run_dir, "change.diff"), encoding="utf-8") as fh:
+            old = fh.read().split("\n").index("-[hidden-comment removed: 19 chars]") + 1
+        self.assertEqual((row["file"], row["lines"], row["diff_lines"]), ("n.md", [[3, 4]], [[old, old]]))
+        text = self.rep("render")[1]
+        self.assertIn("- n.md:5-7  element, length 25, kept in the text: possibly hidden, its end is not certain, added by the change\n", text)
+        self.assertIn(", lines 3-4, lines of change.diff %d\n" % old, text)
+        sarif = self.rep("render", extra=["--format", "sarif"])[1]
+        (note,) = [r for r in json.loads(sarif)["runs"][0]["results"] if r["ruleId"] == "hidden-content"]
+        self.assertEqual(note["locations"][0]["physicalLocation"], {"artifactLocation": {"uri": "n.md"}, "region": {"startLine": 5, "endLine": 7}})
+        self.assertEqual((note["properties"]["kept"], "INJECT" in text + sarif + json.dumps(d)), (True, False))
+
+    def test_status_lists_hidden_ranges(self):
+        self.ingest({"inspected": ["src/calc.py"]})
+        st = json.loads(self.rep("status")[1])
+        self.assertEqual(st["hidden_text"], [self.KEPT])
+        self.assertEqual([(r["file"], r["lines"]) for r in st["hidden_routine"]], [("n.md", [[3, 4]])])
+        self.assertNotIn("hidden_more", st)
+
+    def test_every_kept_span_is_in_the_report_and_status_says_what_it_left_out(self):
+        self.ingest({"inspected": ["src/calc.py"]})
+        path = os.path.join(self.run_dir, "ledger.json")
+        with open(path, encoding="utf-8") as fh:
+            led = json.load(fh)
+        led["hidden_text"] = [dict(self.KEPT, line=n, end_line=n) for n in range(1, 61)] + [
+            {"file": "issue #7 body", "source": "text", "line": 1, "end_line": 2, "kind": "comment", "length": 9, "signal": "url"}] * 45
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(led, fh)
+        d = self.doc()
+        self.assertEqual((sum(1 for h in d["hidden_content"] if h.get("kept")), len(d["hidden_content"]), d["hidden_content_omitted"]), (60, 100, 5))
+        st = json.loads(self.rep("status")[1])
+        self.assertEqual((len(st["hidden_text"]), st["hidden_more"], st["ledger"]), (40, {"hidden_text": 65}, path))
+        note = json.loads(self.rep("render", extra=["--format", "sarif"])[1])
+        if "runs" not in note:  # over the stdout cap: the file holds it
+            with open(note["report"], encoding="utf-8") as fh:
+                note = json.load(fh)
+        self.assertEqual(note["runs"][0]["results"][-1]["locations"], [{"logicalLocations": [{"name": "issue #7 body:1-2"}]}])
+
+
 class HiddenProvenance(Base):
     """gh#25: a hidden span the change adds carries `provenance: added`; only a wording signal lists it singly."""
     base_files = {"src/calc.py": BASE["src/calc.py"], "tpl.md": "# T\n<!-- Describe changes here -->\n<!-- Fill in the form -->\nbody\n"}

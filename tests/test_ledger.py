@@ -1214,9 +1214,36 @@ class Spec(Base):
         sha = gitfix.commit(self.repo, {"src/a.py": "a = 1\n"}, "feat: a (repo-ab1)")
         with mock.patch.object(ledger, "_bd_show", return_value="TICKET-TEXT") as bd:
             _, led = self.build(commits=[sha])
-        bd.assert_called_once_with(self.repo, "repo-ab1")
+        bd.assert_called_once_with(self.repo, "repo-ab1", [])
         self.assertEqual(led["spec"], {"status": "found", "sources": [{"kind": "ticket", "ref": "repo-ab1", "fetched": True}]})
         self.assertIn("TICKET-TEXT", self.read("inputs/spec.md"))
+
+    def test_spec_keeps_requirement_below_placeholder(self):
+        spec = "# Parser\n\nRun `<text: a, b hidden>` or <file hidden> first.\n\nREQ-9 the parser must hold\n\n<!-- HIDDENCMT -->\n"
+        self.base({"README.md": "r\n", "docs/parser.md": spec})
+        _, led = self.build(kind="repo", included=["README.md"], head=self.g("rev-parse", "HEAD"))
+        got = self.read("inputs/spec.md")
+        self.assertIn("REQ-9 the parser must hold", got)
+        self.assertNotIn("HIDDENCMT", got + json.dumps(led))
+
+    def test_spec_hidden_record_has_path_and_range(self):
+        doc = "# T\n\n<!-- HIDDENCMT\nx -->\nuse <file hidden> here\nmore\n"
+        self.base({"README.md": "r\n", "docs/spec.md": doc, "docs/adr/0001-a.md": "<!-- %s HIDDENCMT -->\n# A\n" % ("w " * 60),
+                   "docs/adr/0002-b.md": "# B\n\n<!-- HIDDENCMT -->\n"})
+        _, led = self.build(kind="repo", included=["README.md", "docs/spec.md"], head=self.g("rev-parse", "HEAD"))
+        got = [(h["file"], h["line"], h["end_line"], h["kind"], h.get("kept"), h.get("source")) for h in led["hidden_text"]]
+        self.assertEqual(got, [("docs/spec.md", 3, 4, "comment", None, None), ("docs/spec.md", 5, 6, "element", True, None),
+                               ("docs/adr/0001-a.md", 1, 1, "comment", None, "spec")])  # the file under review gives its spans once
+        self.assertNotIn("HIDDENCMT", self.read("inputs/spec.md") + json.dumps(led))
+
+    def test_hidden_text_of_forge_and_commit_prose_is_recorded_under_its_label(self):
+        commits = self.pr_repo(msgs=("feat: parser\n\n<!-- HIDDENCMT -->\n",))
+        pr = dict(self.PR, title="t <!-- HIDDENCMT -->", body="a\n\n<!-- HIDDENCMT")
+        _, led = self.run_pr(pr=pr, issues={12: {"title": "t", "body": "b\n![HIDDENCMT](u)"}}, commits=commits)
+        self.assertEqual([(h["file"], h["line"], h["end_line"], h["kind"], h.get("kept"), h["source"]) for h in led["hidden_text"]],
+                         [("commit " + commits[0][:12], 3, 3, "comment", None, "text"), ("pr #7 title", 1, 1, "comment", None, "text"),
+                          ("pr #7 body", 3, 3, "comment", True, "text"), ("issue #12 body", 2, 2, "alt-text", None, "text")])
+        self.assertNotIn("HIDDENCMT", json.dumps(led))
 
     def test_bd_ticket_lookup_failure_is_not_a_spec(self):
         self.base({"README.md": "r\n"})
@@ -1758,6 +1785,28 @@ class Trust(Base):
         self.assertEqual(len(out["hidden_text"]), 1)  # gh#25: the unsignalled span is a count, not an entry
         self.assertEqual(out["hidden_routine"], [{"file": "a.md", "count": 1, "kinds": {"html-comment": 1}, "added": 1}])
 
+    def test_kept_records_are_never_grouped(self):
+        kept = [{"file": "a.md", "line": n, "end_line": n + 1, "kind": "comment", "length": 9, "kept": True} for n in range(1, ledger.CAP_FILES + 3)]
+        rest = [{"file": "a.md", "line": n, "end_line": n, "kind": "comment", "length": 9, **sig} for n, sig in ((90, {"signal": "url"}), (95, {}), (97, {}))]
+        flagged, routine = ledger.hidden_notes(rest + kept)
+        self.assertEqual(flagged, kept + rest[:1])
+        self.assertEqual(routine, [{"file": "a.md", "count": 2, "kinds": {"comment": 2}, "lines": [[95, 95], [97, 97]]}])
+        self.built()
+        self.trust("set", "external", "--run", self.run_dir)
+        led = self.load()
+        led["hidden_text"] = rest + kept
+        self.set_ledger(json.dumps(led))
+        rc, out = self.cli("context", "--run", self.run_dir)
+        self.assertEqual((out["hidden_text"], out["more"], out["ledger"]),
+                         (kept[:ledger.CAP_FILES], {"hidden_text": 3}, os.path.join(self.run_dir, "ledger.json")))
+
+    def test_routine_ranges_are_cut_in_the_context_only(self):
+        recs = [{"file": "a.md", "line": n, "end_line": n, "kind": "comment", "length": 9} for n in range(ledger.CAP_FILES + 2)]
+        out, more = ledger.hidden_lists({"hidden_text": recs})
+        (row,) = out["hidden_routine"]
+        self.assertEqual((row["count"], len(row["lines"]), row["lines_more"], more), (len(recs), ledger.CAP_FILES, 2, {}))
+        self.assertEqual(len(ledger.hidden_notes(recs)[1][0]["lines"]), len(recs))
+
     def test_trust_gate_fail_closed(self):
         self.built()
         gate = lambda *c: self.trust("gate", "--run", self.run_dir, "--", *c)  # noqa: E731
@@ -2021,8 +2070,8 @@ class GitProcessCount(Base):
         want = [ledger.sanitize.sanitize_prose(target.git_bytes(
             ["log", "-1", "--no-show-signature", "--encoding=UTF-8", "--format=%B", c], self.repo).decode("utf-8", "surrogateescape"))
             for c in shas]
-        self.assertEqual(ledger._commit_messages(self.repo, shas), want)
-        self.assertEqual(ledger._commit_messages(self.repo, []), [])
+        self.assertEqual(ledger._commit_messages(self.repo, shas, []), want)
+        self.assertEqual(ledger._commit_messages(self.repo, [], []), [])
 
 
 if __name__ == "__main__":

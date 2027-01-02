@@ -49,7 +49,8 @@ writes the report to a file and prints it, bounded):
                                    characters (text adds `full report: <path>`); longer text prints the unindented lines, then the nit places that fit, cut
                                    there; longer json or sarif prints one line {status, report, verdict, findings, not_run}
     report.py status   --run DIR   read-only: ids, spec_ids, verify_calls, lane_state, uninspected {lane: count of changed files no reply of it inspected; their names are in <run>/uninspected/<lane>.txt}, missing_lanes, missing_batches, confirmed,
-                                   rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict)
+                                   rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict), hidden_text and hidden_routine as in the ledger's
+                                   context (at most 40 each; hidden_more {key: count left out} and ledger, the file that holds all)
     report.py discard  --run DIR   removes candidates.json, verdicts.json, agents.json, handoff/, replies/, repro/, rejected/, uninspected/ and report.{txt,json,sarif} (a re-plan starts clean;
                                    the captures are kept until --agent consumes them or they age out)
 
@@ -57,9 +58,11 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
   schema_version, target{kind, head_sha, merge_base, label, not_a_change}, trust (own|external), verdict,
   findings[] (class reproduced|traced), unverifiable[] (class inferred|speculative), dropped{refuted,
   do_not_flag, invalid}, inspected{files, ledger_counts, areas}, and, only when non-empty, hidden_content[{file, line|null,
-  kind, length or codepoints, name, signal (removed text spans only)}] (notes, not findings; capped at 40) with
-  hidden_content_omitted, and hidden_routine[{file, count, kinds}]: the removed spans that carry no signal, counted per file,
-  so hidden_content plus the counts always sum to the ledger's records; `added` (only when above 0) is how many of those
+  kind, length or codepoints, name, end_line, in_diff, kept, signal (text spans only)}] (notes, not findings; capped at 40, the
+  spans with `kept` never) with hidden_content_omitted, and hidden_routine[{file, count, kinds, lines, diff_lines}]: the removed spans
+  that carry no signal, counted per file with their [first, last] lines, so hidden_content plus the counts always sum to the ledger's
+  records; `kept`: the end of the span is not certain, so its text stays readable; `in_diff` and `diff_lines`: lines of change.diff
+  (a removed line); `file` names no file but a PR, issue, ticket or commit text when `source` is `text`; `added` (only when above 0) is how many of those
   the change adds. A span's `signal` is `assistant`, `encoded`, `url`, `markup` or `long`; its `provenance` (`added`: it lies on a
   line the change adds; `touched`: it lies in a file the change touches that has no diff) is separate and never lists it. history_cut (the ledger's capped.history, only when non-empty): what the history caps left out, {hunks, logs, files_omitted, unread: counts, bytes, log_failed: true}. Additive keys keep schema_version 1.
   Item keys (a finding also carries impact, the verifier's reason): id, path, line, end_line, severity (blocking|required|suggestion|nit|noted), category, title, trigger,
@@ -1317,6 +1320,9 @@ def status(run):
     # make the retry's ingest refuse late-reply (GitHub #4); the cap is 2 tries per lane (SKILL.md step 7)
     blocked = "lane-retry-open" if any(cnt["attempts"].get(n, 0) < 2 for n in rej) else None
     calls = [] if blocked else calls
+    hidden, more = {}, {}
+    with contextlib.suppress(target.Refuse, KeyError):
+        hidden, more = ledger.hidden_lists(target.load_json(run, "ledger.json"))
     return {"status": "ok", "blocked": blocked, "lost": gone, "lost_total": sum(gone.values()), "rejected": rej, "rejected_batches": rejb, "rejected_total": sum(rej.values()) + sum(rejb.values()),
             "attempts": {n: {"attempts": k, "lost": cnt["lost"].get(n, 0)} for n, k in sorted(cnt["attempts"].items())},
             "repaired": repaired, "repaired_total": sum(repaired.values()),
@@ -1327,7 +1333,8 @@ def status(run):
                             for c in cand["candidates"] if c.get("merged_from")},
             "missing_lanes": sorted(set(_planned(run)) - set(state)),
             "missing_batches": [] if "serial.txt" in have else [c["batch"] for c in calls if "%d.txt" % c["batch"] not in have],
-            "confirmed": sorted(i for i, v in ver.items() if v.get("verdict") == "confirmed" and v.get("cites"))}
+            "confirmed": sorted(i for i, v in ver.items() if v.get("verdict") == "confirmed" and v.get("cites")),
+            **hidden, **({"hidden_more": more, "ledger": os.path.join(run, "ledger.json")} if more else {})}
 
 
 def _batches(queue, hand, plan=None):
@@ -2160,9 +2167,11 @@ def _build(run):
     cut = _history_cut(led)
     if cut:  # what history.build's caps left out of the files lanes were told to read
         doc["history_cut"] = cut
-    flagged, routine = ledger.hidden_notes(led["hidden_text"])  # signalled spans singly, the rest as a count per file
-    hc = [{"file": h.get("path", h["file"]), "line": h["line"], "kind": h["kind"], "length": h["length"], "name": False,
-           "signal": h["signal"], **({"provenance": h["provenance"]} if h.get("provenance") else {})} for h in flagged]
+    flagged, routine = ledger.hidden_notes(led["hidden_text"])  # kept and signalled spans singly, the rest as a count per file
+    hc = [dict({"file": h.get("path", h["file"]), "line": h["line"], "kind": h["kind"], "length": h["length"], "name": False},
+               **{k: h[k] for k in ("end_line", "signal", "provenance", "kept", "source") if h.get(k)},
+               **({"in_diff": True} if "path" in h and "end_line" in h else {})) for h in flagged]
+    n_kept = sum(1 for h in flagged if h.get("kept"))  # first in the list, and never cut: a reader must see where text may be hidden
     hc += [{"file": h["file"], "line": h.get("line"), "kind": "hidden-chars", "codepoints": h["codepoints"],
             "name": h.get("name") is True} for h in led["hidden_chars"]]
     if rej or rejb or lost:
@@ -2175,7 +2184,7 @@ def _build(run):
     if won:  # lost lines whose finding a later ingest of the lane carried (_counts): reported, but they no longer force Needs discussion
         doc.update(recovered=won)
     if hc:  # OUT-02: notes outside the evidence gate; positions and sizes, never the payload
-        doc.update(hidden_content=hc[:MAX_HIDDEN], hidden_content_omitted=max(0, len(hc) - MAX_HIDDEN))
+        doc.update(hidden_content=hc[:n_kept + MAX_HIDDEN], hidden_content_omitted=max(0, len(hc) - n_kept - MAX_HIDDEN))
     if routine:
         doc.update(hidden_routine=routine)
     return doc
@@ -2207,6 +2216,38 @@ def _cut_text(cut):
 _LEVEL = {"blocking": "error", "required": "warning", "suggestion": "note", "nit": "note", "noted": "note"}
 
 
+def _hidden_place(h):
+    """The SARIF location of a hidden_content entry: a region of a file (none for lines of change.diff), or the name of a text that is no file (an issue)."""
+    if h.get("source") == "text":
+        return {"logicalLocations": [{"name": "%s:%s" % (h["file"], _range(h["line"], h["end_line"]))}]}
+    at = dict({"startLine": h["line"]}, **({"endLine": h["end_line"]} if "end_line" in h else {}))
+    return {"physicalLocation": dict({"artifactLocation": {"uri": quote(h["file"])}},
+                                     **({"region": at} if h["line"] is not None and not h.get("in_diff") else {}))}
+
+
+def _range(first, last):
+    return "%d" % first if first == last else "%d-%d" % (first, last)
+
+
+def _hidden_row(h, e):
+    """The text report's row for a hidden_content entry."""
+    return "- %s%s  %s%s%s%s%s%s%s" % (
+        e(h["file"]), ":" + _range(h["line"], h.get("end_line", h["line"])) if h["line"] is not None else "", h["kind"],
+        ", length %d" % h["length"] if "length" in h else "",
+        ", codepoints " + " ".join(str(c) for c in h["codepoints"]) if "codepoints" in h else "",
+        ", file name" if h["name"] else "", ", kept in the text: possibly hidden, its end is not certain" if h.get("kept") else "",
+        ", " + h["signal"] if h.get("signal") else "",
+        ", added by the change" if h.get("provenance") == "added" else "") + (" (lines of change.diff)" if h.get("in_diff") else "")
+
+
+def _routine_row(r, e):
+    """The text report's row for a hidden_routine entry."""
+    return "- %s  %d routine hidden span%s removed (%s)" % (
+        e(r["file"]), r["count"], "" if r["count"] == 1 else "s", ", ".join("%s %d" % (k, n) for k, n in sorted(r["kinds"].items()))) + (
+        ", %d of them added by the change" % r["added"] if r.get("added") else "") + "".join(
+        ", %s %s" % (head, ", ".join(_range(*x) for x in r[k])) for k, head in (("lines", "lines"), ("diff_lines", "lines of change.diff")) if k in r)
+
+
 def _sarif(doc):
     fs, areas, hc = doc["findings"], doc["inspected"]["areas"], doc.get("hidden_content", [])
     return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0", "runs": [{
@@ -2221,10 +2262,10 @@ def _sarif(doc):
                      "properties": dict({"evidenceClass": f["evidence_class"], "severity": f["severity"],
                                         "origin": f["origin"], "score": f["score"], "axis": f["axis"]},
                                        **{k: f[k] for k in ("basis", "rule") if k in f})} for f in fs]
-        + [{"ruleId": "hidden-content", "level": "note", "message": {"text": "hidden content in a change: " + h["kind"]},
-            "locations": [{"physicalLocation": dict({"artifactLocation": {"uri": quote(h["file"])}},
-                                                    **({"region": {"startLine": h["line"]}} if h["line"] is not None else {}))}],
-            "properties": {k: h[k] for k in ("length", "codepoints", "name") if k in h and h[k] is not None}} for h in hc],
+        + [{"ruleId": "hidden-content", "level": "note",
+            "message": {"text": ("possibly hidden text, kept: " if h.get("kept") else "hidden content in a change: ") + h["kind"]},
+            "locations": [_hidden_place(h)],
+            "properties": {k: h[k] for k in ("length", "codepoints", "name", "kept") if k in h and h[k] is not None}} for h in hc],
         "properties": {"inspectedAreas": areas[:MAX_AREAS], "inspectedAreasOmitted": max(0, len(areas) - MAX_AREAS)}}]}
 
 
@@ -2340,19 +2381,9 @@ def _text(doc):
         if ax == "spec" and doc["declined"]:
             out += section("Declined", ["- inputs/spec.md:%d: %s" % (d["spec_line"], e(d["why"])) for d in doc["declined"]])
     if doc.get("hidden_content") or doc.get("hidden_routine"):
-        out += section("Hidden content (notes)", ["- %s%s  %s%s%s%s%s%s" % (
-            e(h["file"]), ":%d" % h["line"] if h["line"] is not None else "", h["kind"],
-            ", length %d" % h["length"] if "length" in h else "",
-            ", codepoints " + " ".join(str(c) for c in h["codepoints"]) if "codepoints" in h else "",
-            ", file name" if h["name"] else "", ", " + h["signal"] if h.get("signal") else "",
-            ", added by the change" if h.get("provenance") == "added" else "")
-            for h in doc.get("hidden_content", [])]
-            + (["(+%d more)" % doc["hidden_content_omitted"]] if doc.get("hidden_content_omitted") else [])
-            + ["- %s  %d routine hidden span%s removed (%s)" % (
-                e(r["file"]), r["count"], "" if r["count"] == 1 else "s",
-                ", ".join("%s %d" % (k, n) for k, n in sorted(r["kinds"].items()))) + (
-                ", %d of them added by the change" % r["added"] if r.get("added") else "")
-                for r in doc.get("hidden_routine", [])])
+        out += section("Hidden content (notes)", [_hidden_row(h, e) for h in doc.get("hidden_content", [])]
+                       + (["(+%d more)" % doc["hidden_content_omitted"]] if doc.get("hidden_content_omitted") else [])
+                       + [_routine_row(r, e) for r in doc.get("hidden_routine", [])])
     out += section("Areas inspected", ["- " + e(a) for a in doc["inspected"]["areas"]]
                    + ([_cut_text(doc["history_cut"])] if doc.get("history_cut") else []))
     return "\n".join(out + ["Verdict", doc["verdict"] + " (advisory only)", ""])
