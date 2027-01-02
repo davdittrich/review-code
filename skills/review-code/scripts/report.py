@@ -67,8 +67,8 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
   findings[] (class reproduced|traced), unverifiable[] (class inferred|speculative), dropped{refuted,
   do_not_flag, invalid}, dropped_findings[{id, path, line, title, severity, reason[, merged_from]}] (the refuted findings and the minor ones on
   unchanged lines; no verdict, SARIF, fix or comment reads them), inspected{files, ledger_counts, areas}, and, only when non-empty, hidden_content[{file, line|null,
-  kind, length or codepoints, name, end_line, in_diff, kept, signal (text spans only)}] (notes, not findings; capped at 40, the
-  spans with `kept` never) with hidden_content_omitted, and hidden_routine[{file, count, kinds, lines, diff_lines}]: the removed spans
+  kind, length or codepoints, name, end_line, in_diff, kept, signal (text spans only)}] (notes, not findings; never
+  capped), and hidden_routine[{file, count, kinds, lines, diff_lines}]: the removed spans
   that carry no signal, counted per file with their [first, last] lines, so hidden_content plus the counts always sum to the ledger's
   records; `kept`: the end of the span is not certain, so its text stays readable; `in_diff` and `diff_lines`: lines of change.diff
   (a removed line); `file` names no file but a PR, issue, ticket or commit text when `source` is `text`; `added` (only when above 0) is how many of those
@@ -2417,7 +2417,6 @@ def _build(run):
     hc = [dict({"file": h.get("path", h["file"]), "line": h["line"], "kind": h["kind"], "length": h["length"], "name": False},
                **{k: h[k] for k in ("end_line", "signal", "provenance", "kept", "source") if h.get(k)},
                **({"in_diff": True} if "path" in h and "end_line" in h else {})) for h in flagged]
-    n_kept = sum(1 for h in flagged if h.get("kept"))  # first in the list, and never cut: a reader must see where text may be hidden
     hc += [{"file": h["file"], "line": h.get("line"), "kind": "hidden-chars", "codepoints": h["codepoints"],
             "name": h.get("name") is True} for h in led["hidden_chars"]]
     if rej or rejb or lost:
@@ -2430,7 +2429,7 @@ def _build(run):
     if won:  # lost lines whose finding a later ingest of the lane carried (_counts): reported, but they no longer force Needs discussion
         doc.update(recovered=won)
     if hc:  # OUT-02: notes outside the evidence gate; positions and sizes, never the payload
-        doc.update(hidden_content=hc[:n_kept + MAX_HIDDEN], hidden_content_omitted=max(0, len(hc) - n_kept - MAX_HIDDEN))
+        doc.update(hidden_content=hc)
     if routine:
         doc.update(hidden_routine=routine)
     return doc
@@ -2628,7 +2627,6 @@ def _text(doc):
             out += section("Declined", ["- inputs/spec.md:%d: %s" % (d["spec_line"], e(d["why"])) for d in doc["declined"]])
     if doc.get("hidden_content") or doc.get("hidden_routine"):
         out += section("Hidden content (notes)", [_hidden_row(h, e) for h in doc.get("hidden_content", [])]
-                       + (["(+%d more)" % doc["hidden_content_omitted"]] if doc.get("hidden_content_omitted") else [])
                        + [_routine_row(r, e) for r in doc.get("hidden_routine", [])])
     if doc["dropped_findings"]:
         out += section("Dropped findings", [x for r in doc["dropped_findings"] for x in ["- [%s] %s:%d  %s (%s): %s" % (

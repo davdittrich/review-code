@@ -612,17 +612,21 @@ class Renders(Base):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(led, fh)
 
-    def test_hidden_content_is_capped(self):
+    def test_sixty_removed_spans_are_all_in_the_report(self):  # F5
         self.seed()
         path = os.path.join(self.run_dir, "ledger.json")
         with open(path, encoding="utf-8") as fh:
             led = json.load(fh)
         led["hidden_text"] = [{"file": "change.diff", "path": "f%d" % i, "line": 1, "kind": "k", "length": 1, "signal": "long"}
-                              for i in range(45)]
+                              for i in range(60)]
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(led, fh)
         d = self.doc()
-        self.assertEqual((len(d["hidden_content"]), d["hidden_content_omitted"]), (40, 5))
+        self.assertEqual((len(d["hidden_content"]), "hidden_content_omitted" in d), (60, False))
+        self.rep("render")
+        with open(os.path.join(self.run_dir, "report.txt"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual([n for n in range(60) if "- f%d:1  k, length 1" % n not in text], [])
 
     def capped_history(self, cut):
         path = os.path.join(self.run_dir, "ledger.json")
@@ -3831,7 +3835,7 @@ class HiddenRanges(Base):
         self.assertEqual([(r["file"], r["lines"]) for r in st["hidden_routine"]], [("n.md", [[3, 4]])])
         self.assertNotIn("hidden_more", st)
 
-    def test_every_kept_span_is_in_the_report_and_status_says_what_it_left_out(self):
+    def test_every_span_is_in_the_report_and_status_says_what_it_left_out(self):
         self.ingest({"inspected": ["src/calc.py"]})
         path = os.path.join(self.run_dir, "ledger.json")
         with open(path, encoding="utf-8") as fh:
@@ -3841,7 +3845,7 @@ class HiddenRanges(Base):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(led, fh)
         d = self.doc()
-        self.assertEqual((sum(1 for h in d["hidden_content"] if h.get("kept")), len(d["hidden_content"]), d["hidden_content_omitted"]), (60, 100, 5))
+        self.assertEqual((sum(1 for h in d["hidden_content"] if h.get("kept")), len(d["hidden_content"])), (60, 105))
         st = json.loads(self.rep("status")[1])
         self.assertEqual((len(st["hidden_text"]), st["hidden_more"], st["ledger"]), (40, {"hidden_text": 65}, path))
         note = json.loads(self.rep("render", extra=["--format", "sarif"])[1])
