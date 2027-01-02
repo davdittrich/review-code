@@ -2122,7 +2122,7 @@ def _one(parsed, allowed, cand_ids, pin, spec, copied, got, paths):
         at[o["id"]] = len(disp)
         disp.append(_disp(n, o["id"], "downgraded" if down else "accepted", down or ("repaired" if fix else None)))
     key = lambda e: (os.path.normpath(e["path"]), e["line"], _ws(e["quote"]))  # noqa: E731
-    used = [key(e) for i in mine if allowed is not None and got[i]["verdict"] == "refuted" for e in got[i]["cites"]]
+    used = [k for i in mine if allowed is not None and got[i]["verdict"] == "refuted" for k in {key(e) for e in got[i]["cites"]}]  # a cite counts once per finding
     for i in mine:
         if got[i]["verdict"] == "refuted" and any(used.count(key(e)) > 1 for e in got[i]["cites"]):
             got[i].update(verdict="unverifiable", downgraded="shared-cite")  # one cite cannot refute two findings

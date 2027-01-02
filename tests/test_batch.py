@@ -190,6 +190,11 @@ class Verdicts(BigRun):
         out = self.batch(1, dict(self.line(self.first[0]), evidence=other))
         self.assertEqual((out["confirmed"], self.stored()[self.first[0]]["cites"]), ([self.first[0]], [other]))
 
+    def test_one_refutation_that_lists_its_cite_twice_stands(self):  # review-code-fl3y
+        ln = self.line(self.first[0], "refuted")
+        out = self.batch(1, dict(ln, evidence=ln["evidence"] * 2))
+        self.assertEqual((out["refuted"], self.reasons(out)), ([self.first[0]], [(self.first[0], "accepted", None)]))
+
     def test_a_batched_refutation_with_no_valid_cite_is_a_visible_downgrade(self):  # gh#27
         out = self.batch(1, self.line(self.first[0], "refuted", False))
         self.assertEqual((out["refuted"], self.stored()[self.first[0]]["verdict"]), ([], "unverifiable"))
