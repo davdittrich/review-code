@@ -383,8 +383,9 @@ def _match(page, texts):
     (width, seeds), got = _seeds(page), set()
     for text in texts:
         lines = [_readings(ln) for ln in text.split("\n")]
+        done = set()  # a returned line is one line of the page: a match at one depth ends its other readings
         for depth in range(5):
-            have, seen = [x.get(depth) for x in lines], set()
+            have, seen = [None if i in done else x.get(depth) for i, x in enumerate(lines)], set()
             for i, x in enumerate(have):
                 if x is None:
                     continue
@@ -402,6 +403,7 @@ def _match(page, texts):
                         while run and not page[min(run) - 1]:
                             run.discard(min(run))
                     got |= run
+            done |= {i for i, _ in seen}
     return got
 
 

@@ -384,6 +384,10 @@ class MatchEdges(unittest.TestCase):
     """What stands beside a match in a tool output is no part of it."""
     PAGE = ["a", "b", "c", "", "e", "f", ""]
 
+    def test_one_returned_line_proves_one_row(self):
+        page = ["a", "b", "foo", "c", "d", "3\tfoo"]  # line 6 reads like the tool output of line 3
+        self.assertEqual(coverage._match(page, ["6\t3\tfoo"]), {6})
+
     def test_a_row_left_out_by_its_numbers_is_not_read(self):
         self.assertEqual(coverage._match(self.PAGE, ["3\tc\n7\t"]), {3})
         self.assertEqual(coverage._match(self.PAGE, ["3\tc\n4\t"]), {3, 4})
