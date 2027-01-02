@@ -652,7 +652,8 @@ class TagScanTests(unittest.TestCase):
                         with self.subTest(text=text):
                             out, recs = sanitize.strip_hidden(text)
                             self.assertNotIn("INJECT", out)
-                            self.assertEqual([r["kind"] for r in recs], ["element"])
+                            self.assertEqual([r["kind"] for r in recs if not r.get("kept")], ["element"])
+                            self.assertLessEqual(len(recs), 2 if name.startswith("<a") else 1)  # a browser can read `hidden` on the open `<a`: kept
 
     def test_an_end_tag_inside_script_text_does_not_close_the_hidden_element(self):
         for t in self.SEALED:
@@ -693,12 +694,17 @@ class TagScanTests(unittest.TestCase):
         for text in ("<div <x=1 hidden>INJECT</div>", "<div </x hidden>INJECT</div>", "<div </div hidden>INJECT</div>", "<p a=<b hidden>INJECT</p>",
                      "<p a=<b hidden>INJECT</b>", "<div style=<b/;display:none>INJECT</div>", "<img src=x<y alt='INJECT'>", "<img </x alt='INJECT'>",
                      "<input <b hidden>INJECT</b>", "<input </x hidden title=INJECT>", "<b\n<div </x hidden>INJECT</div>",
-                     "<div hidden>INJECT <a </div hidden>"):
+                     "<div hidden>INJECT <a </div hidden>", "<div hidden </div>\nINJECT\n</div>"):
             with self.subTest(text=text):
                 out, recs = sanitize.strip_hidden(text)
                 self.assertNotIn("INJECT", out)
                 self.assertIn(None, [r.get("kept") for r in recs])
         self.assertEqual([r.get("kept") for r in sanitize.strip_hidden("<div </x hidden>INJECT")[1]], [True])
+        recs = sanitize.strip_hidden("<div <span hidden></span>\nREQ")[1]
+        self.assertEqual([(r["end_line"], r.get("kept")) for r in recs], [(2, True), (1, None)])
+        out, recs = sanitize.strip_hidden("<div hidden>INJECT<br </div>\nREQ</div>")  # the first end tag is part of `<br` to a browser
+        self.assertNotIn("INJECT", out)
+        self.assertEqual([(r["end_line"], r.get("kept")) for r in recs], [(2, True), (1, None)])
         for text in ("Use <a <b>REQ</b></a>", "List<A <B>> REQ</A>", "<p a=<b title=hidden>REQ</p>"):
             with self.subTest(text=text):
                 self.assertEqual(sanitize.strip_hidden(text), (text, []))
@@ -723,10 +729,10 @@ class TagScanTests(unittest.TestCase):
 
     def test_hiding_styles(self):  # review-code-zlhv
         for v in ("font-size:0", "font-size: 0.0", "font-size:0em", "font-size:.0", "font-size:0%", "font-size:0.05em", "font-size:0.5px",
-                  "font-size:.9pt", "font-size:0.9%", "opacity:0.5%", "opacity:0.9e-9", "font-size:0.9e-5em", "font-size:0.5q", "-webkit-opacity:0", "opacity:0 !important", "OPACITY : 0", "color:red;opacity:00;", "opacity:0.01", "opacity:+0", "display: NONE!important"):
+                  "font-size:.9pt", "font-size:0.9%", "opacity:0.5%", "opacity:0.9e-9", "opacity:9e-2", "opacity:0.9e-1", "opacity:15e-10", "font-size:0.9e-5em", "font-size:0.5q", "-webkit-opacity:0", "opacity:0 !important", "OPACITY : 0", "color:red;opacity:00;", "opacity:0.01", "opacity:+0", "display: NONE!important"):
             with self.subTest(v=v):
                 self.assertNotIn("INJECT", sanitize.strip_hidden('<p style="%s">INJECT</p>' % v)[0])
-        for v in ("font-size:0.9em", "font-size:.875rem", "font-size:10px", "font-size:large", "opacity:.5", "opacity:0.85", "opacity:0.10", "opacity:1", "font-size:10%", "font-size:50%", "opacity:90%",
+        for v in ("font-size:0.9em", "font-size:.875rem", "font-size:10px", "font-size:large", "opacity:.5", "opacity:0.85", "opacity:0.10", "opacity:5e-1", "opacity:10e-1", "opacity:15e-2", "opacity:.5e-0", "font-size:100e-1px", "opacity:1", "font-size:10%", "font-size:50%", "opacity:90%",
                   "fill-opacity:0", "stop-opacity:0", "--display:none"):
             with self.subTest(v=v):
                 text = '<p style="%s">REQ</p>' % v

@@ -153,8 +153,8 @@ def _signal(kind: str, payload: str) -> Optional[str]:
 
 
 _MARKER = re.compile(r"\[hidden-alt-text\Z|\[hidden-[a-z-]+ removed: \d+ chars\][\r\n]*\Z")
-# on a lowercase style value without whitespace; below 0.1, 10% or 1px/pt/q, and any negative exponent, shows a reader nothing
-_HIDING_STYLE = re.compile(r"(?<![\w-])(?:-webkit-)?(?:display:none|visibility:hidden|(?:font-size|opacity):\+?(?:(?:0+(?:\.0\d*)?|\.0\d*)(?![\d.])|0*\.\d+(?:p[xt]|q)|0*(?:\d(?:\.\d*)?|\.\d+)%|[\d.]+e-\d))")
+# on a lowercase style value without whitespace; below 0.1, 10% or 1px/pt/q shows a reader nothing
+_HIDING_STYLE = re.compile(r"(?<![\w-])(?:-webkit-)?(?:display:none|visibility:hidden|(?:font-size|opacity):\+?(?:(?:0+(?:\.0\d*)?|\.0\d*)(?![\d.])|0*\.\d+(?:p[xt]|q)|0*(?:\d(?:\.\d*)?|\.\d+)%|0*\.\d+e-0*[1-9]|0*\d(?:\.\d*)?e-0*[2-9]|[\d.]+e-0*[1-9]\d))")
 _VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
 # a browser ignores the end tag of another element inside these: text to it, or out of scope
 _SEALED = frozenset("applet iframe marquee noembed noframes noscript object plaintext script style table template textarea title xmp".split())
@@ -173,17 +173,16 @@ def _elements(text: str, lo: int, hi: int, quoted: Set[int], depth: int = 2) -> 
     `<?`, `<!`, `</` or an open quote named in prose is text or markup to GitHub, and differs per Python version.
     `quoted` gets the start of each span inside a closed <script> or <style>: it stays, as the code a lane has to review."""
     out: List[Tuple[int, int, str]] = []
-    stack: List[Tuple[str, int, int, bool]] = []  # (tag, start offset if it hides, else -1, len(out) when it opened, no record if unclosed)
+    stack: List[Tuple[str, int, int]] = []  # (tag, start offset if it hides, else -1, len(out) when it opened)
     open_: Dict[str, List[int]] = {"": []}  # tag -> its stack positions, those of _SEALED tags also under "": no scan per end tag
     code: List[Tuple[int, int]] = []  # the slice of `out` inside each closed <script> or <style>
 
-    def pop(end: int) -> str:
-        tag, at, _, covered = stack.pop()
+    def pop(end: int) -> None:
+        tag, at, _ = stack.pop()
         for k in (tag, "") if tag in _SEALED else (tag,):
             open_[k].pop()
-        if at >= 0 and not (covered and end < 0):
+        if at >= 0:
             out.append((at, end, "element"))
-        return tag
 
     def read(lo: int, hi: int, first: bool, img: int) -> int:
         """The start of the last attribute that hides, or -1; `first`: of equal attributes only the first counts. Adds the alt texts from img on."""
@@ -207,11 +206,13 @@ def _elements(text: str, lo: int, hi: int, quoted: Set[int], depth: int = 2) -> 
             within = _elements(text, m.start(3), (text.find("<", m.end()) + 1 or hi + 1) - 1, quoted, depth - 1)  # the next tag; depth keeps it linear
         if m.group(1):
             out += within
-            if mine and at < reach and stack[mine[-1]][1] >= first:
+            if mine and at < wide and stack[mine[-1]][1] >= first:
                 continue  # an attribute of the tag it would close
             if mine and (tag in _SEALED or not open_[""] or open_[""][-1] < mine[-1]):
                 while stack[-1][0] != tag:
                     pop(-1)
+                if at < wide and stack[-1][1] >= 0:  # part of a cut-off tag to a browser: the element goes on
+                    out.append((stack[-1][1], -1, "element"))
                 if m.group(4) and tag in ("script", "style"):
                     code.append((stack[-1][2], len(out)))
                 pop(m.end() if m.group(4) else -1)
@@ -227,13 +228,11 @@ def _elements(text: str, lo: int, hi: int, quoted: Set[int], depth: int = 2) -> 
             inner = -1 if last.group(1) or read(last.start(3), wide, True, hi) < 0 else last.start()
             reach = read(m.start(3), wide, False, img)
         through = at < reach and own < 0  # hides only as the browser reads it
-        covered = through and at < inner  # the one tag of the run that Markdown can see hides by itself
-        hide = own >= 0 or through
         if tag not in _VOID:
             for k in (tag, "") if tag in _SEALED else (tag,):
                 open_[k].append(len(stack))
-            stack.append((tag, at if hide else -1, len(out), covered))
-        elif hide and not covered:
+            stack.append((tag, at if own >= 0 or through else -1, len(out)))
+        elif own >= 0 or through and at >= inner:  # else Markdown sees the last tag of the run, and it hides by itself
             out.append((at, wide if through else m.end(), "element"))
         out += within
     while stack:
