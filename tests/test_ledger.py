@@ -1226,6 +1226,10 @@ class Spec(Base):
                  ("Yes. It must log.", "Yes.\nIt must log."),
                  ("Use Python 3.9. It must log.", "Use Python 3.9.\nIt must log."),
                  ("Use it, e.g. here.", "Use it, e.g. here."),
+                 ("Use it, i.e. here.", "Use it, i.e. here."),
+                 ("Edit main.c. It must log.", "Edit main.c.\nIt must log."),
+                 ("Update util.R. It must close.", "Update util.R.\nIt must close."),
+                 ("Support Python 3.x. It must log.", "Support Python 3.x.\nIt must log."),
                  ("| a. | b. |", "| a. | b. |"),
                  ("必须记录。必须关闭。", "必须记录。\n必须关闭。")]
         cases += [("It must log.%s It must close." % tail, "It must log.%s\nIt must close." % tail) for tail in ("[1]", "[^1]", "[^note]")]

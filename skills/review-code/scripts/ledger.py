@@ -1169,10 +1169,11 @@ def block(text: str, nonce: str) -> str:
     return "<<<UNTRUSTED-%s\n%s\n%s>>>" % (nonce, text.strip() or "(empty)", nonce)
 
 
-# group 1 keeps the number that opens a list item or heading; the rest is a stop with its footnote marks and tags
+STOP_TAIL = r"(?:\[(?:\d+|\^[\w-]+)\]|</[A-Za-z][\w-]*>)*"  # footnote marks and closing tags after a stop
+# group 1 keeps the number that opens a list item or heading; the rest is a stop with its closing marks and that tail
 _SENTENCE = re.compile(r"(?m)^([ \t]*(?:(?:#{1,6}|[-*+>])[ \t]+)?(?:[^\W\d_]{0,2}\d{1,3}|[^\W\d_]|[ivx]{2,4})[.)][ \t]+)"
-                       r"|(?:(?<!\.[^\W\d])[.!?][\"')\]*_`”’»]*(?:\[(?:\d+|\^[\w-]+)\]|</[A-Za-z][\w-]*>)*(?:<br[ \t]*/?>|(?=[ \t]))"
-                       r"|[。！？][”’»」』]*(?:\[(?:\d+|\^[\w-]+)\]|</[A-Za-z][\w-]*>)*(?:<br[ \t]*/?>)?)[ \t]*(?=[^\s|])")
+                       r"|(?:(?<!\b[^\W\d]\.[^\W\d])[.!?][\"')\]*_`”’»]*" + STOP_TAIL + r"(?:<br[ \t]*/?>|(?=[ \t]))"
+                       r"|[。！？][”’»」』]*" + STOP_TAIL + r"(?:<br[ \t]*/?>)?)[ \t]*(?=[^\s|])")
 
 
 def _sentences(text: str) -> str:

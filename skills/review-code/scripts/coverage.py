@@ -233,7 +233,7 @@ def spans(rows, ranges):
 # a list item, a line with an identifier label (`R5:`, `**REQ-9.**`, `AC3)`, `1.`) or a table row
 _START = re.compile(r"\s*(?:[-*+]\s|[*(\[`]*(?:[A-Za-z]+ )?[\w.-]*[0-9][*_`]*[:.)\]])|.*\|")
 # after the stop: closing marks, footnote marks and closing tags, then <br>, the tail that ends a sentence in ledger.py
-_STOP = re.compile(r"[.!?。！？][\"')\]*_`”’»]*(?:\[(?:\d+|\^[\w-]+)\]|</[A-Za-z][\w-]*>)*(?:<br[ \t]*/?>)?\s*\Z")
+_STOP = re.compile(r"[.!?。！？][\"')\]*_`”’»]*" + ledger.STOP_TAIL + r"(?:<br[ \t]*/?>)?\s*\Z")
 _HEADING = re.compile(r"\s{0,3}#{1,6}(?:\s|\Z)")
 
 
