@@ -533,6 +533,12 @@ class Spec(Base):
         self.answer(self.call, [b for b in self.blocks if b[0] != title])
         self.assertEqual(self.open_spans(), [[title] * 2])
 
+    def test_two_findings_that_differ_in_spec_line_answer_both(self):  # CR-9
+        found = [dict(bug("b.py", 2, "return 1"), category="spec-wrong", spec_line=self.at[w]) for w in ("bytes", "close")]
+        rest = [b for b in self.other if not b[0] <= self.at["bytes"] <= b[1]]
+        out = self.answer(self.call, rest, more=found)
+        self.assertEqual((out["lanes"]["spec"], self.calls()), ("complete", []))
+
     def test_spec_unread_input_is_incomplete(self):
         last = len(self.input.split("\n")) - 1
         out = self.answer(self.call, self.blocks, numbers=(1, self.at["close"] - 1))  # every block answered, and half of them never read

@@ -85,7 +85,7 @@ row is open, the lane is incomplete: _ingest cuts the open rows into parts/<key>
 every verdict and report (coverage-incomplete, with the open lane_calls).
 Document also: coverage{claimed[lanes whose rows are not all proven], files: n} (a claimed lane keeps the verdict at Needs discussion or above),
 not_reviewed[{path, reason}] (files without text, and the ones left out at intake; only when non-empty), summary[{lane, text}] (model-written change summary, sorted by shard, untrusted), lean_lines (sum of end_line - line + 1 over verified lean findings, an estimate), lanes{lane: complete|incomplete}, merged (candidates
-folded into a same-axis neighbour or one with the same id; a lane line is `duplicate` only when its id, title, trigger and line repeat an accepted one), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried; of two findings on one quote, a retry with one recovers one), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
+folded into a same-axis neighbour or one with the same id; a lane line is `duplicate` only when its id, title, trigger, line and spec_line repeat an accepted one), lost{lane: n} and recovered{lane: n}, each only when non-empty (a recovered line is a lost line whose finding a later ingest of the lane carried; of two findings on one quote, a retry with one recovers one), skipped[]. Items carry also_found_by[] and merged_from[{id, line, end_line, trigger}] (the candidates merged into it, trigger cut to MERGED_TRIGGER chars; status stdout carries merged_from{id: [...]} with the triggers escaped, the handoff lists them, the text report prints a `merged:` row each). Ingest stdout: status, ids (queue order,
 every non-SOTA candidate; spec_ids holds the Spec candidates for review-code:spec-verifier; SOTA candidates are in
 neither), dropped, handoff, lanes, merged, repaired, rejected
 [{lane, index (1-based row of that lane's rejected file), check}], never the wire line. A candidates.json from before
@@ -1666,7 +1666,7 @@ def _diff_names(run):
 
 def _same(c):
     """What makes two candidates of one lane the same finding: one id may carry two, which _dedupe folds."""
-    return c["id"], c["title"], c["trigger"], c["line"]
+    return c["id"], c["title"], c["trigger"], c["line"], c.get("spec_line")
 
 
 def _read_lane(text, lane, run, shard=None):
