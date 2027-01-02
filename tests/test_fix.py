@@ -1729,6 +1729,41 @@ class TestRuns(Scope):
                          ("reverted-interrupt", "reverted-interrupt", None))
         self.assertEqual(self.begin(run)[2], {"status": "refuse", "reason": "halted"})
 
+    def cut(self, error, during):
+        """finish whose test run raises `error`; `during` runs inside the cleanup, at its first git status."""
+        keep_handlers(self)
+        run, fid, bg = self.started()
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        real, armed = fix._changes, []
+
+        def tests(*a, **k):
+            spit(self.p("src/other.py"), b"tests wrote this")
+            armed.append(1)
+            raise error
+
+        def changes(repo):
+            if armed:
+                armed.clear()
+                during()
+            return real(repo)
+
+        with mock.patch.object(fix.repro, "_execute", side_effect=tests), mock.patch.object(fix, "_changes", changes), \
+                gitfix.isolated(self.tmp):
+            target.catch_stop()
+            with self.assertRaises(BaseException):
+                fix.finish(run, bg["seal"], "applied")
+        self.assertEqual(slurp(self.p("src/calc.py")), FEAT.encode())
+        st = self.state(run)
+        self.assertEqual((st["done"][fid]["outcome"], st["halted"], st["in_flight"]),
+                         ("reverted-interrupt", "reverted-interrupt", None))
+
+    def test_a_failed_git_status_does_not_keep_the_edit(self):  # review-code-79e4
+        self.cut(KeyboardInterrupt(), lambda: spit(self.p(".git/config"), b"[broken"))
+
+    def test_a_stop_during_the_cleanup_of_an_error_does_not_cut_it_short(self):
+        self.cut(OSError("no memory"), lambda: os.kill(os.getpid(), signal.SIGTERM))
+        self.assertEqual(slurp(self.p("src/other.py")), OTHER.encode())
+
     def signalled(self, sig):
         started = os.path.join(self.tmp, "started")
         run, fid, bg = self.started(words=self.probe("open(%r, 'w').write(str(os.getpid())); os.rename(%r, %r); "

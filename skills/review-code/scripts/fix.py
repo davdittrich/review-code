@@ -292,7 +292,11 @@ def _undo(run: str, key: str, repo: str, writes: dict, head: List[str], idx: Lis
     env = target.index_env(repo, _fixdir(run)) if idx or head else {}
     _quarantine(run, key, repo, list(writes) + head, False)
     # a new path in a restore's way goes too, whatever the caller saw: the tests can replace the file or its folder
-    stray = stray + [p for xy, p in _changes(repo) if xy == "??" and p not in stray and _under(p, list(writes) + head)]
+    try:
+        changes = _changes(repo)
+    except target.Refuse:  # the tests broke git (its config, say): the saved bytes go back all the same
+        changes = []
+    stray = stray + [p for xy, p in changes if xy == "??" and p not in stray and _under(p, list(writes) + head)]
     _quarantine(run, key, repo, stray, True)
     for rel, (data, mode) in writes.items():
         _restore(os.path.join(top, rel), data, mode)
@@ -519,6 +523,7 @@ def baseline(run: str, digest: str) -> dict:
         res = _tests(run, st)
         moved = _sweep(run, tj, st, "baseline")
     except BaseException:  # halted stays baseline-interrupted: begin must not hand out a fix
+        target.hold_stops()
         try:
             _sweep(run, tj, st, "baseline")
         finally:
@@ -684,12 +689,13 @@ def finish(run: str, seal: str, status: str, code: Optional[str] = None, line: O
         try:
             outcome, detail, res = _settle(run, tj, st, cur, status)
         except BaseException as e:  # Ctrl-C, SIGTERM (as SystemExit), any error: the tree goes back, then re-raise
-            _undo(run, fid, target.root_of(tj), {cur["path"]: (_read(os.path.join(_fixdir(run), fid + ".pre")), cur["mode"])},
-                  [], [], [])
-            st["accepted"] = accepted  # the sweep below must not bring back the fix that was just taken out
+            target.hold_stops()
+            st["accepted"] = accepted  # the sweep below must not bring back the fix that _undo takes out
             st["done"][fid] = {"outcome": "reverted-interrupt", "exit": None, "detail": type(e).__name__}
             st["in_flight"], st["halted"] = None, "reverted-interrupt"
             try:
+                _undo(run, fid, target.root_of(tj),
+                      {cur["path"]: (_read(os.path.join(_fixdir(run), fid + ".pre")), cur["mode"])}, [], [], [])
                 _sweep(run, tj, st, fid)  # what the cut test run changed elsewhere
             finally:
                 _save(run, st)
