@@ -18,7 +18,8 @@ Ingest and verdicts stdout carry `dispositions`, one row {index, id|null, dispos
 (prose is skipped): accepted, rejected or downgraded, with a key of REASONS (the closed reason -> retry hint table; the two copy keys end in `:N:field=a-b`) or
 null. Cumulative figures stay cumulative: `dropped` sums every stored lane (`lane_dropped` is the ingested lane's own
 count) and verdicts.json holds every stored batch. Ingest stdout also carries `inspected_unmatched`, the count of this call's `inspected`
-entries that name no pinned or changed file once a trailing ` (note)`, the checkout root or `tree/` is read off (run files and files outside the tree stay out of the areas). In `verdicts` stdout, confirmed, refuted and unverifiable are
+entries that name no pinned or changed file once a trailing ` (note)`, the checkout root or `tree/` is read off (run files and files outside the tree stay out of the areas). In `verdicts` stdout, confirmed, refuted, unverifiable and
+base_ids (the merge-base claims that `repro.py --base` can settle; `status` has them too) are
 cumulative over the stored batches (`cumulative` names them); `batch_ids` names the ids this call covers (every queued id for
 a serial reply); `no_verdict` lists queued ids with no stored verdict. `rejected` [{batch, index, check}] lists this call's
 rejected lines, never the wire line.
@@ -53,7 +54,7 @@ writes the report to a file and prints it, bounded):
                                    calls to start now: start them all, ingest each reply, read status again; verify_calls stays empty while a lane call
                                    is open), wave_size, blocked (coverage-open|lane-retry-open|null), stalled {lane: {rows, spans, spans_omitted}} (the last wave of the lane
                                    covered nothing at the smallest size, or a scope without rows got no usable reply; the next
-                                   call stays in lane_calls), confirmed,
+                                   call stays in lane_calls), confirmed, base_ids,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict), hidden_text and hidden_routine as in the ledger's
                                    context (every kept span, other rows up to 40 in all; hidden_more {key: count left out} and ledger, the file that holds all),
                                    dropped_findings (the refuted findings known so far, as in the report, escaped)
@@ -1573,11 +1574,11 @@ def _merged_rows(c, e):
 def _dedupe(cands, doomed=lambda c: False):
     """(survivors, merged count). Per axis, candidates on one path and category whose ranges lie within 2 lines merge;
     one that `doomed` does not drop survives, then the more severe, then the longer trigger, then the smaller id. A wrong merge hides a finding and a missed
-    one shows two, so categories and axes never merge. One id (shards whose trees share a referenced file) always
-    merges first, wherever its lines are: not doomed, the more severe, then the longer trigger, then the lower line and shard; one
+    one shows two, so categories and axes never merge, nor a merge-base claim and another finding: a base run settles only the claim. One id (shards whose trees share a referenced file) always
+    merges first, wherever its lines are: not doomed, the more severe, then the merge-base claim, then the longer trigger, then the lower line and shard; one
     whose trigger or line differs from the survivor's is listed in merged_from under that same id."""
     best, folded, merged = {}, {}, 0
-    for c in sorted(cands, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["line"],
+    for c in sorted(cands, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), not _says_base(c), -len(c["trigger"]), c["line"],
                                           c.get("shard") or 0)):
         k = (c["axis"], c["path"], c["category"], c["id"])  # the id is a 40-bit hash: never merge across its inputs
         merged += k in best
@@ -1585,12 +1586,12 @@ def _dedupe(cands, doomed=lambda c: False):
         if (c["line"], c["trigger"]) != (first["line"], first["trigger"]):
             folded.setdefault(k, {})[c["line"], c["trigger"]] = c  # keyed: a repeat from another shard is one row
     out = []
-    ordered = sorted(best.values(), key=lambda c: (c["axis"], c["path"], c["category"], c["line"], c["end_line"], c["id"]))
+    kind = lambda c: (c["axis"], c["path"], c["category"], _says_base(c))  # noqa: E731
+    ordered = sorted(best.values(), key=lambda c: (kind(c), c["line"], c["end_line"], c["id"]))
     i = 0
     while i < len(ordered):
         j, end = i + 1, ordered[i]["end_line"]
-        while (j < len(ordered) and ordered[j]["axis"] == ordered[i]["axis"] and ordered[j]["path"] == ordered[i]["path"]
-               and ordered[j]["category"] == ordered[i]["category"] and ordered[j]["line"] <= end + 2):
+        while j < len(ordered) and kind(ordered[j]) == kind(ordered[i]) and ordered[j]["line"] <= end + 2:
             end, j = max(end, ordered[j]["end_line"]), j + 1
         group = ordered[i:j]
         win = min(group, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["id"]))
@@ -2277,11 +2278,15 @@ def _discard(run):
     return {"status": "ok"}
 
 
+def _says_base(c):
+    """A `test` finding that claims the change's own test passes on the merge base; a test gap has no such claim."""
+    return c["category"] == "test" and c["trigger"].lower().startswith(BASE_PREFIX)
+
+
 def _base_claim(c, ver):
-    """A `test` finding that reading cannot settle: only `repro.py --base` shows that the change's own test passes on the merge base."""
+    """A merge-base claim that reading did not settle: only `repro.py --base` shows it."""
     v = ver.get(c["id"], {})
-    return (c["category"] == "test" and c["trigger"].lower().startswith(BASE_PREFIX)  # a test gap has no such claim
-            and v.get("verdict") == "unverifiable" and bool(v.get("cites")))
+    return _says_base(c) and v.get("verdict") == "unverifiable" and bool(v.get("cites"))
 
 
 def _base_ids(cand, ver):

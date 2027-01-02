@@ -747,6 +747,16 @@ class Lanes(Base):
 
 
 class MultiLane(Lanes):
+    def test_dedupe_keeps_a_merge_base_claim_apart_from_a_test_gap(self):
+        base = node("b", 4, "suggestion", "test", "defects", "Passes on the merge base without the fix")
+        gap = node("g", 5, "required", "test", "defects", "no test covers the zero case " * 3)
+        got, merged = report._dedupe([base, gap, dict(base, id="F-b2", line=6, end_line=6)])
+        self.assertEqual(([c["id"] for c in got], merged), (["F-b2", "F-gtest5"], 1))
+        ver = {c["id"]: {"verdict": "unverifiable", "cites": [1]} for c in got}
+        self.assertEqual(report._base_ids({"candidates": got}, ver), ["F-b2"])
+        (one,), _ = report._dedupe([dict(gap, severity="suggestion", id=base["id"]), base])  # one id: the claim stays in front
+        self.assertEqual((one["trigger"], len(one["merged_from"])), (base["trigger"], 1))
+
     INS = {"inspected": ["src/calc.py"]}
 
     def test_dedupe_merges_the_more_severe_and_names_the_other_lane(self):

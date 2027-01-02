@@ -503,9 +503,14 @@ def _repo_key(url: str) -> Optional[str]:
     return (_SSH_443.get(host.lower(), host) + "/" + path).lower()
 
 
+def web_host(host: str) -> str:
+    """One spelling per web server: lowercase, its port only when it is not the default of http or https."""
+    return re.sub(r":(?:80|443)\Z", "", host.lower())
+
+
 def _forge_key(host: str, path: str) -> str:
-    """Lowercase host/path without the web port, the form `_repo_key` gives a remote (an ssh port is not the web port)."""
-    return (re.sub(r":[0-9]+\Z", "", host) + "/" + path).lower()
+    """Lowercase host/path of a repository named by a web URL, for `_remote_of`."""
+    return web_host(host) + "/" + path.lower()
 
 
 def _remote_config(cwd: str, key: str) -> List[tuple]:
@@ -527,7 +532,7 @@ def _remotes(cwd: str) -> List[tuple]:
     """(name, repo key, web host with its port or None) from the raw remote URLs; `git remote get-url` would expand insteadOf."""
     rows = [(name, _repo_key(url), re.match(r"https?://(?:[^@/]*@)?([^/]+)", url.strip(), re.I))
             for name, url in _remote_config(cwd, "url")]
-    return [(name, key, web.group(1).lower() if web else None) for name, key, web in rows
+    return [(name, key, web_host(web.group(1)) if web else None) for name, key, web in rows
             if key and name and not name.startswith("-")]
 
 
@@ -543,35 +548,40 @@ def _ssh_host(host: str, cwd: str) -> str:
 
 def _remote_of(key: str, cwd: str) -> Optional[str]:
     """The remote that is repository `key`: one that names its host, else an ssh:// or scp-like one whose path is the
-    repository's and whose host the user's ssh config resolves to that host. Other schemes are never aliases."""
+    repository's and whose host the user's ssh config resolves to that host. Other schemes are never aliases.
+    Two web ports are two servers. A URL without one comes second: a forge behind a proxy may not know its own port."""
     rows, (host, path) = _remotes(cwd), key.split("/", 1)
+    name = host.partition(":")[0]
+    near = [(n, web) for n, k, web in rows if k == name + "/" + path]
     ssh = {n for n, u in _remote_config(cwd, "url") if not re.match(r"(?!ssh://)[a-z][a-z0-9+.-]*://", u.strip(), re.I)}
-    return next((n for n, k, _ in rows if k == key), None) or next(
-        (n for n, k, _ in rows if n in ssh and k.split("/", 1)[1] == path and _ssh_host(k.split("/", 1)[0], cwd) == host),
+    return next((n for n, web in near if web in (None, host)), None) or next(
+        (n for n, web in near if name in (web, host)), None) or next(
+        (n for n, k, _ in rows if n in ssh and k.split("/", 1)[1] == path and _ssh_host(k.split("/", 1)[0], cwd) == name),
         None)
 
 
-def own_repo(cwd: str) -> Tuple[str, str]:
-    """(forge tool, host/owner/repo) of this checkout: the `gh repo set-default` choice, else _OWN_ORDER, else the only
-    remote. ("gh", "") when none of these names a forge: gh then picks by the hosts it knows."""
+def own_repo(cwd: str) -> Tuple[str, str, bool]:
+    """(forge tool, host/owner/repo, whether a web URL named the host, so that its port is known) of this checkout: the
+    `gh repo set-default` choice, else _OWN_ORDER, else the only remote. ("gh", "", False) when none of these names a
+    forge: gh then picks by the hosts it knows."""
     rows = _remotes(cwd)
     if not rows:
-        return "gh", ""
+        return "gh", "", False
     chosen = dict(_remote_config(cwd, "gh-resolved"))
     name, key, web = min(rows, key=lambda r: (r[0] not in chosen,
                                               _OWN_ORDER.index(r[0]) if r[0] in _OWN_ORDER else len(_OWN_ORDER)))
     if name not in chosen and name not in _OWN_ORDER and len(rows) > 1:
-        return "gh", ""
+        return "gh", "", False
     host, path = key.split("/", 1)
     host = web or _ssh_host(host, cwd)  # glab knows a host by its web port too
     if not _WEB_HOST.fullmatch(host):
-        return "gh", ""
+        return "gh", "", False
     if chosen.get(name, "base") != "base":
         path = chosen[name].lower()
     # shortcut: a GitLab host is known by its name or a .gitlab-ci.yml, so an Enterprise host without "github" in its
     # name that has one reads as GitLab; ask glab's config then
     gitlab = "gitlab" in host or "github" not in host and os.path.isfile(os.path.join(cwd, ".gitlab-ci.yml"))
-    return "glab" if gitlab else "gh", host + "/" + path
+    return "glab" if gitlab else "gh", host + "/" + path, web is not None
 
 
 def shown(name: str) -> str:
@@ -879,8 +889,8 @@ def _parent_key(kind: str, info: dict, cwd: str) -> Optional[str]:
         name = "%s/%s" % (o.get("login"), p.get("name")) if isinstance(o, dict) and isinstance(o.get("login"), str) \
             and isinstance(p.get("name"), str) else None
     else:
-        web = MR_URL.fullmatch(info["url"]).group(1)  # web host with its port; one argv, so no dash reads as a flag
-        j = glab_json(["api", "--hostname=" + web, "projects/" + urllib.parse.quote(path, safe="")], cwd)
+        # one argv, so no dash reads as a flag
+        j = glab_json(["api", "--hostname=" + host, "projects/" + urllib.parse.quote(path, safe="")], cwd)
         p = j.get("forked_from_project") if isinstance(j, dict) else None
         name = p.get("path_with_namespace") if isinstance(p, dict) else None
     return _forge_key(host, name) if isinstance(name, str) else None
@@ -1410,9 +1420,9 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
     index and its refs are only read. The difference tags each path where the checkout differs from the pinned tree:
     `modified`, `untracked` (in the checkout, not ignored, not in the tree) or `absent-in-checkout`; in place it holds
     only the worktree edits of `staged` (its tree is the index) and files the tree could not take, and for every kind a tracked path whose
-    file lies behind a link that leads elsewhere. Each call lists the whole index and checks every tracked path for a link;
+    file lies behind a link that leads elsewhere, or is a link that the pinned tree does not hold. Each call lists the whole index and checks every tracked path for a link;
     the rest follows the change: one raw diff, one untracked listing, one config read in place, at most one hash-object and one
-    update-index; with a filter driver configured, one ls-files and one check-attr more, and every filtered file read."""
+    update-index; with a filter driver configured, one check-attr more, and every filtered file read."""
     idx = os.path.join(run, "index.tmp")
     real = os.path.join(top, _rev_path("--git-path", top, "index"))
     if os.path.exists(real):
@@ -1428,25 +1438,26 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
         _untracked(top)  # path and repo listed theirs already
     # a tracked path whose file is one of another place: skip-worktree and assume-unchanged hide it from the diff, and a lane
     # reads a path that no list names at the root
-    index, root = _split(git_bytes(["ls-files", "-z"], top, env=env)), os.path.join(os.path.realpath(top), "")
-    plain = unlinked(top, index)
-    outside = {p: "modified" for p in index if p not in plain or os.path.islink(os.path.join(top, p))
-               and not os.path.realpath(os.path.join(top, p)).startswith(root)}
+    # "<mode> <oid> <stage>\t<path>" per entry; an unmerged path repeats
+    ent = [(e[:6], e.partition("\t")[2]) for e in _split(git_bytes(["ls-files", "-s", "-z"], top, env=env))]
+    real_dir = unlinked(top, [p for _, p in ent] + list(other))  # the paths with no link among their folders
+    root, outside, swapped = os.path.join(os.path.realpath(top), ""), {}, {}
+    for m, p in ent:
+        link = p in real_dir and os.path.islink(os.path.join(top, p))
+        if p not in real_dir or link and not os.path.realpath(os.path.join(top, p)).startswith(root):
+            outside[p] = "modified"
+        elif link and m != "120000":
+            swapped[p] = "modified"  # a link in the place of a file: equal to the pinned tree once that link is pinned
     tmp, blobs, idxmode = [], {}, {}
     try:
-        if not inplace:
-            paths = {p: "absent-in-checkout" if s == "D" else "untracked" if s == "A" else "modified" for s, p in edits}
-            # shortcut: an untracked file at a pinned path is tagged modified unread; compare blobs if a tag must be exact
-            paths.update((p, "modified" if p in paths else "untracked") for p in other)
-            paths = {**outside, **paths}
-        else:
-            paths = {p: "absent-in-checkout" if s == "D" else "modified" for s, p in edits}
-            paths.update((p, "untracked") for p in other)
-            paths = {**outside, **paths}
+        paths = {p: "absent-in-checkout" if s == "D" else "untracked" if s == "A" and not inplace else "modified" for s, p in edits}
+        # shortcut: an untracked file at a pinned path is tagged modified unread; compare blobs if a tag must be exact
+        paths.update((p, "modified" if p in paths else "untracked") for p in other)
+        paths = {**swapped, **outside, **paths}
+        if inplace:
             if kind != "staged" and _NO_FILTERS.get(top):  # a filter is configured: an unedited file's blob is filtered
-                # "<mode> <oid> <stage>\t<path>" per entry (an unmerged path repeats); the raw diff lists only edits, so an
-                # unedited file's index mode comes from here, which core.fileMode=false makes the only mode that counts
-                ent = [(e[:6], e.partition("\t")[2]) for e in _split(git_bytes(["ls-files", "-s", "-z"], top, env=env))]
+                # the raw diff lists only edits, so an unedited file's index mode comes from here, which core.fileMode=false
+                # makes the only mode that counts
                 for m, p in ent:
                     if m in REGULAR:
                         idxmode.setdefault(p, m)
@@ -1459,12 +1470,11 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
             zero, srcs = "0" * len(plan["head"]), []
             # core.fileMode=false: the exec bit on disk means nothing, so a tracked file keeps its index mode, a new one 100644
             trust = git(["config", "--type=bool", "--get", "core.fileMode"], top, check=False).strip() != "false"
-            # an unmerged path has no stage-0 entry to pin: unless its file is hashed below or gone, the tree leaves it out and it stays in the difference
-            unmerged = {p: "0 " + zero for s, p in edits if s == "U"}
-            recs = dict(unmerged)
-            held = unlinked(top, paths)
+            # an unmerged path has no stage-0 entry to pin: unless its file is hashed below, the tree leaves it out, and a file on disk stays in the difference
+            recs = {p: "0 " + zero for s, p in edits if s == "U"}
+            unmerged = {p for p in recs if os.path.lexists(os.path.join(top, p))}
             for p in take:
-                if p not in held:  # behind a linked folder: the file there is another one, so the index entry stays, or git's "deleted"
+                if p not in real_dir:  # behind a linked folder: the file there is another one, so the index entry stays, or git's "deleted"
                     if paths[p] == "absent-in-checkout":
                         recs[p] = "0 " + zero
                     continue
@@ -1473,7 +1483,6 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
                 except OSError:
                     if paths[p] != "untracked":
                         recs[p] = "0 " + zero  # gone from the working tree: gone from the pinned tree
-                        unmerged.pop(p, None)
                     continue
                 src, link = os.path.join(top, p), stat.S_ISLNK(st.st_mode)
                 if not link and (not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE):

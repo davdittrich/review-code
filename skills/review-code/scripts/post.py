@@ -515,7 +515,8 @@ class GitLab:
         return _marked(note, review) or any(i in ids for i in MARK_RE.findall(note))
 
     def cleanup(self, handle) -> None:
-        """Delete the drafts that hold a whole-line marker of this payload; the user's other drafts are never touched."""
+        """Delete the drafts that hold a whole-line marker of this payload; the user's other drafts are never touched.
+        After a publish call, refuse `post-partial` when notes are public or their count is unknown."""
         try:
             mine = [d["id"] for d in self._drafts() if self._ours(d)]
         except Refuse:

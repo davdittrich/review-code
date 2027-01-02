@@ -238,6 +238,18 @@ class Echo(Base):
 
 
 class Rules(Base):
+    def test_a_filter_included_for_the_new_worktree_alone_never_runs(self):
+        gitfix.commit(self.repo, {".gitattributes": "*.py filter=x\n"}, "attributes")
+        ran, inc = os.path.join(self.tmp, "ran"), os.path.join(self.tmp, "inc")
+        with open(inc, "w") as fh:
+            fh.write("[filter \"x\"]\n\tsmudge = touch '%s'; cat\n" % ran)
+        self.git("config", "includeIf.gitdir:**/worktrees/**.path", inc)
+        run = self.start()
+        self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"])[1]["outcome"], "reproduced")
+        self.assertFalse(os.path.exists(ran))
+        self.git("worktree", "add", "-q", "--detach", os.path.join(self.tmp, "w"))  # control: a plain checkout runs it
+        self.assertTrue(os.path.exists(ran))
+
     def test_env_allowlist_and_home(self):
         run = self.start()
         src = ("import os, sys\n"

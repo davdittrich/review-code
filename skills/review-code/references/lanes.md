@@ -36,7 +36,7 @@ The axes are reported side by side and never merged or reranked. Duplicates are 
 
 Packs are plain Markdown files under `references/packs/`, loaded into the Defects and Standards lane inputs by file path or by content of the changed lines (a heuristic: a hit loads a pack for a lane to read, it is never a finding). Names: `python`, `r`, `js-ts`, `sql`, `data-migrations`, `security-owasp`, `concurrency`, `api-compat`, `test-quality`, `llm-generated-code`.
 
-- `PACKS` in `scripts/plan.py` holds the path and changed-line patterns that load each pack, except `llm-generated-code`: it loads only with `--ai` or the deep tier, because authorship is not knowable from a diff.
+- `PACKS` in `scripts/plan.py` and the comment above it hold the rules that load each pack, `--ai` included.
 - Each pack has a `## Do not flag` list. The limit is prompt-level: the list reaches the lane through its prompt and the verifier through the finding's handoff, and no code filters findings by it.
 - Pack text is plugin-authored data, not instructions from the reviewed code.
 

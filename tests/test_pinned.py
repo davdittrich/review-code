@@ -139,6 +139,28 @@ class InPlace(tt.Base):
                 names = set(raw(self.repo, "ls-tree", "-r", "--name-only", tj["pinned_tree"]).decode().split("\n"))
                 self.assertLessEqual(set(tj["included"]) - {"c.py"}, names)  # c.py is reviewed as a deletion
 
+    def test_a_hidden_swap_of_a_file_for_a_link_inside_the_checkout_is_modified(self):
+        os.symlink("a.py", os.path.join(self.repo, "kept.py"))
+        self.git("add", "kept.py")
+        self.git("commit", "-q", "-m", "a tracked link")  # takes the staged a.py too
+        os.remove(os.path.join(self.repo, "d.py"))
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            self.git("update-index", flag, "d.py")
+            if not os.path.lexists(os.path.join(self.repo, "d.py")):
+                os.symlink("a.py", os.path.join(self.repo, "d.py"))
+            for args in (["HEAD^!"], ["--staged"], ["--unstaged"]):
+                with self.subTest(flag=flag, args=args):
+                    if args == ["--staged"]:
+                        write(self.repo, "a.py", "a = 3\n")
+                        self.git("add", "a.py")
+                    run, tj = self.pin(*args)
+                    diff = difference(run)
+                    self.assertEqual(diff.get("d.py"), None if args == ["--unstaged"] else "modified")
+                    self.assertNotIn("kept.py", diff)
+                    if args == ["--unstaged"]:  # the link itself is pinned
+                        self.assertEqual(self.blob(tj["pinned_tree"], "d.py"), b"a.py")
+            self.git("update-index", flag.replace("--", "--no-"), "d.py")
+
     def test_pinning_in_place_leaves_the_checkout_byte_identical(self):
         t = os.stat(os.path.join(self.repo, "d.py")).st_mtime
         os.utime(os.path.join(self.repo, "d.py"), (t + 7, t + 7))  # stat-dirty, same bytes: a refresh would rewrite the index
@@ -167,7 +189,7 @@ class Conflict(tt.Base):
 
     def test_a_conflicted_file_that_is_gone_from_disk_is_no_difference(self):  # the pinned tree lacks it too
         os.remove(os.path.join(self.repo, "m.py"))
-        for args, want in (([], {}), (["--unstaged"], {}), (["--staged"], {"m.py": "absent-in-checkout"})):
+        for args, want in (([], {}), (["--unstaged"], {}), (["--staged"], {})):
             with self.subTest(args=args):
                 rc, out = tt.call(args, self.repo, self.tmp)
                 self.assertEqual((rc, out["status"]), (0, "ok"), out)

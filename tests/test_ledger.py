@@ -1703,7 +1703,7 @@ class Spec(Base):
             issue = [c for c in calls if c[:2] == ["issue", "view"]][0]
             self.assertEqual(issue[-2:], ["-R", want], kind)
 
-    def test_another_web_port_is_another_repository(self):  # no port at all (an ssh remote) still is the own one
+    def test_another_web_port_is_another_repository(self):  # a web URL without a port names the default one
         self.base({"README.md": "r\n"})
         self.branch({"a.txt": "a\n"})
         calls, url = [], "https://gitlab.example%s/g/p/-/issues/%d"
@@ -1714,7 +1714,38 @@ class Spec(Base):
         with mock.patch.object(target, "glab_json", side_effect=fake):
             self.build(kind="mr", commits=[], number=7, url="https://gitlab.example:8443/g/p/-/merge_requests/7")
         self.assertEqual({c[2]: c[-1] for c in calls if c[:2] == ["issue", "view"]},
-                         {"3": "gitlab.example:9443/g/p", "4": "gitlab.example:8443/g/p", "5": "gitlab.example:8443/g/p"})
+                         {"3": "gitlab.example:9443/g/p", "4": "gitlab.example/g/p", "5": "gitlab.example:8443/g/p"})
+
+    def test_the_port_of_the_own_repository_counts_only_when_a_web_url_gave_it(self):
+        for repo, own, web, want in (
+                ("git.example:8443/g/p", "git.example/g/p", False, True), ("git.example:8443/g/p", "git.example/g/p", True, False),
+                ("git.example/g/p", "git.example:8443/g/p", True, False), ("O/R", "github.com/o/r", True, True),
+                ("git.example/G/p", "git.example/g/p", True, True)):
+            with self.subTest(repo=repo, own=own, web=web):
+                self.assertEqual(ledger._is_own(repo, own, web), want)
+
+    def test_a_bare_reference_names_the_own_host_with_or_without_its_port(self):
+        for tool, host, text, want in (("glab", "git.example.com:8443", "Git.Example.com/g/p#5", "git.example.com:8443/g/p"),
+                                       ("gh", "ghe", "ghe/tool#5", "ghe/ghe/tool")):
+            with self.subTest(text=text):
+                self.assertEqual([r[1] for r in ledger._xrefs([text], tool, host)], [want])
+
+    def test_a_reference_scan_takes_linear_time(self):
+        for name in ("a/" * 50000 + "a", "a/" * 50000 + "a.b" * 9000 + "-"):
+            t = time.process_time()
+            ledger._xrefs([name + "#1"], "glab", "git.example.com")
+            self.assertLess(time.process_time() - t, 1)
+
+    def test_a_file_of_the_review_is_no_repository(self):
+        self.base({"README.md": "r\n", "src/App.vue": "a\n", "src/Old.vue": "o\n", "tools/docker/Dockerfile": "FROM x\n"})
+        self.g("checkout", "-q", "-b", "wip")
+        self.g("rm", "-q", "src/Old.vue")
+        sha = gitfix.commit(self.repo, {"a.txt": "a\n"},
+                            "see src/App.vue#12, src/Old.vue#3, tools/docker/Dockerfile#4 and socketio/socket.io#1")
+        seen = []
+        with mock.patch.object(ledger, "_issue", side_effect=lambda tool, where, n, cwd, label: seen.append(label)):
+            self.build(commits=[sha], included=["a.txt", "src/Old.vue"])
+        self.assertEqual(seen, ["issue socketio/socket.io#1"])
 
     def test_a_reference_to_the_own_repository_is_one_own_issue(self):
         calls = []

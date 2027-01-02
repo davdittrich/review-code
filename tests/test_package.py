@@ -124,10 +124,18 @@ class GateMutations(unittest.TestCase):
         self.assertIn("FAIL - agent-spec-verifier-tools", out)
 
     def test_gate_lists_a_tracked_symlink(self):
-        os.symlink("README.md", os.path.join(self.tree, "CLAUDE.md"))
+        names = ("CLAUDE.md", ".beads", ".planning", ".claude/skills", "docs/.dolt")
+        os.mkdir(os.path.join(self.tree, ".claude"))
+        for name in names:
+            os.symlink("README.md", os.path.join(self.tree, name))
         rc, out = self.gate()
         self.assertEqual(rc, 1, out)
-        self.assertIn("FAIL - hygiene-tracked: tracked: CLAUDE.md", out)
+        (line,) = [x for x in out.splitlines() if x.startswith("FAIL - hygiene-tracked: tracked: ")]
+        self.assertEqual(sorted(line.split()[4:]), sorted(names))
+
+    def test_gate_lists_a_tracked_symlink_named_claude(self):
+        os.symlink("docs", os.path.join(self.tree, ".claude"))
+        self.assertIn("FAIL - hygiene-tracked: tracked: .claude", self.gate()[1])
 
     def test_an_unmerged_index_fails_the_export_instead_of_checking_head(self):
         def git(*a, data=None):

@@ -59,7 +59,7 @@ _XREF = re.compile(_REF_START + r"([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#
 _GL_XREF = re.compile(_REF_START + r"([A-Za-z0-9][\w.-]*(?:/[\w.-]+)+)#([0-9]{1,9})\b")  # the same on GitLab: a group may hold subgroups
 _FILE_EXT = re.compile(r"\.(?:py|[cm]?js|ts|tsx|jsx|go|rs|java|kts?|scala|c|h|cc|cpp|hpp|cs|rb|php|r|sql|json|ya?ml|toml|sh|cfg|ini|css|adoc)\Z",
                        re.I)  # with sanitize.is_prose_file
-_ANY_EXT = re.compile(r"/.*/.*\.[A-Za-z]\w*\Z")  # shortcut: g/sub/my.app#1 is taken for a file too, its issue URL is not
+_ANY_EXT = re.compile(r"\.[A-Za-z]\w*\Z")  # shortcut: below two folders any extension is a file, so g/sub/my.app#1 is too; its issue URL is not
 _GH_URL = re.compile(r"https?://(%s)/([\w.-]+/[\w.-]+)/issues/([0-9]{1,9})\b" % _HOST)
 _GL_URL = re.compile(r"https?://(%s)/([\w.-]+(?:/[\w.-]+)+?)/-/issues/([0-9]{1,9})\b" % _HOST)
 INDEX = "--cached"  # _grep rev that searches the index (staged target)
@@ -898,28 +898,24 @@ def _forge(tj: dict) -> Tuple[Optional[dict], List[dict]]:
         return None, []
 
 
-def _own_repo(tj: dict) -> Tuple[str, str]:
-    """(forge tool, host/owner/repo) of the target's repository: from the PR or MR URL, else from the checkout's remotes."""
+def _own_repo(tj: dict) -> Tuple[str, str, bool]:
+    """`target.own_repo` of the target's repository: from the PR or MR URL, else from the checkout's remotes."""
     u = urlparse(tj.get("url") or "")
     m = re.match(r"(/.+?)/(?:-/)?(?:pull|merge_requests)/\d+\Z", u.path.rstrip("/"))
-    tool, repo = ("", _host(u.netloc) + m.group(1)) if u.netloc and m else target.own_repo(tj["repo"])
-    return {"pr": "gh", "mr": "glab"}.get(tj["kind"], tool), repo.removeprefix("www.")
+    tool, repo, web = ("", _host(u.netloc) + m.group(1), True) if u.netloc and m else target.own_repo(tj["repo"])
+    return {"pr": "gh", "mr": "glab"}.get(tj["kind"], tool), repo.removeprefix("www."), web
 
 
 def _host(netloc: str) -> str:
     """One spelling per host: the target's URL and an issue URL are compared as text."""
-    return netloc.lower().removeprefix("www.")
+    return target.web_host(netloc).removeprefix("www.")
 
 
-def _repo_id(repo: str) -> str:
-    """A `-R` value in the form a remote has: lowercase, without the web port and the default host."""
-    return target._forge_key(*repo.partition("/")[::2]).removeprefix("github.com/")
-
-
-def _same_repo(a: str, b: str) -> bool:
-    """Whether two `-R` values name one repository. Two web ports are two servers; a value without one (an ssh remote) fits any."""
-    ports = {m.group(1) for m in (re.match(r"[^/]+:([0-9]+)/", r) for r in (a, b)) if m}
-    return _repo_id(a) == _repo_id(b) and len(ports) < 2
+def _is_own(repo: str, own: str, web: bool) -> bool:
+    """Whether the `-R` value `repo` names the own repository. Two web ports are two servers; an ssh remote (not `web`) names
+    no web port, so any fits."""
+    a, b = (r.lower().removeprefix("github.com/") for r in (repo if web else re.sub(r"\A([^/:]+):[0-9]+/", r"\1/", repo), own))
+    return a == b
 
 
 def _issue(tool: str, where: List[str], n, cwd: str, label: str) -> Optional[Tuple[str, List[Tuple[str, str]], int, List[dict]]]:
@@ -948,16 +944,18 @@ def _issue(tool: str, where: List[str], n, cwd: str, label: str) -> Optional[Tup
         return None
 
 
-def _xrefs(prose: List[str], tool: str, host: str) -> List[tuple]:
+def _xrefs(prose: List[str], tool: str, host: str, files=()) -> List[tuple]:
     """Issues named with their repository, in text order: (tool, `-R` value, number, label) for
     owner/repo#N (the target's `tool` and `host`), GitHub issue URLs (gh) and GitLab issue URLs (glab).
-    Other trackers cannot be fetched."""
+    Other trackers cannot be fetched. `files` holds the paths of the review: src/app.py#12 is a file and a line, no repository."""
     at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
+    named = re.compile(r"%s/(?=[^/]+/)" % re.escape(host.partition(":")[0]), re.I)  # the own host, written out
     seen, out = set(), []
     for t in prose:
-        hits = [(m.start(), tool, at + (r[len(at):] if at and r.lower().startswith(at) else r), m.group(2))
-                for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t) for r in [m.group(1)]
-                if not _FILE_EXT.search(r) and not sanitize.is_prose_file(r) and not _ANY_EXT.search(r)]  # src/app.py#12 is a file and a line, not a repository
+        hits = [(m.start(), tool, at + (r[len(own.group()):] if own else r), m.group(2))
+                for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t) for r in [m.group(1)] for own in [named.match(r)]
+                if r not in files and not _FILE_EXT.search(r) and not sanitize.is_prose_file(r)
+                and not (r.count("/") > 1 and _ANY_EXT.search(r))]
         for m in _GH_URL.finditer(t):
             h = _host(m.group(1))
             hits.append((m.start(), "gh", m.group(2) if h == "github.com" else h + "/" + m.group(2), m.group(3)))
@@ -1134,11 +1132,11 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     prose = messages + [body]
     ids = {int(n) for t in prose for n in _ISSUE.findall(t)} | (forge["closing"] if forge else set())
     # a reference that names the target's own repository is an own issue: one fetch, one section
-    tool, own = _own_repo(tj)
+    tool, own, web = _own_repo(tj)
     where = ["-R", own] if own else []
-    xrefs = _xrefs(prose, tool, own.split("/")[0])
-    ids |= {int(x[2]) for x in xrefs if _same_repo(x[1], own)}
-    xrefs = [x for x in xrefs if not _same_repo(x[1], own)]
+    xrefs = _xrefs(prose, tool, own.split("/")[0], {*head_ls, *tj["included"]})
+    ids |= {int(x[2]) for x in xrefs if _is_own(x[1], own, web)}
+    xrefs = [x for x in xrefs if not _is_own(x[1], own, web)]
     if kind == "pr":
         ids.discard(tj["number"])
     if kind == "mr":

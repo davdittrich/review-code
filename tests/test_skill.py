@@ -601,7 +601,6 @@ class FixDocs(unittest.TestCase):
     def test_pin_fidelity_limits_are_stated(self):  # iwgh: the owner declined five pin-fidelity tickets and accepted these limits
         flat = self.flat(self.REFS, "untrusted-input.md")
         self.assertIn("a filter set in the user's `GIT_CONFIG_PARAMETERS` may override the filter blank", flat)
-        self.assertIn("a filter driver defined only under an `includeIf` that matches the new worktree's gitdir is not seen before `worktree add`", flat)
         self.assertIn("`eol`, `autocrlf`, `text`, `working-tree-encoding` and `ident` conversions are not handled", flat)
         self.assertIn("the `staged` kind pins the index as it is, so an unedited filtered file keeps its cleaned blob", flat)
         self.assertIn("every in-place review reads each filtered file up to `MAX_FILE`", flat)
@@ -764,7 +763,7 @@ class PostingDocs(unittest.TestCase):
         self.assertLess(len(self.read(SKILL).splitlines()), 500)
         # gh#48: byte ceilings pinned at the current sizes; raised as clauses grew, and the owner allows net added text (review-code-wcmq)
         self.assertLessEqual(os.path.getsize(SKILL), 24017)
-        self.assertLessEqual(os.path.getsize(os.path.join(self.REFS, "lanes.md")), 16360)
+        self.assertLessEqual(os.path.getsize(os.path.join(self.REFS, "lanes.md")), 16255)
 
     def test_agents_resolve_relative_paths_against_the_named_root(self):  # gh#89
         for name in ("finder", "standards", "spec", "verifier", "spec-verifier"):
