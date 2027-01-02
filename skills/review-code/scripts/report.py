@@ -64,7 +64,7 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
   schema_version, target{kind, head_sha, merge_base, label, not_a_change}, trust (own|external), verdict,
   findings[] (class reproduced|traced), unverifiable[] (class inferred|speculative), dropped{refuted,
   do_not_flag, invalid}, dropped_findings[{id, path, line, title, severity, reason[, merged_from]}] (the refuted findings and the minor ones on
-  unchanged lines; no verdict, SARIF, fix or comment reads them), inspected{files, ledger_counts, areas}, and, only when non-empty, hidden_content[{file, line|null,
+  unchanged lines; no verdict, SARIF or fix reads them; post.py lists none and uses the IDs, so that an earlier finding is `unknown`, not `fixed`), inspected{files, ledger_counts, areas}, and, only when non-empty, hidden_content[{file, line|null,
   kind, length or codepoints, name, end_line, in_diff, kept, signal (text spans only)}] (notes, not findings; never
   capped), and hidden_routine[{file, count, kinds, lines, diff_lines}]: the removed spans
   that carry no signal, counted per file with their [first, last] lines, so hidden_content plus the counts always sum to the ledger's
@@ -2280,7 +2280,7 @@ def build(run):
 
 
 def _dropped_row(c, reason):
-    """A finding the report leaves out, as listed with those it absorbed: no verdict, SARIF, fix or comment reads it."""
+    """A finding the report leaves out, as listed with those it absorbed: no verdict, SARIF or fix reads it; post.py lists none and uses the IDs, so that an earlier finding is `unknown`, not `fixed`."""
     return dict({"id": c["id"], "path": c["path"], "line": c["line"], "title": c["title"], "severity": c["severity"], "reason": reason},
                 **({"merged_from": c["merged_from"]} if c.get("merged_from") else {}))
 
