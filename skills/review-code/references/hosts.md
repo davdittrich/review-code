@@ -7,7 +7,7 @@ Pick the row by the name of your subagent tool; it holds for the whole run. In i
 | `codex` | `spawn_agent`: `task_name` = a short unique name, `fork_turns` = `none`, `agent_type` = agent, `message` = prompt, `reasoning_effort` = effort; then `wait_agent`. The reply arrives as an agent message. | `followup_task` | `request_user_input_async` |
 | `agy` | `invoke_subagent`: `TypeName` = agent, `Prompt` = prompt. Start the wave, then end your turn: replies arrive as messages. Go on when all are in. | `send_message` | `ask_question` |
 | `qwen` or `qwen-builtin` | `agent`: `subagent_type` = agent, `run_in_background` false. | none: start the same agent again with its prompt plus the correction request | `ask_user_question` |
-| `pi` | `subagent`, one call per agent: `async` = true (else pi refuses the rest of the wave), `task` = prompt, `output` = `<run>/<lane>[-<shard>].reply` or `<run>/batch-<batch>.reply`. pi wakes you when a run ends. | `subagent_resume` with `options: {"output": <the same path>}` | none |
+| `pi` | `subagent`, one call per agent: `async` = true (else pi refuses the rest of the wave), `task` = prompt, `output` = `<run>/<lane>[-<shard>][+<part>].reply` or `<run>/batch-<batch>.reply`. pi wakes you when a run ends. | `subagent_resume` with `options: {"output": <the same path>}` | none |
 
 - `Agent`, `SendMessage` and `AskUserQuestion` in this skill mean the tools of your row. No tool that starts a subagent, by any name: add `--serial` in step 5.
 - `${CLAUDE_SKILL_DIR}`: in every file of this skill, write the absolute path of the folder that holds SKILL.md in its place.
