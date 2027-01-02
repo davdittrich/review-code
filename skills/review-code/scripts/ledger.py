@@ -853,16 +853,16 @@ def _host(netloc: str) -> str:
     return netloc.lower().removeprefix("www.")
 
 
-def _issue(tool: str, where: List[str], n, cwd: str) -> Optional[Tuple[str, int]]:
-    """(title, body and trusted comments of issue `n`, comments left out), or None when the forge call fails.
+def _issue(tool: str, where: List[str], n, cwd: str) -> Optional[Tuple[str, List[str], int]]:
+    """(title and body of issue `n`, its trusted comments oldest first, comments left out), or None when the forge call fails.
     `where` is the `-R` argument pair, or empty. Each part is cleaned alone: an unclosed hidden span ends with its part."""
     try:
         if tool == "glab":  # notes are only counted: reading them takes more calls
             j = target.glab_json(["issue", "view", str(n), "-F", "json"] + where, cwd)
             notes = j.get("user_notes_count")
-            return _clean(j.get("title")) + "\n\n" + _clean(j.get("description")), notes if type(notes) is int and notes > 0 else 0
+            return _clean(j.get("title")) + "\n\n" + _clean(j.get("description")), [], notes if type(notes) is int and notes > 0 else 0
         j = target.gh_json(["issue", "view", str(n), "--json", "title,body,url,comments"] + where, cwd)
-        parts, out = [_clean(j.get("title")), _clean(j.get("body"))], 0
+        parts, out = [], 0
         comments = j.get("comments")
         # a pull request's number: its conversation is no spec
         for c in comments if isinstance(comments, list) and not re.search(r"/pull/\d+\Z", str(j.get("url"))) else ():
@@ -870,7 +870,7 @@ def _issue(tool: str, where: List[str], n, cwd: str) -> Optional[Tuple[str, int]
                 parts.append("Comment (%s, %s):\n%s" % (c["authorAssociation"], _clean(c.get("createdAt"))[:10], _clean(c.get("body"))))
             else:
                 out += 1
-        return "\n\n".join(parts), out
+        return _clean(j.get("title")) + "\n\n" + _clean(j.get("body")), parts, out
     except (target.Refuse, AttributeError):
         return None
 
@@ -1061,17 +1061,29 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
         sources += [{"kind": "gitlab-ref", "ref": "!%d" % n, "fetched": False} for n in sorted(mrs)]
     ids = sorted(ids)
     issues = []  # section order: own issues by number, then cross-repository ones by label
-    for refs, order in (([("#%d" % n, tool, where, n) for n in ids], list),
-                        ([(label, ref_tool, ["-R", repo], n) for ref_tool, repo, n, label in xrefs], sorted)):
-        got = {}
+    groups = (([("#%d" % n, tool, where, n) for n in ids], list),
+              ([(label, ref_tool, ["-R", repo], n) for ref_tool, repo, n, label in xrefs], sorted))
+    got = {}  # one dict for both groups: an own label starts with "#", a cross-repository one never does
+    for refs, _ in groups:
         for label, ref_tool, repo_args, n in refs[:CAP_ISSUES]:
             found_issue = _issue(ref_tool, repo_args, n, tj["repo"])
             if found_issue is not None:
                 got[label] = found_issue
+    # the comments of all issues share one cap; the longest thread loses its oldest first, as a later ruling replaces it
+    size = {k: sum(len(c.encode("utf-8", "replace")) for c in v[1]) for k, v in got.items()}
+    cut = dict.fromkeys(got, 0)
+    while sum(size.values()) > history.CAP_BYTES:
+        k = max(size, key=size.get)
+        size[k] -= len(got[k][1].pop(0).encode("utf-8", "replace"))
+        cut[k] += 1
+    for refs, order in groups:
         for label, *_ in refs:
-            left_out = got.get(label, ("", 0))[1]
+            left_out = got[label][2] + cut[label] if label in got else 0
             sources.append(dict({"kind": "issue", "ref": label, "fetched": label in got}, **({"comments_left_out": left_out} if left_out else {})))
-        issues += [("issue " + label, got[label][0]) for label in order(got)]
+        for label in order([r[0] for r in refs if r[0] in got]):
+            text, comments, _ = got[label]
+            marker = ["(%d older trusted comments left out: 64 KB cap)" % cut[label]] if cut[label] else []
+            issues.append(("issue " + label, "\n\n".join([text] + marker + comments)))
 
     # bd tickets named `<repo-dir>-xyz` in the commit messages (a whole-file target reads the recent history instead)
     recent = target.git(["log", "-30", "--format=%B"], tj["repo"], check=False) if kind in WHOLE else ""

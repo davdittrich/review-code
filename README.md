@@ -133,7 +133,7 @@ Calls and token estimates are shown, never prices. The `deep` tier, path and rep
 The Spec axis needs a statement of what the code should do. The skill collects one itself:
 
 - PR or MR text, closing issues, and `#N` issues named in commit messages, read with `gh` or `glab`.
-- Comments on a GitHub issue, when the author is an owner, a member or a collaborator and the comment is not hidden. The skill counts the other comments and reports the number. It only counts GitLab notes. It does not read comments on a pull request.
+- Comments on a GitHub issue, when the author is an owner, a member or a collaborator and the comment is not hidden. The skill counts the other comments and reports the number. It only counts GitLab notes. It does not read comments on a pull request. The comments of all issues together take at most 64 KB. The longest thread loses its oldest comments first, and they are counted too.
 - Issues in other repositories, written as `owner/repo#N` or as a GitHub or GitLab issue URL. `owner/repo#N` is read on the host of the reviewed repository. They are fetched read-only with `gh` or `glab`, five per run at most. Jira, Linear and other trackers cannot be fetched; the ledger lists them as unfetched.
 - `bd` tickets named `<repo-dir>-xyz` in commit messages, when `bd` is installed and the repository has `.beads/`. The skill reads the title, the description and the acceptance criteria. A `repo` or `path` target reads the last 30 commits for them.
 - Files under `docs/`, `specs/` or `.scratch/` whose names match the branch or the reviewed paths, five at most. A `repo` target takes every file there. A file under review is never its own spec.

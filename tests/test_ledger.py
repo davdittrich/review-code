@@ -1863,6 +1863,25 @@ class IssueComments(Base):
         _, led = self.issue_build("see Up/X#1 and up/x#1", gh={"Up/X#1": issue, "up/x#1": issue})
         self.assertEqual([s["ref"] for s in led["spec"]["sources"]], ["Up/X#1"])
 
+    def test_trusted_comments_over_the_cap_drop_the_oldest_of_the_longest_thread(self):
+        def issue(*names):
+            return {"title": "t", "body": "b", "comments": [comment("OWNER", n + "x" * 30000) for n in names]}
+        out, led = self.issue_build("see #1 a/a#1", gh={"1": issue("OLD-", "NEW-"), "a/a#1": issue("CROSS-")})
+        spec = self.read("inputs/spec.md")
+        self.assertNotIn("OLD-x", spec)
+        self.assertIn("NEW-x", spec)
+        self.assertIn("CROSS-x", spec)  # one cap over own and cross-repository issues together
+        self.assertIn("(1 older trusted comments left out: 64 KB cap)\n\nComment (OWNER, 2026-03-04):\nNEW-x", spec)
+        self.assertEqual(out["comments_left_out"], {"#1": 1})
+        self.assertEqual([s.get("comments_left_out") for s in led["spec"]["sources"]], [1, None])
+
+    def test_one_long_comment_among_five_issues_is_kept_whole(self):
+        gh = {str(n): {"title": "t", "body": "b", "comments": [comment("OWNER", "y" * (14000 if n == 1 else 10))]}
+              for n in range(1, 6)}
+        out, _ = self.issue_build("see #1 #2 #3 #4 #5", gh=gh)
+        self.assertIn("y" * 14000, self.read("inputs/spec.md"))
+        self.assertNotIn("comments_left_out", out)
+
     def test_sections_keep_their_order(self):
         gh = {r: {"title": "", "body": "ORD-" + r} for r in ("10", "2", "z/z#1", "a/a#1")}
         out, led = self.issue_build("see #10 #2 z/z#1 a/a#1", gh=gh)
