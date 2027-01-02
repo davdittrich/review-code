@@ -234,6 +234,9 @@ class Repo(Base):
         self.reply(st["lane_calls"][0], self.text(st["lane_calls"][0]), bug("a.py", 5, "return open(path).read()"))
         self.lost(st["lane_calls"][0])  # a retry that brought nothing takes nothing away
         self.assertEqual((self.calls(), len(self.status()["ids"])), ([], 1))
+        self.reply(st["lane_calls"][0], self.text(st["lane_calls"][0]), {"path": "a.py", "line": 2})
+        self.lost(st["lane_calls"][0])
+        self.assertEqual(self.status()["rejected"], {"defects+1": 1})
 
     def test_four_calls_without_reply_still_list_a_call(self):  # F1: `stalled` is a notice, and the run goes on from its listed call
         for n in range(len(coverage.SIZES) + 2):
@@ -397,6 +400,12 @@ class Renamed(Base):
         self.assertEqual((st["lane_calls"], st["stalled"], st["blocked"]), ([], {}, None))
         self.rendered()
 
+    def test_a_partial_retry_leaves_a_scope_without_rows_complete(self):  # F6: one complete try is enough
+        (c,) = self.calls()
+        self.reply(c, inspected=["c.py"])
+        rc, out, _ = self.ingest_raw(self.where(c), bug("c.py", 5, "return open(path).read()"))
+        self.assertEqual((rc, len(json.loads(out)["ids"]), self.calls()), (0, 1, []), out)
+
 
 class Claimed(Base):
     """A host whose transcripts the skill cannot read, and serial mode: the replies come on stdin without an agent."""
@@ -509,8 +518,9 @@ class Spec(Base):
         entry = {"declined": [{"spec_line": self.at["bytes"], "why": "w"}]}
         rest = [b for b in self.other if not b[0] <= self.at["bytes"] <= b[1]]
         self.answer(self.call, rest, more=[entry])
-        out = self.answer(self.call, [self.at["close"]], more=[entry])
+        out = self.answer(self.call, [self.at["close"]])
         self.assertEqual((out["lanes"]["spec"], self.calls()), ("complete", []))
+        self.answer(self.call, more=[entry])
         self.assertEqual(self.rendered()["declined"], entry["declined"])
 
     def test_spec_continuation_keeps_line_numbers(self):
