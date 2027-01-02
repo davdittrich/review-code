@@ -142,7 +142,7 @@ import nit
 import sanitize
 import target
 
-MAX_HIDDEN = 40
+MAX_ROWS = 40  # rows of one list in status or the text report
 MAX_AREAS = 20  # areas inspected shown in a PR/MR body and in SARIF; the text report lists all
 SCHEMA_VERSION = 3  # 2: shards.skipped removed (gh#71); 3: hidden_content_omitted removed (gh#118); an added key keeps the version
 VERIFY_BATCH = 5  # handoffs per verifier call; shortcut: fixed, raise it if verifier replies stay reliable past 5
@@ -1363,7 +1363,7 @@ def _stalled(cand, calls):
     call of the lane."""
     cover, parts = cand.get("coverage", {}), cand.get("parts", {})
     keys = [(coverage.key(c["lane"], c["shard"]), coverage.key(c["lane"], c["shard"], c["part"])) for c in calls]
-    return {n: {"rows": len(coverage.numbers(cover[n]["open"])), "spans": cover[n]["spans"][:MAX_HIDDEN], "spans_omitted": len(cover[n]["spans"][MAX_HIDDEN:])}
+    return {n: {"rows": len(coverage.numbers(cover[n]["open"])), "spans": cover[n]["spans"][:MAX_ROWS], "spans_omitted": len(cover[n]["spans"][MAX_ROWS:])}
             for n, k in keys if (parts[k]["stalled"] if k in parts else n in cover)}
 
 
@@ -2560,7 +2560,7 @@ def _text(doc):
         nf = "; ".join("not fully seen: %d %s files" % (u["count"], k) for k, u in caps if not u["changed"])
         if nf and rows:
             rows.append("integrity note: " + nf)  # the clean line is not shown, so say it here
-        out += (rows[:MAX_HIDDEN] + (["integrity: +%d more in --format json" % (len(rows) - MAX_HIDDEN)] if len(rows) > MAX_HIDDEN else [])
+        out += (rows[:MAX_ROWS] + (["integrity: +%d more in --format json" % (len(rows) - MAX_ROWS)] if len(rows) > MAX_ROWS else [])
                 if rows else ["integrity: no change to the checkout, index or tool knowledge during the run "
                               "(not seen: submodule worktrees, nested repositories, files flagged assume-unchanged or skip-worktree%s)" % ("; " + nf if nf else "")])
     out += ["findings: %d, unverifiable: %d" % (len(fs), sum(1 for i in doc["unverifiable"] if i["category"] != "sota")),
