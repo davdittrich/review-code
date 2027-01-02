@@ -2392,8 +2392,13 @@ class OneRegex(Base):
             hits = ledger._grep(self.repo, "HEAD", pats)
         (args, raw), = [c for c in calls if "grep" in c[0]]
         self.assertEqual(raw, want)
-        self.assertEqual(args.count("-e"), 1)  # one -e per pattern made git 50 times slower
+        self.assertEqual((args.count("-e"), args.count("-f")), (0, 1))  # one -e per pattern made git 50 times slower
         self.assertGreater(len(hits), 8)
+
+    def test_long_names_pass_the_argument_limit(self):
+        names = ["n%d_%s" % (i, "x" * 3500) for i in range(40)]
+        self.base({"a.txt": "\n".join(names) + "\n"})
+        self.assertEqual(len(ledger._grep(self.repo, "HEAD", names)), 40)
 
 
 class Child(Base):

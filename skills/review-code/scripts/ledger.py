@@ -128,9 +128,10 @@ def _grep(repo: str, rev: Optional[str], patterns: List[str], names_only: bool =
         return []
     rx = "(^|[^A-Za-z0-9_])(%s)($|[^A-Za-z0-9_])" % alt
     raw = target.git_bytes(["--literal-pathspecs", "grep", "-z", "-a", "--no-color", "--no-column", "-E",
-                            "-l" if names_only else "-n", "-e", rx] + ([rev] if rev else []) + ["--"]
-                           + ([pathspec] if pathspec else []), repo, check=False,
-                           env={"LC_ALL": "C"})  # bytes: [^..] misses an invalid UTF-8 byte
+                            "-l" if names_only else "-n", "-f", "-"] + ([rev] if rev else []) + ["--"]
+                           + ([pathspec] if pathspec else []), repo,
+                           rx.encode("utf-8", "surrogateescape"),  # stdin: Linux limits one argument to 128 KB
+                           check=False, env={"LC_ALL": "C"})  # bytes: [^..] misses an invalid UTF-8 byte
     pre = len(rev) + 1 if rev and rev != INDEX else 0  # `--cached` prints bare paths, a rev prefixes "rev:"
     if names_only:
         return [(_dec(r[pre:]), 0) for r in raw.split(b"\0") if r]
