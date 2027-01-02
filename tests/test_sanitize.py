@@ -177,6 +177,10 @@ class TagRunTests(unittest.TestCase):
         self.assertEqual(sanitize.escape_for_code(tagged("AB") + "\u200b" + tagged("C"))[0], "<TAGS:2><U+200B><TAGS:1>")
 
 
+# The bases of https://www.unicode.org/Public/UCD/latest/ucd/emoji/emoji-variation-sequences.txt (18.0.0) whose category is not So, keycaps left out.
+VS16_NOT_SO = (0x203C, 0x2049, 0x2139, 0x2194, 0x25FB, 0x25FC, 0x25FD, 0x25FE, 0x2934, 0x2935, 0x3030, 0x303D)
+
+
 def vs(data):
     """Variation-selector encoding of bytes ('emoji smuggling'): one selector per byte."""
     return "".join(chr(0xFE00 + b if b < 16 else 0xE0100 + b - 16) for b in data)
@@ -205,6 +209,21 @@ class VariationSelectorTests(unittest.TestCase):
     def test_single_vs16_after_emoji_kept(self):
         src = "ok \U0001F600\ufe0f \u2764\ufe0f done\n\u2705\ufe0f"
         self.assertEqual(sanitize.escape_for_code(src), (src, []))
+
+    def test_common_emoji_are_not_reported(self):  # review-code-5fxu
+        for name, src in (("symbols outside So", "".join(chr(c) + "\ufe0f" for c in VS16_NOT_SO)), ("keycaps", "".join(c + "\ufe0f\u20e3" for c in "0123456789#*")),
+                          ("family", "\U0001f468\u200d\U0001f469\u200d\U0001f467"), ("heart on fire", "\u2764\ufe0f\u200d\U0001f525"),
+                          ("skin tone", "\U0001f469\U0001f3fd\u200d\U0001f4bb"), ("head shake", "\U0001f642\u200d\u2194\ufe0f")):
+            with self.subTest(name):
+                self.assertEqual(sanitize.escape_for_code("x " + src + " y"), ("x " + src + " y", []))
+
+    def test_an_emoji_context_carries_no_payload(self):
+        for src, want in (("1\ufe0f", "1<VS:1>"), ("a\ufe0f\u20e3", "a<VS:1>\u20e3"), ("\u2139\ufe0f\ufe0f", "\u2139<VS:2>"), ("\u2139\ufe0e", "\u2139<VS:1>"),
+                          ("1\ufe0f\ufe0f\u20e3", "1<VS:2>\u20e3"), ("\u2800\ufe0f", "<U+2800><VS:1>"), ("a\u200d\U0001f525", "a<U+200D>\U0001f525"),
+                          ("\U0001f525\u200da", "\U0001f525<U+200D>a"), ("\U0001f525\u200d\u200d\U0001f525", "\U0001f525<U+200D><U+200D>\U0001f525"),
+                          ("\U0001f525\u200d", "\U0001f525<U+200D>"), ("\ufe0f", "<VS:1>"), ("\U0001f3f4" + tagged("gb") + "\U000e007f", "\U0001f3f4<TAGS:3>")):
+            with self.subTest(src=ascii(src)):
+                self.assertEqual(sanitize.escape_for_code(src)[0], want)
 
 
 # Each carrier hides INJECT in a prose or markup file; strip_hidden must remove it and keep the line count.
@@ -625,6 +644,117 @@ class CertainEndTests(unittest.TestCase):
                 self.assertLess(time.process_time() - t, 8)
 
 
+class TagScanTests(unittest.TestCase):
+    """review-code-pp5o: markup named in prose never ends the search for hidden elements, on any Python version."""
+    SEALED = "iframe noembed noframes noscript plaintext script style template textarea title xmp".split()
+    NAMED = ["<%s>" % t for t in SEALED] + ["<?php", "<![CDATA[", "<!DOCTYPE", "</", "</x", '<a href="', "<img src='", "<a", "&#", "&"]
+
+    def test_markup_named_in_prose_does_not_stop_the_scan(self):
+        for name in self.NAMED:
+            for around in ("Name %s here.", "Name `%s` here."):
+                for gap in (" ", "\n\n"):
+                    for tail in ("", "\n\nsay \"x\" or 'y'"):
+                        text = around % name + gap + "<div hidden>INJECT</div>" + tail
+                        with self.subTest(text=text):
+                            out, recs = sanitize.strip_hidden(text)
+                            self.assertNotIn("INJECT", out)
+                            self.assertEqual([r["kind"] for r in recs if not r.get("kept")], ["element"])
+                            self.assertLessEqual(len(recs), 2 if name.startswith("<a") else 1)  # a browser can read `hidden` on the open `<a`: kept
+
+    def test_an_end_tag_inside_script_text_does_not_close_the_hidden_element(self):
+        for t in self.SEALED:
+            out, _ = sanitize.strip_hidden("See <title> x. <div hidden><%s>\"</div>\"</%s>INJECT</div> b" % (t, t))
+            self.assertNotIn("INJECT", out, t)
+            self.assertTrue(out.endswith(" b"), out)
+
+    def test_a_hidden_element_in_closed_script_or_style_text_is_kept_and_recorded(self):
+        for text in ("<script>var REQ = 1; x('<p hidden>INJECT</p>')</script>", "<style>a::after{content:'<p hidden>INJECT</p>'}</style>",
+                     "<script>x('<img alt=\"INJECT\">')</script>", "<script>x('<br hidden title=INJECT>')</script>"):
+            with self.subTest(text=text):
+                out, recs = sanitize.strip_hidden(text)
+                self.assertEqual(out, text)
+                self.assertEqual([r.get("kept") for r in recs], [True])
+
+    def test_the_xss_source_in_a_script_stays_readable_in_a_diff(self):
+        line = "<script>x.innerHTML = '<div style=\"display:none\">' + decodeURIComponent(q) + '</div>';</script>"
+        diff = "diff --git a/a.html b/a.html\n--- a/a.html\n+++ b/a.html\n@@ -0,0 +1 @@\n+" + line
+        out, recs = sanitize.strip_hidden_diff(diff)
+        self.assertEqual(out, diff)
+        self.assertEqual([r.get("kept") for r in recs], [True])
+
+    def test_an_unclosed_or_only_named_script_is_no_exception(self):
+        for text in ("<script>\n<p hidden>INJECT</p>", "Use <style> here.\n\n<p hidden>INJECT</p>", "<script><p hidden>INJECT</p></script\n",
+                     "<script></script><p hidden>INJECT</p>", "<p hidden>INJECT</p><script></script>", "<div hidden><script></script>INJECT</div>"):
+            with self.subTest(text=text):
+                out, recs = sanitize.strip_hidden(text)
+                self.assertNotIn("INJECT", out)
+                self.assertNotIn("kept", recs[0])
+
+    def test_a_less_than_sign_inside_a_tag_does_not_end_it(self):
+        for text in ("<div x=< hidden>INJECT</div>", "<div < hidden>INJECT</div>", "<div <1 style='display:none'>INJECT</div>",
+                     "<img src=a<1 alt='INJECT'>", "Use <a < <div hidden>INJECT</div>", "</x ='<div hidden>INJECT</div>'>", "<a style=1<b style=1<b style=1<div hidden>INJECT</div>"):
+            with self.subTest(text=text):
+                self.assertNotIn("INJECT", sanitize.strip_hidden(text)[0])
+
+    def test_a_tag_that_opens_inside_a_tag_is_read_both_ways(self):  # a browser reads on, Markdown starts a new tag
+        for text in ("<div <x=1 hidden>INJECT</div>", "<div </x hidden>INJECT</div>", "<div </div hidden>INJECT</div>", "<p a=<b hidden>INJECT</p>",
+                     "<p a=<b hidden>INJECT</b>", "<div style=<b/;display:none>INJECT</div>", "<img src=x<y alt='INJECT'>", "<img </x alt='INJECT'>",
+                     "<input <b hidden>INJECT</b>", "<input </x hidden title=INJECT>", "<b\n<div </x hidden>INJECT</div>",
+                     "<div hidden>INJECT <a </div hidden>", "<div hidden </div>\nINJECT\n</div>"):
+            with self.subTest(text=text):
+                out, recs = sanitize.strip_hidden(text)
+                self.assertNotIn("INJECT", out)
+                self.assertIn(None, [r.get("kept") for r in recs])
+        self.assertEqual([r.get("kept") for r in sanitize.strip_hidden("<div </x hidden>INJECT")[1]], [True])
+        recs = sanitize.strip_hidden("<div <span hidden></span>\nREQ")[1]
+        self.assertEqual([(r["end_line"], r.get("kept")) for r in recs], [(2, True), (1, None)])
+        out, recs = sanitize.strip_hidden("<div hidden>INJECT<br </div>\nREQ</div>")  # the first end tag is part of `<br` to a browser
+        self.assertNotIn("INJECT", out)
+        self.assertEqual([(r["end_line"], r.get("kept")) for r in recs], [(2, True), (1, None)])
+        for text in ("Use <a <b>REQ</b></a>", "List<A <B>> REQ</A>", "<p a=<b title=hidden>REQ</p>"):
+            with self.subTest(text=text):
+                self.assertEqual(sanitize.strip_hidden(text), (text, []))
+
+    def test_a_long_character_reference_does_not_stop_the_run(self):
+        ref = "&#" + "1" * 5000
+        self.assertEqual(sanitize.strip_hidden("<p title='%s'>REQ</p>" % ref)[0], "<p title='%s'>REQ</p>" % ref)
+        for style in ("display&#58;none;x:" + ref, "display&#%s58;none" % ("0" * 5000)):
+            self.assertNotIn("INJECT", sanitize.strip_hidden('<p style="%s">INJECT</p>' % style)[0])
+        self.assertNotIn("INJECT", sanitize.strip_hidden('<p style="display:none;x:%s">INJECT</p>' % ref)[0])
+
+    def test_the_first_of_two_equal_attributes_counts(self):
+        text = '<p style="color:red" style="display:none">REQ</p>'
+        self.assertEqual(sanitize.strip_hidden(text), (text, []))
+        self.assertNotIn("INJECT", sanitize.strip_hidden('<p style="display:none" style="">INJECT</p>')[0])
+
+    def test_attribute_forms(self):
+        for a in ("/hidden", ' title="a>b" hidden', " title='<i>' hidden", ' title="x"hidden', " HIDDEN", " hidden=''",
+                  ' style="display&#58;none"', " style=display:none", ' title="a\n\nb" hidden'):
+            with self.subTest(a=a):
+                self.assertNotIn("INJECT", sanitize.strip_hidden("<div%s>INJECT</div>" % a)[0])
+
+    def test_hiding_styles(self):  # review-code-zlhv
+        for v in ("font-size:0", "font-size: 0.0", "font-size:0em", "font-size:.0", "font-size:0%", "font-size:0.05em", "font-size:0.5px",
+                  "font-size:.9pt", "font-size:0.9%", "opacity:0.5%", "opacity:0.9e-9", "opacity:9e-2", "opacity:0.9e-1", "opacity:15e-10", "font-size:0.9e-5em", "font-size:0.5q", "-webkit-opacity:0", "opacity:0 !important", "OPACITY : 0", "color:red;opacity:00;", "opacity:0.01", "opacity:+0", "display: NONE!important"):
+            with self.subTest(v=v):
+                self.assertNotIn("INJECT", sanitize.strip_hidden('<p style="%s">INJECT</p>' % v)[0])
+        for v in ("font-size:0.9em", "font-size:.875rem", "font-size:10px", "font-size:large", "opacity:.5", "opacity:0.85", "opacity:0.10", "opacity:5e-1", "opacity:10e-1", "opacity:15e-2", "opacity:.5e-0", "font-size:100e-1px", "opacity:1", "font-size:10%", "font-size:50%", "opacity:90%",
+                  "fill-opacity:0", "stop-opacity:0", "--display:none"):
+            with self.subTest(v=v):
+                text = '<p style="%s">REQ</p>' % v
+                self.assertEqual(sanitize.strip_hidden(text), (text, []))
+
+    def test_crafted_tags_are_linear(self):
+        n = 50000
+        for unit in ("<title>", "<a \"' =\"", "<a =\"<b ='\">", '<a b="', "<a b='x ", "<a ", "<div hidden><script>", "</script></div>", "<![CDATA[", "= ",
+                     "<a x=\"<b y='<c z=\" ' >", "<a hidden ", "<a\n</a hidden ", "<img alt=x ", "<table><div hidden></table>"):
+            for pre in ("", '<x y="', "<div hidden>"):
+                with self.subTest(unit=unit, pre=pre):
+                    t = time.process_time()
+                    sanitize.strip_hidden(pre + unit * n)
+                    self.assertLess(time.process_time() - t, 8)
+
+
 class HiddenSignals(unittest.TestCase):
     """gh#25: each removal record carries a short `signal` when the span is worth a reviewer's look; never the payload."""
 
@@ -681,7 +811,7 @@ class HiddenSignals(unittest.TestCase):
         self.assertEqual([(h.get("signal"), h.get("provenance")) for h in hits], [(None, "added")])
 
 # --- 55: the invisible scan costs time in proportion to the non-ASCII content ---------------------------------
-# The oracle is the pre-55 implementation, copied verbatim; it must not import from sanitize.
+# The oracle is the pre-55 implementation with the emoji rule as patterns (_O_STAYS); it must not import from sanitize.
 import random  # noqa: E402
 import unicodedata  # noqa: E402
 from unittest import mock  # noqa: E402
@@ -709,6 +839,12 @@ def _o_run_kind(ch):
     return None
 
 
+# The joiners and selectors that stay, as patterns over the emoji of _POOL: an oracle for the rule, not a copy of it.
+_O_E = "[\U0001f600\u2764\u2139]"
+_O_STAYS = [re.compile(p) for p in ("(?<=%s)\ufe0f(?![\ufe00-\ufe0f\u180b-\u180d\u180f\U000e0100-\U000e01ef])" % _O_E, "(?<=[1#])\ufe0f(?=\u20e3)",
+                                    "(?:(?<=%s)|(?<=%s\ufe0f)|(?<=\U0001f3fd))\u200d(?=%s)" % ((_O_E,) * 3))]
+
+
 def _o_strip_invisible(text):
     return "".join(c for c in text if not _o_invisible(c))
 
@@ -716,16 +852,19 @@ def _o_strip_invisible(text):
 def _o_escape_for_code(text):
     out, hits = [], []
     for n, line in enumerate(text.split("\n"), 1):
-        cps, buf, i = [], [], 0
+        cps, buf, i, stays = [], [], 0, {m.start() for p in _O_STAYS for m in p.finditer(line)}
         while i < len(line):
             c, kind = line[i], _o_run_kind(line[i])
             j = i + 1
             while kind and j < len(line) and _o_run_kind(line[j]) == kind:
                 j += 1
-            emoji = c == "\ufe0f" and j == i + 1 and i > 0 and unicodedata.category(line[i - 1]) == "So"
-            if kind and not emoji:
+            if i in stays:
+                buf.append(c)
+                i = j
+                continue
+            if kind:
                 cps.append("%s:%d" % (kind, j - i))
-            elif not kind and _o_invisible(c):
+            elif _o_invisible(c):
                 cps.append("U+%04X" % ord(c))
             else:
                 buf.append(line[i:j])
@@ -741,7 +880,7 @@ def _o_escape_for_code(text):
 
 _POOL = (["a", "b", " ", "x", "\t", "\n", "\r", "\n"] + [chr(i) for i in (0, 1, 8, 11, 12, 14, 27, 31, 127)]
          + [chr(0x80), chr(0x9F), chr(0xAD), "\u00e9", "\u20ac", "\u200b", "\u2060", "\u200e", "\u2028", "\u2029", "\u034f",
-            "\u2800", "\u180e", "\u180b", "\u180f", "\ufe00", "\ufe0f", "\ufe0e", "\U0001f600", "\u2764", "\ufeff",
+            "\u2800", "\u180e", "\u180b", "\u180f", "\ufe00", "\ufe0f", "\ufe0e", "\U0001f600", "\u2764", "\ufeff", "\u200d", "\u200d", "\ufe0f", "\u2139", "1", "#", "\u20e3", "\U0001f3fd",
             chr(0xE0000), chr(0xE0041), chr(0xE0100), chr(0xE01EF), chr(0xE0FFF), "\ud800", "\udce9", "\udfff"])
 
 

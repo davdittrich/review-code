@@ -125,12 +125,12 @@ class Grammar(tp.Base):
         f = "F-" + "a" * 10
         for ok in ("**Prior:** 1 open, 2 fixed (%s, %s), 1 outdated (%s -> may be %s), 3 unknown" % (f, f, f, f),
                    "**Prior:** 2 unknown (%s, %s: file unchanged since the last review), 1 unknown" % (f, f),
-                   "**State:** new", "**Not run:** defects@2, shard 3, repro, serial", mark(SHA, [f], [f])):
+                   "**State:** new", "**Not run:** defects@2, repro, serial", mark(SHA, [f], [f])):
             post._guard("**Verdict:** x (advisory)\n" + ok)
         for bad in ("**Prior:** <b>x</b>", "**Prior:** 1 open see [x](http://e.test)", "**Prior:** 1 open (@team)",
                     "**Prior:** 1 fixed (F-1)", "**Prior:** 1 unknown (%s: file unchanged since the last review, @x)" % f,
                     "**Prior:** 1 unknown (%s: see http://e.test)" % f, "**Prior:** 1 unknown (F-1: file unchanged since the last review)", "**Prior:** 1 outdated (%s -> may be @x)" % f, "**Prior:** 1 open ", "**Prior:** `1 open`",
-                    "**State:** still open", "**State:** new !", "**Not run:** rm -rf", "**Not run:** repro, @x", "**Not run:** ",
+                    "**State:** still open", "**State:** new !", "**Not run:** rm -rf", "**Not run:** shard 3", "**Not run:** repro, @x", "**Not run:** ",
                     "<!-- review-code:review v1 head=%s fixed=%s,x -->" % (SHA, f), "  **Prior:** 1 open"):
             with self.assertRaises(Refuse, msg=bad) as cx:
                 post._guard("**Verdict:** x (advisory)\n" + bad)
@@ -284,6 +284,24 @@ class Rereview(tp.Base):
         self.assertEqual(rc, 0, out)
         self.assertNotRegex(self.body(), r"fixed \([^)]*" + i)
 
+    def test_a_finding_absorbed_by_an_undecided_one_is_unknown_not_fixed(self):  # review-code-el5y
+        self.run1()
+        self.post()
+        self.rebase()
+        near = dict(self.cand("src/util.py", 6, "u06 = 6"), trigger="a longer trigger on an unchanged line")
+        self.run2([self.cand("src/util.py", 5, "u05 = 50"), near, self.cand("src/calc.py", 33, tp.row(33)), self.cand("src/calc.py", 36, "w036 = 36")],
+                  {5: (5, tp.row(5)), 6: (6, "u06 = 6"), 33: (33, tp.row(33)), 36: (36, "w036 = 36")})
+        path, i, kept = os.path.join(self.run_dir, "verdicts.json"), self.ids[("src/util.py", 5, "bug")], self.ids[("src/util.py", 6, "bug")]
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        doc[kept]["verdict"] = "unverifiable"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        rc, out, st = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.body(), r"\*\*Prior:\*\* .*\b1 unknown")
+        self.assertNotRegex(self.body(), r"fixed \([^)]*" + i)
+
     def test_a_fixed_finding_that_comes_back_is_posted_again(self):
         self.run1()
         self.post()
@@ -360,11 +378,11 @@ class Rereview(tp.Base):
 
 class NotRun(unittest.TestCase):
     def test_closed_vocabulary_from_data_the_run_has(self):
-        skipped = [{"what": "pack x y", "why": "pack cap"}, {"what": "shard 2", "why": "c"}, {"what": "sota", "why": "no"},
+        skipped = [{"what": "pack x y", "why": "pack cap"}, {"what": "sota", "why": "no"},
                    {"what": "spec; rm", "why": "x"}]
         got = report._not_run("/nonexistent", {"trust": "own"}, skipped, {"defects@1": "incomplete", "spec": "complete",
                                                                          "standards": "not-ingested"}, True, [])
-        self.assertEqual(got, ["defects@1", "serial", "shard 2", "sota", "standards"])
+        self.assertEqual(got, ["defects@1", "serial", "sota", "standards"])
         self.assertEqual(report._not_run("/nonexistent", {"trust": "external"}, [], {}, False, []), ["repro"])
 
     def test_repro_when_own_ledger_lists_tests_and_no_outcome_file(self):
