@@ -1087,10 +1087,11 @@ def _sources(x):
     return x
 
 
-def _lost_ids(lines, lane, cands):
-    """(the id of each lost wire line, the ids `cands` carry), for _counts. One id may name several findings of a lane, so the
-    distinct (title, trigger) of an id are numbered, those of the accepted candidates `cands` first: X, X#2, X#3. A retry that
-    carries one of two then recovers one. A line that names no id gives None; a line whose finding `cands` holds is not lost."""
+def _lost_ids(lines, lane, sent):
+    """(the id of each lost wire line, the ids `sent` carries), for _counts. `sent` is (the id as sent, title, trigger) of each accepted
+    line: the stored quote may be rewritten. One id may name several findings of a lane, so the distinct (title, trigger) of an id are
+    numbered, those of `sent` first: X, X#2, X#3. A retry that carries one of two then recovers one. A line that names no id gives
+    None; a line whose finding `sent` holds is not lost."""
     seen, found, out = {}, set(), []
 
     def nth(i, title, trigger):
@@ -1100,16 +1101,16 @@ def _lost_ids(lines, lane, cands):
         n = keys.index(k) + 1
         return i if n == 1 else "%s#%d" % (i, n)
 
-    for c in cands:
-        found.add(nth(c["id"], c["title"], c["trigger"]))
+    for i, title, trigger in sent:
+        found.add(nth(i, title, trigger))
     for ln in lines:
         i = _lost_id(ln, lane)
         if i is None:
             out.append(None)
             continue
         o = _parse(ln, _loads)[1]
-        said = [(k, o[k]) for k in ("title", "trigger") if isinstance(o.get(k), str)]
-        if not any(c["id"] == i and all(c[k] == v for k, v in said) for c in cands):
+        said = [(n, o[k]) for n, k in ((1, "title"), (2, "trigger")) if isinstance(o.get(k), str)]
+        if not any(c[0] == i and all(c[n] == v for n, v in said) for c in sent):
             out.append(nth(i, o.get("title"), o.get("trigger")))
     return out, found
 
@@ -1672,7 +1673,7 @@ def _same(c):
 def _read_lane(text, lane, run, shard=None):
     kept, areas, invalid, complete, answered, declined, rejected, repaired = {}, [], 0, False, [], [], [], 0  # kept: (id, title, trigger, line) -> candidate
     summary = None
-    disp = []
+    disp, sent = [], []
     ctx = _spec_lines(run) if lane == "spec" else _inventory(run) if lane == "sota" else None
     spec_lane = lane == "spec"  # CTX-03: a rejected row of this lane keeps no wire line
     prep = _spec_prep(run, ctx) if lane == "spec" else None  # one ledger read and one hidden-name lookup for both guards (review-code-lfya)
@@ -1759,6 +1760,8 @@ def _read_lane(text, lane, run, shard=None):
         if any(hits.values()):  # CTX-03: the count of the worst field and every field's positions, never its text
             c, check = None, _copy_reason(max(map(len, hits.values())), hits)
         same = c and _same(c)
+        if c:
+            sent.append((_lost_id(ln, lane) or c["id"], c["title"], c["trigger"]))
         if c is None or same in kept:
             if c is None:
                 invalid += 1
@@ -1774,7 +1777,7 @@ def _read_lane(text, lane, run, shard=None):
             kept[same] = dict(c, shard=shard) if shard is not None else c
     return {"candidates": sorted(kept.values(), key=lambda c: c["id"]), "inspected": areas, "complete": complete,
             **({"summary": summary} if summary else {}), "answered": answered, "declined": declined, "dropped": {"invalid": invalid}, "rejected": rejected,
-            "repaired": repaired, "dispositions": disp, "unmatched": unmatched, "claims": claims}
+            "repaired": repaired, "dispositions": disp, "unmatched": unmatched, "claims": claims, "sent": sent}
 
 
 def _reject(run, name, rows):
@@ -1924,7 +1927,7 @@ def _next_parts(rows, left, lanes, parts, base):
 def _no_reply():
     """What a call that ended without a reply stores."""
     return {"candidates": [], "inspected": [], "complete": False, "answered": [], "declined": [], "dropped": {"invalid": 0}, "rejected": [], "repaired": 0,
-            "dispositions": [], "unmatched": 0, "claims": []}
+            "dispositions": [], "unmatched": 0, "claims": [], "sent": []}
 
 
 def _ingest(run, text, lane, shard, part=None, agent=None):
@@ -1951,9 +1954,9 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     given = parts[key]["ranges"] if part is not None else [[1, len(rows)]] if rows else []
     proof, read, claimed = _seen(run, key, given, agent, new, rows)
     new.update(proof=proof, read=read, claimed=claimed)
-    rejected, repaired, disp, unmatched, _ = (new.pop(k) for k in ("rejected", "repaired", "dispositions", "unmatched", "claims"))  # unmatched: a count only, an entry's text may hold spec text or a hidden character
+    rejected, repaired, disp, unmatched, _, sent = (new.pop(k) for k in ("rejected", "repaired", "dispositions", "unmatched", "claims", "sent"))  # unmatched: a count only, an entry's text may hold spec text or a hidden character
     lost = [ln for why, ln, _, _ in rejected if why not in nit.REFUSED]  # the rejected file and the disposition keep a refused nit
-    (ids, found), full = _lost_ids(lost, lane, new["candidates"]), new["complete"]  # of this reply alone: a try recovers only what it carries
+    (ids, found), full = _lost_ids(lost, lane, sent), new["complete"]  # of this reply alone: a try recovers only what it carries
     if prior:  # a try adds to the earlier ones of its call; a repeat stays as first sent
         new = dict(prior, **new)
         new.update({k: prior[k] or new[k] for k in ("proof", "complete")}, candidates=sorted(

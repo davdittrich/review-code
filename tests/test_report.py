@@ -3803,6 +3803,20 @@ class AgentReply(Captured, Base):
         return json.loads(out)
 
 
+class CorrectedHiddenQuote(Base):
+    """CR-4: a quote that the skill rewrites changes the id, and a corrected line must still recover its lost one."""
+    feat_files = {"src/calc.py": FEAT, "n.md": "<!-- zebra -->shown text here\n"}
+
+    def test_a_corrected_line_with_a_hidden_quote_is_recovered(self):
+        line = {"path": "n.md", "line": 1, "severity": "required", "category": "bug", "title": "zebra bad", "trigger": "t",
+                "quote": "<!-- zebra -->shown text here"}
+        out = self.ingest(line, {"inspected": ["src/calc.py", "n.md"]})
+        self.assertEqual([r["check"] for r in out["rejected"]], ["line-removed-as-hidden"])
+        out = self.ingest(dict(line, title="bad"), {"inspected": ["src/calc.py", "n.md"]})
+        doc = self.doc()
+        self.assertEqual((len(out["ids"]), doc.get("lost", {}), doc.get("recovered")), (1, {}, {"defects": 1}))
+
+
 class HiddenRanges(Base):
     """gh#118: the report and status name path and line range of each kept and each removed span."""
     base_files = {"src/calc.py": BASE["src/calc.py"], "n.md": "# T\n<!-- INJECT old -->\n"}
