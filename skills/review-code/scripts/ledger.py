@@ -54,7 +54,7 @@ _ROLES = ("OWNER", "MEMBER", "COLLABORATOR")  # a comment by any other role is n
 _ISSUE = re.compile(r"(?<![\w/&])#([0-9]{1,9})\b")  # nine digits at most: int() of a longer run is attacker-sized
 _MR_REF = re.compile(r"(?<![\w/&])!([0-9]{1,9})\b")
 _HOST = r"[A-Za-z0-9][\w.-]*"
-_XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N: GitHub
+_XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
 _FILE_EXT = re.compile(r"\.(?:py|js|ts|tsx|jsx|md|rst|txt|go|rs|java|c|h|cpp|rb|php|json|ya?ml|toml|sh|cfg|ini|html|css)\Z", re.I)
 _GH_URL = re.compile(r"https?://(%s)/([\w.-]+/[\w.-]+)/issues/([0-9]{1,9})\b" % _HOST)
 _GL_URL = re.compile(r"https?://(%s)/([\w.-]+(?:/[\w.-]+)+?)/-/issues/([0-9]{1,9})\b" % _HOST)
@@ -844,7 +844,12 @@ def _repo_args(tj: dict) -> List[str]:
     """`-R host/owner/repo` from the PR or MR URL, so #N resolves in the repository the target was matched to."""
     u = urlparse(tj.get("url") or "")
     m = re.match(r"(/.+?)/(?:-/)?(?:pull|merge_requests)/\d+\Z", u.path.rstrip("/"))
-    return ["-R", u.netloc + m.group(1)] if u.netloc and m else []
+    return ["-R", _host(u.netloc) + m.group(1)] if u.netloc and m else []
+
+
+def _host(netloc: str) -> str:
+    """One spelling per host: the target's URL and an issue URL are compared as text."""
+    return netloc.lower().removeprefix("www.")
 
 
 def _issue(tool: str, where: List[str], n, cwd: str) -> Optional[Tuple[str, int]]:
@@ -869,23 +874,25 @@ def _issue(tool: str, where: List[str], n, cwd: str) -> Optional[Tuple[str, int]
         return None
 
 
-def _xrefs(prose: List[str]) -> List[tuple]:
-    """Issues named outside the target's repository, in text order: (tool, `-R` value, number, label) for
-    owner/repo#N and GitHub issue URLs (gh) and GitLab issue URLs (glab). Other trackers cannot be fetched."""
+def _xrefs(prose: List[str], tool: str, host: str) -> List[tuple]:
+    """Issues named with their repository, in text order: (tool, `-R` value, number, label) for
+    owner/repo#N (the target's `tool` and `host`), GitHub issue URLs (gh) and GitLab issue URLs (glab).
+    Other trackers cannot be fetched."""
+    at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
     seen, out = set(), []
     for t in prose:
-        hits = [(m.start(), "gh", m.group(1), m.group(2), m.group(1) + "#" + m.group(2)) for m in _XREF.finditer(t)
+        hits = [(m.start(), tool, at + m.group(1), m.group(2)) for m in _XREF.finditer(t)
                 if not _FILE_EXT.search(m.group(1))]  # src/app.py#12 is a file and a line, not a repository
         for m in _GH_URL.finditer(t):
-            repo = m.group(2) if m.group(1) == "github.com" else m.group(1) + "/" + m.group(2)
-            hits.append((m.start(), "gh", repo, m.group(3), repo + "#" + m.group(3)))
+            h = _host(m.group(1))
+            hits.append((m.start(), "gh", m.group(2) if h == "github.com" else h + "/" + m.group(2), m.group(3)))
         for m in _GL_URL.finditer(t):
-            repo = m.group(1) + "/" + m.group(2)
-            hits.append((m.start(), "glab", repo, m.group(3), repo + "#" + m.group(3)))
-        for _, tool, repo, n, label in sorted(hits):
+            hits.append((m.start(), "glab", _host(m.group(1)) + "/" + m.group(2), m.group(3)))
+        for _, by, repo, n in sorted(hits):
+            label = repo + "#" + n
             if label not in seen:
                 seen.add(label)
-                out.append((tool, repo, n, label))
+                out.append((by, repo, n, label))
     return out
 
 
@@ -1043,7 +1050,8 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     # a reference that names the target's own repository is an own issue: one fetch, one section
     where = _repo_args(tj)
     here = where[-1].lower().removeprefix("github.com/") if where else None
-    xrefs = _xrefs(prose)
+    tool = "glab" if kind == "mr" else "gh"
+    xrefs = _xrefs(prose, tool, where[-1].split("/")[0] if where else "")
     ids |= {int(x[2]) for x in xrefs if x[1].lower() == here}
     xrefs = [x for x in xrefs if x[1].lower() != here]
     if kind == "pr":
@@ -1052,7 +1060,6 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
         mrs = {int(n) for t in prose for n in _MR_REF.findall(t)} - {tj["number"]}
         sources += [{"kind": "gitlab-ref", "ref": "!%d" % n, "fetched": False} for n in sorted(mrs)]
     ids = sorted(ids)
-    tool = "glab" if kind == "mr" else "gh"
     issues = []  # section order: own issues by number, then cross-repository ones by label
     for refs, order in (([("#%d" % n, tool, where, n) for n in ids], list),
                         ([(label, t, ["-R", repo], n) for t, repo, n, label in xrefs], sorted)):

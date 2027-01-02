@@ -1483,7 +1483,7 @@ class Spec(Base):
         self.assertEqual([s["ref"] for s in led["spec"]["sources"]], ["notes/other.md"])
 
     def test_file_fragments_are_not_cross_repo_refs(self):
-        refs = ledger._xrefs(["see src/app.py#12, docs/guide.md#3 and Makefile#4 but acme/widgets#7"])
+        refs = ledger._xrefs(["see src/app.py#12, docs/guide.md#3 and Makefile#4 but acme/widgets#7"], "gh", "")
         self.assertEqual([r[3] for r in refs], ["acme/widgets#7"])
 
     def test_found_paths_are_capped(self):
@@ -1613,6 +1613,37 @@ class Spec(Base):
         _, led = self.run_pr(pr=pr, calls=calls, url="https://github.com/up/stream/pull/7")
         self.assertEqual([c[2] for c in calls if c[0] == "issue"], ["12", "13"])
         self.assertEqual([s["ref"] for s in led["spec"]["sources"] if s["kind"] == "issue"], ["#12", "#13"])
+
+    def test_every_written_form_of_a_reference_names_one_repository_on_one_host(self):  # review-code-cqjb
+        self.base({"README.md": "r\n"})
+        self.branch({"a.txt": "a\n"})
+        for name, kind, url, body, want, refs in (
+                ("gitlab", "mr", "https://gitlab.example.com/g/p/-/merge_requests/7",
+                 "#5 g/p#5 g/other#6 https://GitLab.example.com/g/other/-/issues/6",
+                 [("glab", "5", "gitlab.example.com/g/p"), ("glab", "6", "gitlab.example.com/g/other")],
+                 ["#5", "gitlab.example.com/g/other#6"]),
+                ("enterprise", "pr", "https://ghe.example.com/up/stream/pull/7", "up/stream#5 #5",
+                 [("gh", "5", "ghe.example.com/up/stream")], ["#5"]),
+                ("own host written with www", "pr", "https://WWW.ghe.example.com/up/stream/pull/7",
+                 "#5 https://www.GHE.example.com/up/stream/issues/5",
+                 [("gh", "5", "ghe.example.com/up/stream")], ["#5"]),
+                ("github.com", "pr", "https://github.com/up/stream/pull/7",
+                 "#5 https://GitHub.com/Up/Stream/issues/5 https://www.github.com/up/stream/issues/5",
+                 [("gh", "5", "github.com/up/stream")], ["#5"])):
+            calls = []
+
+            def view(tool, body=body, calls=calls):
+                def run(args, cwd):
+                    if args[0] == "issue":
+                        calls.append((tool, args[2], args[args.index("-R") + 1]))
+                    return {"title": "t", "body": body, "description": body, "closingIssuesReferences": [],
+                            "headRefName": "wip", "source_branch": "wip"}
+                return run
+            with self.subTest(name), mock.patch.object(target, "gh_json", side_effect=view("gh")), \
+                    mock.patch.object(target, "glab_json", side_effect=view("glab")):
+                _, led = self.build(kind=kind, commits=[], number=7, url=url)
+                self.assertEqual(calls, want)
+                self.assertEqual([s["ref"] for s in led["spec"]["sources"] if s["kind"] == "issue"], refs)
 
     def test_spec_issue_cap(self):
         msg = "work\n\nSee #27 #21 #25 #23 #22 #26 #24 and #99999999999999999999999"
