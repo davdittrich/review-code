@@ -8,6 +8,7 @@ import paths  # noqa: F401
 
 import test_fix as tf  # noqa: E402  (module imports: their test classes are not collected twice)
 import test_plan as tp  # noqa: E402
+import gitfix  # noqa: E402
 from gitfix import lines  # noqa: E402
 
 SKILL_DIR = os.path.join(paths.SCRIPTS, "..")
@@ -58,6 +59,7 @@ class EveryUser(tf.Base):
                 self.assertEqual((out["verifier"]["agent"], out["spec_verifier"]["agent"]),
                                  (named(host, "verifier"), named(host, "spec-verifier")))
                 (fid,) = self.ingest(run, tf.CAND)
+                gitfix.finish(self, run)
                 (call,) = json.loads(self.tool("report.py", ["status", "--run", run])[1])["verify_calls"]
                 self.assertEqual(call["agent"], named(host, "verifier"))
                 self.check_prompt(host, "verifier", call["prompt"], "Verify. Handoffs:\n")

@@ -215,11 +215,14 @@ class Base(unittest.TestCase):
         return self.ingest(cands, {n: (n, row(n)) for n, _ in specs}, unverifiable)
 
     inspected = ["src/calc.py"]  # every changed file of the fixture
+    proven = True  # a reply comes with the transcript of an agent that read its whole scope
 
     def ingest(self, cands, cites, unverifiable=()):
         """cands: full candidate objects; cites: {line: (line, quote)} the one-line evidence per candidate. Ids by line."""
         cli("report.py", ["discard", "--run", self.run_dir], self.repo, self.tmp)  # a lane ingest after verdicts refuses (review-code-edk)
-        rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp,
+        plain = ["ingest", "--run", self.run_dir]
+        proof = gitfix.reads(self.tmp, plain)  # also writes the plan.json that the coverage gate asks for
+        rc, out, err = cli("report.py", proof if self.proven else plain, self.repo, self.tmp,
                            lines(*cands, {"inspected": self.inspected}))
         self.assertEqual((rc, err), (0, ""), out)
         ids = {c["line"]: fid(c["path"], c["category"], c["quote"]) for c in cands}
@@ -334,6 +337,18 @@ class GitHubTracer(Base):
             rc, out, st = self.call(*argv)
             self.assertEqual((rc, st["status"], st["reason"], st["detail"]), (1, "refuse", "usage", post.USAGE), argv)
         self.assertEqual(self.fake.calls, [])
+
+
+class ClaimedCoverage(Base):
+    proven, extra = False, 10
+
+    def test_the_posted_body_says_that_coverage_is_claimed(self):  # gygi.5
+        self.review(35)
+        rc, out, st = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("\nCoverage claimed, not verified\n", self.payload()[1]["body"])
+        rc, out, st = self.call("submit", "--run", self.run_dir, "--digest", st["digest"])
+        self.assertEqual((rc, st["status"]), (0, "ok"), out)
 
 
 class Safety(Base):
@@ -1202,7 +1217,7 @@ class OutsideTree(Base):
         self.assertFalse(os.path.exists(os.path.join(self.run_dir, "tree", "src", "other.py")))
         cand = {"path": "src/other.py", "line": 2, "end_line": 2, "severity": "required", "category": "bug", "title": "t",
                 "trigger": "t", "quote": "o2 = 2", "fix": "f"}
-        rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp,
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", self.run_dir]), self.repo, self.tmp,
                            lines(cand, {"inspected": ["src/other.py"]}))
         self.assertEqual((rc, err), (0, ""), out)
         (i,) = json.loads(out)["ids"]
@@ -1255,6 +1270,26 @@ class GitLabSigils(Base):
         outside = re.sub(r"`[^`]*`", " ", fix)
         for ref in ("GH-3", "y->", "GL-4"):
             self.assertNotIn(ref, outside, fix)
+
+
+class HiddenQuote(Base):
+    def test_hidden_quote_is_in_no_report_or_post(self):  # gh#118
+        gitfix.commit(self.repo, {"docs/n.md": "# N\nsee <!-- INJECT\nINJECT --> tail words\n"}, "docs")
+        self.make_run()
+        cand = {"path": "docs/n.md", "line": 2, "end_line": 3, "severity": "required", "category": "bug", "title": "t", "trigger": "t",
+                "quote": "see <!-- INJECT\nINJECT --> tail", "fix": "f"}
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", self.run_dir]), self.repo, self.tmp, lines(cand, {"inspected": ["docs/n.md"]}))
+        (i,) = json.loads(out)["ids"]
+        rc, out, err = cli("report.py", ["verdicts", "--run", self.run_dir], self.repo, self.tmp, lines(
+            {"id": i, "verdict": "confirmed", "reason": "r", "evidence": [{"path": "docs/n.md", "line": 3, "quote": "INJECT --> tail words"}]}))
+        self.assertEqual(json.loads(out)["confirmed"], [i])
+        self.retarget(kind="pr", url=PR_URL, number=7)
+        self.fake = FakeGitHub(self.run_dir)
+        rc, out, st = self.build()
+        self.assertEqual((rc, st["status"]), (0, "ok"), out)
+        raw = json.dumps(self.payload()[1])
+        self.assertIn("2: see [hidden-comment removed: 22 chars]\\n3: [hidden-comment end] tail words", raw)
+        self.assertNotIn("INJECT", raw + out)
 
 
 class HtmlQuote(Base):
@@ -2170,7 +2205,7 @@ class HiddenNameInline(Base):
     def test_the_comment_path_is_raw_and_every_outgoing_text_shows_the_escaped_name(self):
         cand = {"path": self.RAW, "line": 1, "severity": "required", "category": "bug", "title": "t", "trigger": "tr",
                 "quote": "y = 1", "fix": "f"}
-        rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp, lines(cand, {"inspected": ["src/calc.py"]}))
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", self.run_dir]), self.repo, self.tmp, lines(cand, {"inspected": ["src/calc.py"]}))
         self.assertEqual((rc, err), (0, ""), out)
         ev = {"path": self.RAW, "line": 1, "quote": "y = 1"}
         rc, out, err = cli("report.py", ["verdicts", "--run", self.run_dir], self.repo, self.tmp,

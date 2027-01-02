@@ -10,7 +10,6 @@ import sanitize  # noqa: E402
 BATTERY = [
     ("comment", "a <!-- TOK --> b"),
     ("comment_multiline", "a\n\n<!--\nTOK\n-->\n\nb"),
-    ("comment_unclosed", "a\n\n<!-- TOK\n\nb"),
     ("comment_crlf", "a\r\n<!--\r\nTOK\r\n-->\r\nb"),
     ("comment_cr_only", "a\r<!-- x\rTOK -->\rb"),
     ("refcomment_hash", "a\n\n[//]: # (TOK)\n\nb"),
@@ -21,8 +20,12 @@ BATTERY = [
     ("img_alt", 'a <img src="u" alt="TOK"> b'),
     ("hidden_nested", "<div hidden><div></div>TOK</div>"),
     ("font_size_zero", '<span style="font-size: 0">TOK</span>'),
-    ("display_none_unclosed", '<p style="DISPLAY:none">x\n\nTOK'),
     ("tags_run", "a " + "".join(chr(0xE0000 + ord(c)) for c in "TOK") + " b"),
+]
+# gh#118: no certain end, so every sink keeps the text and a record names it
+KEPT = [
+    ("comment_unclosed", "a\n\n<!-- TOK\n\nb"),
+    ("display_none_unclosed", '<p style="DISPLAY:none">x\n\nTOK'),
 ]
 
 
@@ -42,6 +45,14 @@ class Battery(unittest.TestCase):
                     self.assertNotIn("TOK", out, sink)
                     self.assertNotIn("\U000E0054", out, sink)
                 self.assertEqual(sanitize.strip_hidden(text)[0].count("\n"), text.count("\n"))
+
+    def test_a_construct_without_a_certain_end_is_kept_and_recorded(self):
+        for name, text in KEPT:
+            with self.subTest(name):
+                tree, recs = sanitize.strip_hidden(text)
+                diff, hits = sanitize.strip_hidden_diff(diff_of(text))
+                self.assertEqual((tree, diff, sanitize.sanitize_prose(text)), (text, diff_of(text), text))
+                self.assertEqual([h["kept"] for h in recs + hits], [True, True])
 
 
 if __name__ == "__main__":

@@ -11,8 +11,10 @@
 
 plan.json (sort_keys): version, agent_prefix, tier, mode (parallel|serial), calls[{lane, axis, agent, model, effort, input, shard,
 prompt}], verifier{agent, model, effort}, spec_verifier{...}, caps{max_packs,
-wave_size}, max_turns{name: n}, packs, shards, skipped[{what, why}], lost_guarantees, tools, lost_capabilities, sota_inventory, preview,
-confirm, effective_overrides{key: value}, ai, host (only with a --host other than claude; hosts.py), nit (only with --nit), strict (only with --strict), sweep (only with --sweep). The orchestrator obeys it; report.py reads skipped.
+wave_size}, max_turns{name: n}, packs, shards[{id, run, files, risk[, ranges{path: [first, last]}: the coverage.py rows of a file
+that several shards share]}], skipped[{what, why}], lost_guarantees, tools, lost_capabilities, sota_inventory, preview,
+confirm, effective_overrides{key: value}, ai, host (only with a --host other than claude; hosts.py), nit (only with --nit), strict (only with --strict), sweep (only with --sweep), no_text[{path, reason}] (only when an
+included file has no line to read). The orchestrator obeys it; report.py reads skipped.
 """
 import sys
 
@@ -20,12 +22,16 @@ if sys.version_info < (3, 9):
     print('{"reason": "python-too-old", "status": "refuse"}')
     sys.exit(1)
 
+import contextlib
 import fnmatch
 import json
 import os
 import re
 import shutil
+import tempfile
+from typing import NamedTuple, Optional
 
+import coverage
 import hosts
 import ledger
 import report
@@ -121,7 +127,7 @@ def _read_config(host="claude"):
 
 # Domain packs. Row: (name, file globs, content regex, content rule applies only to files matching these globs).
 # A file matches by glob (on the path or its base name) or by the regex over its scanned lines: the added lines of
-# change.diff for a change target, the first SCAN_BYTES of its pinned blob for path and repo targets. Heuristics: a
+# change.diff for a change target, the first SCAN_BYTES of its scope rows for path and repo targets. Heuristics: a
 # hit loads a pack for the lane to read, it is never a finding. llm-generated-code loads only through the ai flag
 # or the deep tier (ccr-contract: authorship is not knowable from a diff). Names come from this table only.
 RISK_TOKENS = ("auth", "login", "passw", "secret", "token", "crypt", "session", "admin", "payment", "billing",
@@ -157,34 +163,45 @@ def _glob(path, globs):
     return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(base, g) for g in globs)
 
 
-def _heads(tj, blobs):
-    """({path: first SCAN_BYTES of its pinned blob}, {path: its newline count}) for `blobs` ({path: (size, blob id)}), from one
-    `cat-file --batch`: the reviewed content, whatever the checkout holds now (review-code-zcrc, l895). A blob over MAX_FILE
-    gives neither."""
-    uniq = sorted({oid for _, oid in blobs.values()})
-    head = {oid: None if data is None else (data[:SCAN_BYTES], data.count(b"\n"))  # reduced per blob: peak memory is one blob
-            for oid, _, data in ledger._blob_stream(tj["repo"], uniq)}
-    have = {p: head[oid] for p, (_, oid) in blobs.items() if head.get(oid) is not None}
-    return {p: h for p, (h, _) in have.items()}, {p: n for p, (_, n) in have.items()}
+def _counts(tj, blobs):
+    """{path: newline count of its pinned blob} for `blobs` ({path: (size, blob id)}), from one `cat-file --batch`: the reviewed
+    content, whatever the checkout holds now (review-code-zcrc, l895). A blob over MAX_FILE gives none."""
+    count = {oid: None if data is None else data.count(b"\n")  # reduced per blob: peak memory is one blob
+             for oid, _, data in ledger._blob_stream(tj["repo"], sorted({oid for _, oid in blobs.values()}))}
+    return {p: count[oid] for p, (_, oid) in blobs.items() if count.get(oid) is not None}
 
 
-def _scan_lines(run, tj, blobs):
-    """({path: [(line number, text)]}, {path: pinned line count}) of included files (counts only for path and repo): added lines of change.diff, or the head of each file's pinned blob,
-    stripped and escaped as tree/ copies are (ledger._scan). `blobs` is ledger.regular_blobs of the included files."""
+def _scan_lines(run, tj):
+    """{path: [(line number, text)]} of the added lines of change.diff of the included files, up to SCAN_BYTES per file."""
     inc, out = set(tj["included"]), {}
-    if tj["kind"] in ledger.WHOLE:
-        heads, counts = _heads(tj, blobs)
-        for p, data in sorted(heads.items()):
-            text = ledger._scan(p, data.decode("utf-8", "replace"))[0]
-            out[p] = [(i, ln[:LINE_MAX]) for i, ln in enumerate(text.split("\n"), 1)]
-        return out, counts
     with open(os.path.join(run, "change.diff"), encoding="utf-8", errors="replace") as fh:
         diff, used = fh.read(), {}
     for _, path, tag, _, n, body, _ in sanitize.walk(diff):
         if tag == "+" and path in inc and used.get(path, 0) < SCAN_BYTES:
             used[path] = used.get(path, 0) + len(body) + 1
             out.setdefault(path, []).append((n, body[:LINE_MAX]))
-    return out, {}
+    return out
+
+
+def _spool(tj, blobs, fh):
+    """Write the scope text of every included file of a path or repo target to the binary file `fh`, a file above SHARD_BYTES in pieces,
+    and keep nothing else of a file than its head. Returns ({path: [([first row, last row], offset, bytes)]}, {path: [(line number,
+    text)] of its rows up to SCAN_BYTES}, {path: line count}, {path: reason}); a file without text has only its reason."""
+    pieces, heads, counts, no_text = {}, {}, {}, {}
+    for p, rows, why in coverage.files(tj, blobs):
+        pieces[p], used = [], 0
+        if not rows:
+            no_text[p] = why
+        for (span,) in coverage.cut(rows, [[1, len(rows)]], SHARD_BYTES):
+            at = fh.tell()
+            pieces[p].append((span, at, fh.write(coverage.render(rows, [span]).encode("utf-8"))))
+        for r in rows:
+            counts[p] = r.line
+            if used < SCAN_BYTES:
+                used += len(r.text) + 1
+                heads.setdefault(p, []).append((r.line, r.text))
+        rows = None  # the next file is read while none is held here
+    return pieces, heads, counts, no_text
 
 
 def _match_packs(files, lines, with_llm):
@@ -219,14 +236,14 @@ NIT_MARK = "\n<!-- review-code:nit-mode -->\n"  # spec.md prose passes sanitize_
 
 
 def _put_spec_modes(path, nit, strict):
-    """The Spec lane's `## Nit mode` and `## Strict mode` sections (section text or None), appended after NIT_MARK and removed from the last mark to the end,
+    """The Spec lane's `## Scope`, `## Nit mode` and `## Strict mode` sections (the last two text or None), appended after NIT_MARK and removed from the last mark to the end,
     whatever wording an earlier run wrote: spec.md holds change-author text, which a heading-based strip could eat."""
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
     i = text.rfind(NIT_MARK)
     text = text[:i] if i >= 0 else text
-    tail = ("## Nit mode\n\n%s\n" % nit if nit else "") + ("\n## Strict mode\n\n%s\n" % strict if strict else "")
-    target.write_private(path, text + (NIT_MARK + tail.lstrip("\n") if tail else ""))
+    target.write_private(path, text + NIT_MARK + "\n".join("## %s\n\n%s\n" % hb for hb in (
+        ("Scope", SCOPE_SPEC), ("Nit mode", nit), ("Strict mode", strict)) if hb[1]))
 
 
 def _put_nav(path, hint):
@@ -237,6 +254,11 @@ def _put_nav(path, hint):
     target.write_private(path, text + ("\n\nNavigation preference: " + hint if hint else "") + "\n")
 
 
+SCOPE = "Scope file: %s (%d lines). " + coverage.READ + "\n"
+SCOPE_TREE = SCOPE + coverage.ROW % "`line`"
+SCOPE_DIFF = SCOPE + "In a finding, `line` is counted from the hunk header, not the number that the tool adds."
+SCOPE_SPEC = "Scope file: this file. " + coverage.READ + """
+`spec_line` is the number that the tool adds here. In a finding, `line` is a line of the reviewed file."""
 NIT_MODE = """The lane may also report `nit` findings, of two kinds.
 - A rule nit: category `convention`, severity `nit`, with `rule` and `rule_source` exactly as for a convention finding.
 - A norm nit: category `norm`, severity `nit`, with `norm_for` (the idiom most lines use), `norm_against` (the idiom the
@@ -255,36 +277,40 @@ with no trigger you can name is not sent. The verifier decides whether it stands
 NIT_ONLY = "\nThis run reports nits only (`--nit --lean`): send severity `nit` and no other severity."
 
 
-def _install_packs(run, packs, nit=None, strict=None):
+class Modes(NamedTuple):
+    """The mode texts of one plan."""
+    nit: Optional[str] = None
+    strict: Optional[str] = None
+
+
+def _install_packs(run, packs, modes=Modes(), scope=None):
     """Copy packs [(name, files)] and smells.md under run/inputs and list them in the defects and standards inputs;
-    nit and strict are the Nit mode and Strict mode section text for the standards input (None drops a stale one)."""
+    scope and the modes are the Scope, Nit mode and Strict mode section text for the standards input (None drops a stale one)."""
+    nit, strict = modes
     inp = os.path.join(run, "inputs")
     shutil.rmtree(os.path.join(inp, "packs"), ignore_errors=True)
     for name, _ in packs:
         ledger.write(os.path.join(inp, "packs", name + ".md"), _ref("packs", name + ".md"))
     ledger.write(os.path.join(inp, "smells.md"), _ref("smells.md"))
     listed = "\n".join("- " + json.dumps(os.path.join(inp, "packs", n + ".md")) for n, _ in packs) or "none"
-    _put_sections(os.path.join(inp, "defects.md"), [("Domain packs", listed), ("Nit mode", NIT_DEFECTS if nit else None),
+    _put_sections(os.path.join(inp, "defects.md"), [("Scope", scope), ("Domain packs", listed), ("Nit mode", NIT_DEFECTS if nit else None),
                                                        ("Strict mode", strict)])
     _put_spec_modes(os.path.join(inp, "spec.md"), NIT_SPEC if nit else None, strict)
     _put_sections(os.path.join(inp, "standards.md"), [
-        ("Domain packs", listed), ("Smells", "- " + json.dumps(os.path.join(inp, "smells.md"))),
+        ("Scope", scope), ("Domain packs", listed), ("Smells", "- " + json.dumps(os.path.join(inp, "smells.md"))),
         ("Nit mode", nit), ("Strict mode", strict)])
 
 
-# Module shards. 400000 bytes is about 100k tokens at 4 bytes per token, which leaves room in
-# a 200k-token lane context for the ledger, the diff and the lane's output.
-SHARD_BYTES = 400000
+SHARD_BYTES = coverage.SIZES[0]  # about 100k tokens: lanes told to read their scope read all of it at this size
 CHURN_DAYS = 180  # about two release cycles
 CHURN_COMMITS = 5000  # shortcut: only the last 5000 commits count, upgrade when a monorepo needs more
 
 
 def _groups(files, size, cap=None):
     """Ordered file lists: top-level directory groups (root files form "."), a group above SHARD_BYTES split by its
-    second path component, a group over ledger.CAP_FIND paths cut into runs of at most that many in path order, small groups packed
-    first-fit decreasing up to SHARD_BYTES and CAP_FIND paths (shards ordered by first path), so no shard's input list is cut off.
-    A diff gives its own path `cap`, and its runs also end at SHARD_BYTES, so only a single larger file exceeds that.
-    shortcut: one level of byte split only for a path or repo target, so a single huge directory below that stays one shard; upgrade when one appears."""
+    second path component, each cut in path order at SHARD_BYTES and at `cap` files (default ledger.CAP_FIND, so no shard's input
+    list is cut off; a diff lane also opens the source around each hunk, so a diff gives its turn limit), small groups packed
+    first-fit decreasing up to the same limits (shards ordered by first path). Only a single larger file exceeds SHARD_BYTES."""
     by = {}
     for p in sorted(files):
         by.setdefault(p.split("/")[0] if "/" in p else ".", []).append(p)
@@ -298,12 +324,11 @@ def _groups(files, size, cap=None):
             groups += [sub[k] for k in sorted(sub)]
         else:
             groups.append(by[top])
-    room = SHARD_BYTES if cap else float("inf")
     cap, runs = cap or ledger.CAP_FIND, []
     for g in groups:
         n = 0
         for i, p in enumerate(g):
-            if i == 0 or len(runs[-1]) == cap or n + size[p] > room:
+            if i == 0 or len(runs[-1]) == cap or n + size[p] > SHARD_BYTES:
                 runs.append([])
                 n = 0
             runs[-1].append(p)
@@ -354,20 +379,41 @@ def _diff_parts(run, included):
     return [(next((n for n in (new, old) if n in inc), None), text) for new, old, text in report.diff_sections(run)]
 
 
-def _build_shard(run, tj, i, files, trust, packs, nit=None, tools=(), strict=None, parts=()):
-    """<run>/shards/<i>/: target.json for its files, change.diff with their sections and those of no included file, own ledger and tree, the run's trust answer,
-    and the global packs that match its files."""
-    d = os.path.join(run, "shards", str(i))
+def _put_scope(run, fh, pieces):
+    """Write <run>/scope.txt, the numbered text that a path or repo lane reads, from the _spool `pieces`; return its `## Scope` text."""
+    path, lines = os.path.join(run, "scope.txt"), 0
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+        for _, at, n in pieces:
+            fh.seek(at)
+            data = fh.read(n)
+            lines += data.count(b"\n")
+            out.write(data)
+    return SCOPE_TREE % (json.dumps(path), lines)
+
+
+def _diff_scope(run):
+    path = os.path.join(run, "change.diff")
+    with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+        return SCOPE_DIFF % (json.dumps(path), fh.read().count("\n"))
+
+
+def _build_shard(run, tj, shard, trust, packs, modes=Modes(), tools=(), parts=(), put_scope=None):
+    """<run>/shards/<id>/ for `shard`, its row of plan.json: target.json for its files, change.diff with their sections and those of no included file, own ledger and tree, the run's trust answer,
+    and the global packs that match its files. `put_scope` writes the scope.txt of a path or repo shard and returns its `## Scope` text (None
+    for a diff)."""
+    files, ranges = shard["files"], shard.get("ranges")
+    d = os.path.join(run, "shards", str(shard["id"]))
     os.makedirs(d, mode=0o700)
-    target.write_private(os.path.join(d, "target.json"), json.dumps(dict(tj, included=files, run=d), sort_keys=True, indent=2))
+    own = dict(tj, included=files, run=d, **({"ranges": ranges} if ranges else {}))
+    target.write_private(os.path.join(d, "target.json"), json.dumps(own, sort_keys=True, indent=2))
     mine = set(files)
     target.write_private(os.path.join(d, "change.diff"), "".join(t for n, t in parts if n is None or n in mine))
     ledger.copy_rubrics(run, d)  # gh#83: the run's rubric copies and hashes, so a shard's rule check finds them
-    ledger.build(d, nit=bool(nit), spec_text=False)
+    ledger.build(d, nit=bool(modes.nit), spec_text=False)
     if trust in ledger.TRUST_VALUES:
         ledger.trust_set(d, trust)
     ledger.tools_set(d, tools)
-    _install_packs(d, [(n, [f for f in fs if f in mine]) for n, fs in packs if mine & set(fs)], nit, strict)
+    _install_packs(d, [(n, [f for f in fs if f in mine]) for n, fs in packs if mine & set(fs)], modes, put_scope(d) if put_scope else _diff_scope(d))
     return d
 
 
@@ -469,13 +515,17 @@ def _included(call):
 
 
 def _estimate(call, included, sizes):
-    """Input tokens, as bytes over 4 (a rough average for English and code): the input file, the diff and the included files.
+    """Input tokens, as bytes over 4 (a rough average for English and code): the input file and the scope file, or without one the
+    diff and the included files.
 
     Only the included files count (a floor: lanes also open context files), each at its size in the pinned tree
     (`sizes` {path: bytes}), the content the lanes review, not what the checkout holds now (review-code-zcrc)."""
     if call["input"] is None:
         return (len(call["prompt"].encode("utf-8")) + 3) // 4
     base = os.path.dirname(os.path.dirname(call["input"]))
+    scope = os.path.join(base, "scope.txt")
+    if call["lane"] != "spec" and os.path.isfile(scope):
+        return (os.path.getsize(call["input"]) + os.path.getsize(scope) + 3) // 4
     files = [call["input"], os.path.join(base, "change.diff")]
     return (sum(os.path.getsize(f) for f in files if os.path.isfile(f)) + sum(sizes.get(p, 0) for p in included or []) + 3) // 4
 
@@ -493,7 +543,7 @@ def _who(x):
     return (x["model"] or "host default") + ("/" + x["effort"] if x["effort"] else "")
 
 
-def _preview(doc, sizes):
+def _preview(doc, sizes, whole):
     """Lines built only from numbers, fixed words, tier, model and effort values, lane and pack names and shard ids."""
     ver, calls = doc["verifier"], doc["calls"]
     agents = sum(1 for c in calls if c["agent"] != "main-thread")
@@ -509,7 +559,7 @@ def _preview(doc, sizes):
         out.append("Call %s: %s, about %d input tokens (estimate)%s" % (
             name, _who(c), _estimate(c, inc, sizes),
             ", %d files, ceiling %d turns" % fc if fc else ""))
-        if fc and fc[0] * 2 > fc[1]:  # gh#36: over one file per two turns the lane may hit its ceiling before its report
+        if fc and not whole and fc[0] * 2 > fc[1]:  # gh#36: over one file per two turns the lane may hit its ceiling before its report; one scope file costs few turns
             warns.append("Warning: call %s has %d files against a %d-turn ceiling; it may stop before its report "
                          "and the skill then resumes it once" % (name, fc[0], fc[1]))
     if serial and doc.get("strict"):  # gh#82: serial self-scores, so report.py never lifts a concern
@@ -613,20 +663,24 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     if not tj.get("pinned_tree"):  # a run from before the pin: its included files have no pinned content to read
         raise target.Refuse("no-pin", "target.json has no pinned_tree: the run predates the pin, so review again")
     blobs = ledger.regular_blobs(tj["pinned_tree"], tj["included"], tj["repo"])
-    lines, counts = _scan_lines(run, tj, blobs)
+    whole = tj["kind"] in ledger.WHOLE
+    spool = tempfile.TemporaryFile() if whole else None
+    pieces, lines, counts, no_text = _spool(tj, blobs, spool) if whole else ({}, _scan_lines(run, tj), {}, {})
+    if not whole:
+        why = {k["path"]: k["reason"] for k in led["tree"]["skipped"]}
+        has = {r.name for r in coverage.scope(run, "defects")}
+        no_text = {p: why.get(p, "no changed line") for p in tj["included"] if p not in has}
     inventory = _inventory(lines) if "sota" in lanes else []
     ranked = _match_packs(tj["included"], lines, ai or tier == "deep")
     packs, dropped = ranked[:caps["max_packs"]], ranked[caps["max_packs"]:]
     skipped += [{"what": "pack " + n, "why": "pack cap"} for n, _ in dropped]
     nit_text = ((NIT_MODE + NIT_ONLY) if tier == "lean" else NIT_MODE) if nit else None
     parts = []
-    if tj["kind"] in ledger.WHOLE:
+    if whole:  # sized as scope text, so a scope file never exceeds SHARD_BYTES
         stats = {p: (blobs[p][0] if p in blobs else 0, counts.get(p)) for p in tj["included"]}  # (bytes, lines or None) as pinned
-        groups = _groups(tj["included"], {p: v[0] for p, v in stats.items()})
-        big = max(map(len, groups), default=0)  # review-code-1117: refuse before any pack or shard directory is written
-        for lane in ("defects", "standards"):
-            if lane in lanes and big > ledger.CAP_FIND:
-                raise target.Refuse("internal-error", "a %s call would list %d included files, above the cap of %d" % (lane, big, ledger.CAP_FIND))
+        size = {p: sum(x[2] for x in pieces[p]) for p in pieces}
+        split = sorted(p for p in pieces if len(pieces[p]) > 1)
+        groups = _groups([p for p in size if p not in split], size) + [[p] for p in split for _ in pieces[p]]
     else:  # a diff: sized by its sections of change.diff, and at most as many files as a finder has turns
         parts = _diff_parts(run, tj["included"])
         size = dict.fromkeys(tj["included"], 0)
@@ -635,17 +689,31 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
                 size[n] += len(text.encode("utf-8"))
         groups = _groups(tj["included"], size, MAX_TURNS["finder"])
         if len(groups) > 1:
-            counts = _heads(tj, blobs)[1]
+            counts = _counts(tj, blobs)
             stats = {p: (size[p], counts.get(p)) for p in tj["included"]}
     strict_text = STRICT_MODE if strict and not serial else None
-    _install_packs(run, packs, nit_text, strict_text)
+    shutil.rmtree(os.path.join(run, "shards"), ignore_errors=True)
+    with contextlib.suppress(FileNotFoundError):  # of an earlier plan of this run
+        os.remove(os.path.join(run, "scope.txt"))
+    scope = None if len(groups) > 1 else _diff_scope(run) if not whole else _put_scope(
+        run, spool, [x for p in dict.fromkeys(tj["included"]) for x in pieces[p]])
+    modes = Modes(nit_text, strict_text)
+    _install_packs(run, packs, modes, scope)
     shards = []
     if len(groups) > 1:  # one group is the parent run itself
-        shutil.rmtree(os.path.join(run, "shards"), ignore_errors=True)
         os.makedirs(os.path.join(run, "shards"), mode=0o700)
         for i, (risk, files) in enumerate(_rank_shards(tj, led, groups, stats), 1):
-            shards.append({"id": i, "run": _build_shard(run, tj, i, files, ledger.stored_trust(led), packs, nit_text, tools, strict_text, parts),
-                           "files": files, "risk": round(risk, 3)})
+            mine, ranges, put_scope = [x for p in files for x in pieces.get(p, ())], None, None
+            if whole and files[0] in split:
+                mine = [pieces[files[0]].pop(0)]  # the ranking keeps equal shards in order, so the pieces go out first to last
+                ranges = {files[0]: mine[0][0]}
+            if whole:
+                put_scope = lambda d, mine=mine: _put_scope(d, spool, mine)  # noqa: E731
+            shard = dict({"id": i, "files": files, "risk": round(risk, 3)}, **({"ranges": ranges} if ranges else {}))
+            shard["run"] = _build_shard(run, tj, shard, ledger.stored_trust(led), packs, modes, tools, parts, put_scope)
+            shards.append(shard)
+    if whole:
+        spool.close()
     for lane in lanes:
         if lane == "spec" and spec_none:
             skipped.append({"what": "spec", "why": "no spec"})
@@ -686,9 +754,11 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
         doc["strict"] = True
     if sweep:  # absent otherwise, so existing plan.json files stay byte-identical; report.py sweeps only when true
         doc["sweep"] = True
+    if no_text:
+        doc["no_text"] = [{"path": p, "reason": no_text[p]} for p in sorted(no_text)]
     if serial:
         doc["verifier"] = doc["spec_verifier"] = {"agent": "main-thread", "model": None, "effort": None}
-    doc["preview"] = _preview(doc, {p: size for p, (size, _) in blobs.items()})
+    doc["preview"] = _preview(doc, {p: size for p, (size, _) in blobs.items()}, whole)
     target.write_private(os.path.join(run, "plan.json"), json.dumps(doc, sort_keys=True, indent=2))
     ledger.tools_set(run, tools)
     return {"status": "ok", "tier": tier, "mode": doc["mode"],

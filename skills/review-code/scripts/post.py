@@ -36,6 +36,7 @@ REVIEW_RE = prior.REVIEW  # also the carried fixed= and outdated= lists, nothing
 NOT_RUN_LINE = re.compile(r"\*\*Not run:\*\* (?:%s)(?:, (?:%s))*" % ((report.NOT_RUN_ITEM,) * 2))
 BASIS_LINE = re.compile(r"\*\*Pinned:\*\* (?:head|tree) [0-9a-f]{40}(?:[0-9a-f]{24})?, checkout difference [0-9]+ paths?"
                         r"(?:; lost capability: [a-z]+: [a-z ]+)*")  # report.basis_line plus plan.py's fixed capability text
+CLAIMED = "Coverage claimed, not verified"  # no transcript shows what some lane read
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")  # the breaks a forge renders: a GitLab path holding one could forge a diff header
 # Every reference GitHub or GitLab (docs.gitlab.com/user/markdown, "GitLab-specific references") links or pings. The
 # forges match rendered text, so escaping cannot defuse one; a code span can. Commit SHAs and bare URLs are not covered.
@@ -625,7 +626,7 @@ def _guard(text: str) -> None:
                 raise Refuse("unsafe-text")
         elif re.fullmatch(r"`{3,}text", ln):
             fence = ln[:-4]
-        elif marker or ln in ("", "---") or prior.PRIOR_LINE.fullmatch(ln) or prior.STATE_LINE.fullmatch(ln) or NOT_RUN_LINE.fullmatch(ln) or BASIS_LINE.fullmatch(ln):
+        elif marker or ln in ("", "---", CLAIMED) or prior.PRIOR_LINE.fullmatch(ln) or prior.STATE_LINE.fullmatch(ln) or NOT_RUN_LINE.fullmatch(ln) or BASIS_LINE.fullmatch(ln):
             continue  # the last four are exact shapes of ids, counts and closed words: no repository text can ride in them
         elif not _SHAPE.match(ln):
             raise Refuse("unsafe-text")
@@ -752,11 +753,13 @@ def build(run: str) -> dict:
     old = gh.prior_state
     skip = posted - old["fixed"]  # an id found fixed earlier that is back in this run is new again
     complete = (doc["mode"] == "parallel" and not any(doc.get(k) for k in ("rejected", "rejected_batches", "no_verdict", "lost"))
-                and all(v == "complete" for n, v in doc["lanes"].items() if n.split("@")[0] in ("defects", "standards", "spec"))
+                and not doc["coverage"]["claimed"]
                 and not any(s.get("what") in ("defects", "standards") or (s.get("what") == "spec" and s.get("why") != "no spec")
                             for s in doc["skipped"]))  # else absence proves nothing; "no spec" is the usual case and blocks nothing
+    rows = doc["findings"] + doc["unverifiable"] + doc["dropped_findings"]
+    seen = {i["id"] for i in doc["unverifiable"] + doc["dropped_findings"]} | {m["id"] for r in rows for m in r.get("merged_from", [])}
     d = prior.derive(old, {f["id"]: f["path"] for f in doc["findings"]}, set(doc["inspected"]["files"]), complete,
-                     {i["id"] for i in doc["unverifiable"]}, _changed(run, old["last_head"], head), "nit" in doc)
+                     seen, _changed(run, old["last_head"], head), "nit" in doc)
     fresh = [f for f in doc["findings"] if f["id"] not in skip]
     if not fresh and not (d["fixed"] or d["outdated"]):  # a body-only status review is allowed when a prior state changed
         raise Refuse("already-posted" if doc["findings"] or old["fixed"] or old["outdated"] else "nothing-to-post")
@@ -787,7 +790,7 @@ def build(run: str) -> dict:
                "number": info["number"], "url": info["url"], "head_sha": head,
                "body": _body(doc["verdict"], fresh, entries, n_unverifiable, head, doc["inspected"]["areas"],
                              prior.review_mark(head, d["fixed_out"], d["outdated_out"]),
-                             tuple(x for x in (prior.render(d), "**Not run:** " + ", ".join(doc["not_run"]) if doc["not_run"] else None,
+                             tuple(x for x in (prior.render(d), CLAIMED if doc["coverage"]["claimed"] else None, "**Not run:** " + ", ".join(doc["not_run"]) if doc["not_run"] else None,
                                                _basis(doc["basis"])) if x)),
                "comments": comments,
                "in_body": in_body, "unverifiable": n_unverifiable, "scan": scan,

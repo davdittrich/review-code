@@ -242,6 +242,48 @@ class Rereview(tp.Base):
         self.assertEqual((rc, sub["reason"]), (1, "already-posted"), out)
         self.assertEqual(len(self.fake.writes()), n)
 
+    def test_claimed_coverage_marks_nothing_fixed(self):  # F7
+        self.run1()
+        self.post()
+        self.rebase()
+        self.proven = False
+        self.run2([self.cand("src/calc.py", 33, tp.row(33)), self.cand("src/calc.py", 36, "w036 = 36")], {33: (33, tp.row(33)), 36: (36, "w036 = 36")})
+        rc, out, st = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Coverage claimed, not verified", self.body())
+        self.assertIn(", 1 unknown\n", self.body())
+        self.assertNotIn("fixed", self.body())  # not in the review marker either
+
+    def test_a_finding_this_run_refuted_is_unknown_not_fixed(self):
+        self.run1()
+        self.post()
+        self.rebase()
+        self.run2([self.cand("src/util.py", 5, "u05 = 50"), self.cand("src/calc.py", 33, tp.row(33)), self.cand("src/calc.py", 36, "w036 = 36")],
+                  {5: (5, tp.row(5)), 33: (33, tp.row(33)), 36: (36, "w036 = 36")})
+        path, i = os.path.join(self.run_dir, "verdicts.json"), self.ids[("src/util.py", 5, "bug")]
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        (doc.get("verdicts") or doc)[i]["verdict"] = "refuted"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        rc, out, st = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.body(), r"\*\*Prior:\*\* .*\b1 unknown")
+        self.assertNotRegex(self.body(), r"fixed \([^)]*" + i)
+
+    def test_a_finding_merged_into_an_unverifiable_one_is_unknown(self):  # CR-3
+        self.run1()
+        self.post()
+        self.rebase()
+        i = self.ids[("src/util.py", 5, "bug")]
+        again = self.cand("src/util.py", 5, "u05 = 50")
+        worse = dict(self.cand("src/util.py", 5, "u05"), severity="blocking", title="worse")
+        self.ingest([again, worse], {5: (5, tp.row(5))}, unverifiable=(5,))
+        self.fake.reviews, self.fake.next_id = self.keep.reviews, self.keep.next_id
+        rc, out, st = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertNotRegex(self.body(), r"fixed \([^)]*" + i)
+
     def test_a_fixed_finding_that_comes_back_is_posted_again(self):
         self.run1()
         self.post()
@@ -300,7 +342,7 @@ class Rereview(tp.Base):
         self.assertEqual((rc, st["inline"], st["skipped"]), (0, 3, 0), out)
         self.assertNotIn("**Prior:**", self.body())
 
-    def test_incomplete_run_proves_nothing(self):
+    def test_incomplete_run_builds_no_post(self):
         self.run1()
         self.post()
         self.rebase()
@@ -313,7 +355,7 @@ class Rereview(tp.Base):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(cand, fh)
         rc, out, st = self.build()
-        self.assertEqual((rc, st["reason"]), (1, "already-posted"), out)  # nothing fixed, so nothing new to say
+        self.assertEqual((rc, st["reason"]), (1, "coverage-incomplete"), out)
 
 
 class NotRun(unittest.TestCase):
