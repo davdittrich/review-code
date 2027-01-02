@@ -610,7 +610,9 @@ def _settle(run: str, tj: dict, st: dict, cur: dict, status: str):
         now = _read(real)
     except OSError:
         now = None
-    unseen = now != pre and path not in [p for _, p in changes]  # back at HEAD, or an edit git does not see
+    # back at HEAD, or an edit git does not see; `git diff` compares content, older gits' `status` lists any other size
+    unseen = now != pre and path not in bad and not target.git_bytes(
+        ["--literal-pathspecs", "diff", "--name-only", "--no-ext-diff", "--", path], repo)
     if unseen and path in st["accepted"]:  # back at HEAD: an earlier accepted fix of this file is gone
         bad.append(path)
     if status == "declined" and now != pre and path not in bad:
