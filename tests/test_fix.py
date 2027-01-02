@@ -34,6 +34,12 @@ CAND = {"path": "src/calc.py", "line": 5, "severity": "required", "category": "b
 CITE = {"path": "src/calc.py", "line": 5, "quote": QUOTE}
 
 
+def keep_handlers(case):
+    """target.stop ignores every stop signal; put all of them back after the test."""
+    for s in target.STOPS:
+        case.addCleanup(signal.signal, s, signal.getsignal(s))
+
+
 class Base(gitfix.FeatureRepo):
     base_files, feat_files = BASE, {"src/calc.py": FEAT}
 
@@ -840,17 +846,14 @@ class Units(unittest.TestCase):
         self.assertLessEqual(fix.TIMEOUT + 60, int(ms) // 1000)  # 60 s for the group kill, restore and sweep
 
     def test_first_signal_ignores_the_rest(self):
-        names = [n for n in ("SIGTERM", "SIGHUP") if getattr(signal, n, None)]
-        old = {n: signal.getsignal(getattr(signal, n)) for n in names}
-        for n, h in old.items():
-            self.addCleanup(signal.signal, getattr(signal, n), h)
-        for n in names:
-            signal.signal(getattr(signal, n), target.stop)
+        keep_handlers(self)
+        for s in target.STOPS:
+            signal.signal(s, target.stop)
         with self.assertRaises(SystemExit) as cm:
             target.stop(signal.SIGTERM, None)
         self.assertEqual(cm.exception.code, 143)
-        for n in names:  # a second signal during the restore must not unwind it
-            self.assertEqual(signal.getsignal(getattr(signal, n)), signal.SIG_IGN, n)
+        for s in target.STOPS:  # a second signal during the restore must not unwind it
+            self.assertEqual(signal.getsignal(s), signal.SIG_IGN, s)
 
     def test_py39_grammar(self):
         with open(os.path.join(SCRIPTS, "fix.py"), encoding="utf-8") as fh:
@@ -1560,6 +1563,98 @@ class LostFix(Scope):
         self.assertEqual(slurp(self.p("src/calc.py")), kept)
 
 
+class TestsReplaceTheEntry(Scope):  # review-code-4p44.2: the entry's file is the only one under src/
+    base_files, feat_files = dict(BASE), {"src/calc.py": FEAT}
+
+    def replaced(self, body, moved):
+        run, fid, bg = self.started(words=self.probe(body))
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        self.arm()
+        self.violation(run, bg)
+        self.assertFalse(os.path.islink(self.p("src")))
+        self.assertEqual(slurp(self.p("src/calc.py")), FEAT.encode())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertTrue(os.path.lexists(self.quarantined(run, fid, moved)))
+        self.assertEqual(self.state(run)["untracked"], [])
+
+    def test_the_file_became_a_directory(self):
+        self.replaced("os.unlink('src/calc.py'); os.mkdir('src/calc.py'); open('src/calc.py/inner','w').write('mine')",
+                      "src/calc.py/inner")
+
+    def test_the_file_became_a_directory_with_an_ignored_file(self):
+        with open(self.p(".git/info/exclude"), "a") as fh:
+            fh.write("*.log\n")
+        self.replaced("os.unlink('src/calc.py'); os.mkdir('src/calc.py'); open('src/calc.py/a.log','w').write('mine')",
+                      "src/calc.py/a.log")
+
+    def test_a_folder_in_another_tracked_files_place_is_kept_whole(self):
+        with open(self.p(".git/info/exclude"), "a") as fh:
+            fh.write("*.log\n")
+        other = sorted(BASE)[0]
+        run, fid, bg = self.started(words=self.probe(
+            "os.unlink(%r); os.mkdir(%r); open(%r,'w').write('mine')" % (other, other, other + "/a.log")))
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        self.arm()
+        self.finish(run, bg["seal"])
+        self.assertTrue(os.path.isfile(self.p(other)))
+        self.assertTrue(os.path.isfile(self.quarantined(run, fid, other + "/a.log")))
+
+    def test_the_folder_became_a_file(self):
+        self.replaced("import shutil; shutil.rmtree('src'); open('src','w').write('mine')", "src")
+
+    def test_the_folder_became_a_symlink(self):
+        out = os.path.join(self.tmp, "elsewhere")
+        self.replaced("os.rename('src', %r); os.symlink(%r, 'src')" % (out, out), "src.1")
+
+
+class UnseenEdits(Scope):  # review-code-4p44.5: an edit git does not list is no violation
+    def unseen(self, change):
+        run, fid, bg = self.started()
+        change()
+        rc, _, f = self.finish(run, bg["seal"])
+        self.assertEqual((rc, f["status"], f["outcome"]), (0, "ok", "no-change"), f)
+        self.assertEqual(slurp(self.p("src/calc.py")), FEAT.encode())
+        self.assertEqual(self.begin(run)[2], {"status": "done"})
+
+    def test_line_endings_only_under_autocrlf(self):
+        self.git("config", "core.autocrlf", "true")
+        self.unseen(lambda: spit(self.p("src/calc.py"), FEAT.replace("\n", "\r\n").encode()))
+
+    def test_a_skip_worktree_file(self):
+        self.git("update-index", "--skip-worktree", "src/calc.py")
+        self.unseen(lambda: self.edit("src/calc.py", QUOTE, "return a + b"))
+
+
+class GlobNames(Scope):  # review-code-6dul: a file name with [ ] is a name, not a pattern
+    feat_files = {"src/calc.py": FEAT, "pages/d.tsx": "export const d = 1 - 1\n", "pages/[id].tsx": "export const i = 2 - 2\n"}
+
+    def test_restoring_one_keeps_the_fix_in_a_file_the_name_matches_as_a_glob(self):
+        d = two("pages/d.tsx", 1, "export const d = 1 - 1", "export const d = 1 + 1")
+        run, fid, bg = self.started(d, CAND, words=self.probe("open('pages/[id].tsx','w').write('tests wrote this')"))
+        self.assertEqual(bg["path"], "pages/d.tsx")
+        self.edit("pages/d.tsx", "1 - 1", "1 + 1")
+        self.assertEqual(self.finish(run, bg["seal"])[2]["outcome"], "fixed")
+        bg = self.begin(run)[2]
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        self.arm()
+        self.finish(run, bg["seal"])
+        self.assertEqual(slurp(self.p("pages/d.tsx")), b"export const d = 1 + 1\n")
+        self.assertEqual(slurp(self.p("pages/[id].tsx")), b"export const i = 2 - 2\n")
+
+    def test_the_index_restore_leaves_a_glob_match_staged(self):
+        run = self.started()[0]
+        for rel in ("pages/d.tsx", "pages/[id].tsx"):
+            spit(self.p(rel), b"staged\n")
+        self.git("add", "pages")
+        with gitfix.isolated(self.tmp):
+            fix._undo(run, "k", self.repo, {}, [], ["pages/[id].tsx"], [])
+        self.assertEqual(self.git("diff", "--cached", "--name-only").strip(), "pages/d.tsx")
+
+    def test_a_bracket_name_is_a_live_file(self):
+        bg = self.started(two("pages/[id].tsx", 1, "export const i = 2 - 2", "export const i = 2 + 2"))[2]
+        self.assertEqual(bg["path"], "pages/[id].tsx")
+
+
 @unittest.skipIf(os.name == "nt", "POSIX file modes")
 class FileMode(Scope):
     def setUp(self):
@@ -1686,15 +1781,10 @@ class TestRuns(Scope):
         self.assertIn("status `halted`", row)
 
     def test_sigint_handler_is_one_shot(self):  # 02a.20: a second Ctrl-C must not cut the restore short
-        before = signal.getsignal(signal.SIGINT)
-        try:
-            with self.assertRaises(KeyboardInterrupt):
-                target.stop(signal.SIGINT, None)
-            self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
-        finally:
-            signal.signal(signal.SIGINT, before)
-            for name in ("SIGTERM", "SIGHUP"):
-                signal.signal(getattr(signal, name), signal.SIG_DFL)
+        keep_handlers(self)
+        with self.assertRaises(KeyboardInterrupt):
+            target.stop(signal.SIGINT, None)
+        self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
 
     def test_sighup_restores(self):
         self.signalled(signal.SIGHUP)

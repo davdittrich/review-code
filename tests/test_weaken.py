@@ -50,6 +50,14 @@ class Weakened(unittest.TestCase):
             with self.subTest(path=path, now=now):
                 self.assertIn("skip", w(path, pre, now))
 
+    def test_a_property_chain_that_ends_in_a_marker_word_is_ordinary_code(self):  # review-code-4p44.3
+        for s in ("context.params.skip", "context.query.skip", "context.logger.fail(e)", "context.state.todo"):
+            with self.subTest(s):
+                self.assertIsNone(weaken.weakened("a.test.js", b"x\n", ("x = %s\n" % s).encode()))
+        for s in ("test.concurrent.skip", "test.describe.skip", "test.describe.serial.only", "it.only"):
+            with self.subTest(s):
+                self.assertIn("skip", weaken.weakened("a.test.js", b"x\n", ("%s('x')\n" % s).encode()) or "")
+
     def test_expected_failure_todo_and_conditional_skips_are_skip_markers(self):
         for p, a, b in (
                 ("tests/test_a.py", "def t(self):\n    assert 1\n", "@unittest.expectedFailure\ndef t(self):\n    assert 1\n"),

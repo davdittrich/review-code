@@ -157,7 +157,7 @@ def _live(repo: str, path) -> Optional[str]:
     if os.path.realpath(joined) != joined or not os.path.isfile(joined) or os.path.islink(joined):
         return None
     try:
-        listed = target.git_bytes(["ls-files", "-z", "--", norm], repo, check=False)
+        listed = target.git_bytes(["--literal-pathspecs", "ls-files", "-z", "--", norm], repo, check=False)
         return joined if listed == norm.encode("utf-8") + b"\0" else None
     except UnicodeError:
         return None
@@ -245,20 +245,19 @@ def _seal(run: str, fid: str) -> str:
 def _restore(path: str, data: bytes, mode: int) -> None:
     """Put data back byte-exact: temp file in the same directory, then an atomic replace."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    if not os.path.islink(path):  # a directory in the file's place, its files already quarantined: rmdir takes empty ones only
-        for d, _, _ in os.walk(path, topdown=False):
-            os.rmdir(d)
     target.write_atomic(path, data, mode)
 
 
 def _quarantine(run: str, key: str, repo: str, paths: List[str], move: bool) -> List[str]:
     """Keep bytes fix.py is about to overwrite or the fixer left behind: copy (move false) or move (move true)
-    each path into fix/quarantine/<key>/<relpath>, directories 0700. A repeat of one path gets .1, .2 ..."""
+    each path into fix/quarantine/<key>/<relpath>, directories 0700. A repeat of one path gets .1, .2 ... A directory in
+    a file's place always moves, whole: no restore can write there, and git does not list the ignored files in it."""
     top, out = os.path.realpath(repo), []
     for rel in paths:
         src, parts = os.path.join(top, rel), ["quarantine", key] + rel.split("/")
         isdir = os.path.isdir(src) and not os.path.islink(src)
-        if os.path.isabs(rel) or ".." in parts or not os.path.lexists(src) or isdir:
+        if os.path.isabs(rel) or ".." in parts or not os.path.lexists(src) or isdir and os.path.lexists(os.path.join(src, ".git")):
+            # a submodule or a nested repository is no file's replacement: it stays
             continue
         d = _fixdir(run)
         for part in parts[:-1]:
@@ -272,12 +271,17 @@ def _quarantine(run: str, key: str, repo: str, paths: List[str], move: bool) -> 
         while os.path.lexists(dst):
             n += 1
             dst = os.path.join(d, "%s.%d" % (parts[-1], n))
-        if move:
+        if move or isdir:
             shutil.move(src, dst)
         else:
             shutil.copy2(src, dst, follow_symlinks=False)
         out.append(rel)
     return out
+
+
+def _under(p: str, paths: list) -> bool:
+    """p stands where a restore of one of paths writes: inside a directory in its place, or a file for a folder of it."""
+    return any(p.startswith(w + "/") or w.startswith(p + "/") for w in paths)
 
 
 def _undo(run: str, key: str, repo: str, writes: dict, head: List[str], idx: List[str], stray: List[str]) -> None:
@@ -287,13 +291,16 @@ def _undo(run: str, key: str, repo: str, writes: dict, head: List[str], idx: Lis
     top = os.path.realpath(repo)
     env = target.index_env(repo, _fixdir(run)) if idx or head else {}
     _quarantine(run, key, repo, list(writes) + head, False)
+    # a new path in a restore's way goes too, whatever the caller saw: the tests can replace the file or its folder
+    stray = stray + [p for xy, p in _changes(repo) if xy == "??" and p not in stray and _under(p, list(writes) + head)]
     _quarantine(run, key, repo, stray, True)
     for rel, (data, mode) in writes.items():
         _restore(os.path.join(top, rel), data, mode)
     if idx:
-        target.git_bytes(["restore", "--source=HEAD", "--staged", "--"] + idx, repo, env=env)
+        target.git_bytes(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--"] + idx, repo, env=env)
     if head:
-        target.git_bytes(["restore", "--source=HEAD", "--staged", "--worktree", "--"] + head, repo, env=env)
+        target.git_bytes(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"] + head,
+                         repo, env=env)
 
 
 def _names(paths: List[str]) -> str:
@@ -384,18 +391,18 @@ def _sweep(run: str, tj: dict, st: dict, key: str, entry: Optional[Tuple[str, by
         return moved
     changes = _changes(repo)
     lost, head, new = _drift(top, st, changes, entry[0] if entry else "")
-    # a test's new path where a restore writes (a directory for a file, or a file for a directory): it goes with the restore
-    stray = [p for p in new if any(p.startswith(h + "/") or h.startswith(p + "/") for h in lost + head)]
-    st["untracked"] += [p for p in new if p not in stray]
+    # a path in a restore's way goes to the quarantine (_undo), so it is not a file the tests leave behind
+    st["untracked"] += [p for p in new if not _under(p, lost + head + ([entry[0]] if entry else []))]
     # the entry staged by the tests: its bytes are judged below, its index goes back now
     staged = sorted({p for xy, p in changes if xy[0] not in " ?" and (p in lost or entry and p == entry[0])})
     side = lost + head + [p for p in staged if p not in lost]
     if side:
-        _undo(run, key, repo, {p: _post(run, st["accepted"][p]) for p in lost}, head, staged, stray)
+        _undo(run, key, repo, {p: _post(run, st["accepted"][p]) for p in lost}, head, staged, [])
         st["side_effects"] += [x for x in side if x not in st["side_effects"]]
     if entry:
-        try:
-            now = _read(os.path.join(top, entry[0]))
+        real = os.path.join(top, entry[0])
+        try:  # through a symlinked folder the same bytes can still be read: that is not the file any more
+            now = None if _mode(real) is None else _read(real)
         except OSError:
             now = None
         if now != entry[1]:
@@ -603,7 +610,8 @@ def _settle(run: str, tj: dict, st: dict, cur: dict, status: str):
         now = _read(real)
     except OSError:
         now = None
-    if now != pre and path not in [p for _, p in changes]:  # back at HEAD: an earlier accepted fix of this file is gone
+    unseen = now != pre and path not in [p for _, p in changes]  # back at HEAD, or an edit git does not see
+    if unseen and path in st["accepted"]:  # back at HEAD: an earlier accepted fix of this file is gone
         bad.append(path)
     if status == "declined" and now != pre and path not in bad:
         bad.append(path)
@@ -614,7 +622,9 @@ def _settle(run: str, tj: dict, st: dict, cur: dict, status: str):
         return "reverted-violation", _names(bad), None
     if status == "declined":
         return "declined", None, None
-    if now == pre:
+    if unseen:  # line endings under autocrlf, a skip-worktree file: nothing to test or keep
+        _undo(run, fid, repo, entry, [], [], [])
+    if now == pre or unseen:
         return "no-change", None, None
     n = _changed_lines(pre, now)
     if n > MAX_CHANGED:
