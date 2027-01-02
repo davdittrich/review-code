@@ -59,6 +59,18 @@ class Sweep(Base):
         self.assertNotIn("same_class", u)
 
 
+class SweepHidden(Base):
+    """gh#118: git grep reads files as written, so a hit in a prose file shows the quoted text only."""
+    base_files, feat_files = dict(BASE2, **{"n.md": "x return a - b <!-- INJECT -->\n"}), {"src/calc.py": FEAT2}
+
+    def test_a_hit_in_a_prose_file_shows_no_hidden_text(self):
+        write_plan(self.run_dir, sweep=True)
+        self.ingest(cand(Q_ADD, 8), {"inspected": ["src/calc.py"]})
+        self.verdicts(verdict((Q_ADD, 8)))
+        (f,) = self.doc()["findings"]
+        self.assertEqual(f["same_class"], [{"path": "n.md", "line": 1, "text": Q_ADD}])
+
+
 class GrepHits(unittest.TestCase):
     def test_parses_nul_output_and_stops_at_a_torn_record(self):  # review-code-cp5i.25
         raw = b"T:a.py\x003\x00x = 1\nT:b/c.py\x0012\x00y\nT:torn\x00"

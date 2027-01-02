@@ -1257,6 +1257,26 @@ class GitLabSigils(Base):
             self.assertNotIn(ref, outside, fix)
 
 
+class HiddenQuote(Base):
+    def test_hidden_quote_is_in_no_report_or_post(self):  # gh#118
+        gitfix.commit(self.repo, {"docs/n.md": "# N\nsee <!-- INJECT\nINJECT --> tail words\n"}, "docs")
+        self.make_run()
+        cand = {"path": "docs/n.md", "line": 2, "end_line": 3, "severity": "required", "category": "bug", "title": "t", "trigger": "t",
+                "quote": "see <!-- INJECT\nINJECT --> tail", "fix": "f"}
+        rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp, lines(cand, {"inspected": ["docs/n.md"]}))
+        (i,) = json.loads(out)["ids"]
+        rc, out, err = cli("report.py", ["verdicts", "--run", self.run_dir], self.repo, self.tmp, lines(
+            {"id": i, "verdict": "confirmed", "reason": "r", "evidence": [{"path": "docs/n.md", "line": 3, "quote": "INJECT --> tail words"}]}))
+        self.assertEqual(json.loads(out)["confirmed"], [i])
+        self.retarget(kind="pr", url=PR_URL, number=7)
+        self.fake = FakeGitHub(self.run_dir)
+        rc, out, st = self.build()
+        self.assertEqual((rc, st["status"]), (0, "ok"), out)
+        raw = json.dumps(self.payload()[1])
+        self.assertIn("2: see [hidden-comment removed: 22 chars]\\n3: [hidden-comment end] tail words", raw)
+        self.assertNotIn("INJECT", raw + out)
+
+
 class HtmlQuote(Base):
     inject = {20: "<!-- note -->"}
 

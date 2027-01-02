@@ -103,6 +103,7 @@ if sys.version_info < (3, 9):
     print('{"reason": "python-too-old", "status": "refuse"}')
     sys.exit(1)
 
+import bisect
 import collections
 import contextlib
 import hashlib
@@ -186,6 +187,7 @@ REASONS = {
     "line-out-of-range": "cite a line range inside the file",
     "unreadable": "cite a file that is readable text",
     "quote-not-at-line": "quote text that the file holds at the cited line",
+    "line-removed-as-hidden": "the quote holds text that no reader of the rendered file sees (a comment, alt text or a hidden element): quote only visible text of the line, and repeat no word of the hidden text in title, trigger or fix",
     "rule-malformed": "state the rule in at least 3 words, at most 500 characters",
     "rule-source-unknown": "name a conventions/ file as rule_source",
     "rule-not-in-conventions": "quote the rule as the conventions file words it",
@@ -320,7 +322,8 @@ class _Pinned:
     """The pinned tree's regular files that one ingest, verdicts or post call names (gh#50): `files` from one `ls-tree`
     of exactly those paths, `rows` {path: lines, or None when unreadable} of the `cited` ones from one `cat-file --batch`,
     each cited blob read once by id. Rows hold the text ledger._scan makes (escaped, prose stripped), so a cite matches
-    what the lanes were shown and post.py never renders a raw invisible character. The `records` (the copy guard's decision
+    what the lanes were shown and post.py never renders a raw invisible character. A file with removed text is also held as
+    written (`under`): lanes read it so in place, and a correct quote may touch a removed span (gh#118). The `records` (the copy guard's decision
     records, in order) are not held: their blobs, one per listed path, follow the cited ones in the same cat-file, left
     unread until records() takes them one at a time (review-code-n4lk.2)."""
 
@@ -329,6 +332,7 @@ class _Pinned:
         self.top, self.files, self.rows = tj["repo"], set(), {}
         self.tree, self._every = tj.get("pinned_tree"), None
         self._sized, self._recs, self._pending = {}, [], None
+        self._raw = {}  # path -> its text as written, then what under() made of it
         if not self.tree:  # a run from before the pin (14-day retention) has nothing to judge a cite against
             raise target.Refuse("no-pin", "target.json has no pinned_tree: the run predates the pin, so review again")
         want = sorted({p for p in map(_norm, paths) if p})
@@ -346,7 +350,10 @@ class _Pinned:
         for f, data in itertools.islice(stream, len(uniq)):
             t = self._read(f, data)
             for p in need.get(f[0].decode(), ()) if t is not None else ():
-                self.rows[p] = _lines(ledger._scan(p, t)[0])
+                shown, _, spans = ledger._scan(p, t)
+                self.rows[p] = _lines(shown)
+                if any(not h.get("kept") for h in spans):
+                    self._raw[p] = t
         if self._recs:
             self._pending = stream
         else:
@@ -377,6 +384,28 @@ class _Pinned:
         for _ in stream:
             pass
 
+
+    def under(self, p):
+        """(rows as written, {row: [(start, end, span number)]} of the removed columns, [the words of each removed span that the
+        shown file does not hold]) of a cited file, or None when nothing was removed from it."""
+        got = self._raw.get(p)
+        if not isinstance(got, str):
+            return got
+        rows, hid, words, row, base = got.split("\n"), {}, [], 0, 0  # base: the offset of `row`
+        seen = _said(" ".join(self.rows[p]))
+        for h in sanitize.spans(got):
+            if h.kept:
+                continue
+            while base + len(rows[row]) < h.start:
+                base, row = base + len(rows[row]) + 1, row + 1
+            while True:
+                hid.setdefault(row, []).append((max(h.start - base, 0), min(h.end - base, len(rows[row])), len(words)))
+                if base + len(rows[row]) >= h.end:
+                    break
+                base, row = base + len(rows[row]) + 1, row + 1
+            words.append(_said(got[h.start:h.end]) - seen)
+        self._raw[p] = rows, hid, words
+        return self._raw[p]
 
     def every(self):
         """[(path, size, blob id)] of every regular file of the pinned tree: one `ls-tree -r -l`, run once per call and only
@@ -421,6 +450,65 @@ def _cite(pin, path, line, end, quote):
     got = rows[line - 1:end]
     ok = isinstance(quote, str) and _ws(quote) and _ws(quote) in _ws(" ".join(got))
     return (got, None) if ok else (None, "quote-not-at-line")
+
+
+def _said(text):
+    """The words of 3 characters or more in `text`; shorter ones prove no copy."""
+    return set(re.findall(r"\w{3,}", text.casefold()))
+
+
+_VISIBLE = re.compile("[^\0 ]")  # in the dimmed text of _as_written
+
+
+def _as_written(under, lo, hi):
+    """(the rows lo to hi of a file as written, escaped as a quote is, and the same with each removed character as NUL), one
+    string per row. No text holds a NUL, and blanks stay, so both fold to strings of one length."""
+    rows, hid, _ = under
+    raw, dark = [], []
+    for n in range(lo, hi):
+        at, a, b = 0, [], []
+        for start, end, _ in hid.get(n, ()):  # no escape run crosses the edge of a span, so the parts escape alone
+            open_, gone = _esc(rows[n][at:start]), _esc(rows[n][start:end])
+            a += [open_, gone]
+            b += [open_, re.sub(r"\S", "\0", gone)]
+            at = end
+        raw.append("".join(a) + _esc(rows[n][at:]))
+        dark.append("".join(b) + _esc(rows[n][at:]))
+    return raw, dark
+
+
+def _holds_hidden(pin, o):
+    """True when o (a candidate or a cite) quotes text that its file holds only as written: the quote touches removed text, so
+    no kept line may repeat it."""
+    p = _norm(o.get("path"))
+    q, under = _ws(_esc(o["quote"])) if isinstance(o.get("quote"), str) else "", pin.under(p)
+    return bool(q and under and q not in _ws(" ".join(pin.rows[p])) and q in _ws(" ".join(_as_written(under, 0, len(under[0]))[0])))
+
+
+def _unhide(pin, path, line, end, quote, said):
+    """For a quote that the shown rows lack: (the shown rows it lies on, None) when the cited rows as written hold it and part of
+    it is visible; (None, "line-removed-as-hidden") when none is, when `said` (the finding's other texts) repeats a word of a
+    removed span on those rows, or when only other rows hold it; None when the file as written lacks it too."""
+    p, q = _norm(path), _ws(quote) if isinstance(quote, str) else ""
+    under = pin.under(p)
+    if not q or not under:
+        return None
+    if _int(line) and _int(end) and 1 <= line <= end <= len(pin.rows[p]):
+        raw, dark = _as_written(under, line - 1, end)
+        text, dim = _ws(" ".join(raw)), _ws(" ".join(dark))
+        at = text.find(q)
+        if at >= 0:
+            seen = _VISIBLE.search(dim, at)
+            while at >= 0 and seen and seen.start() >= at + len(q):  # all of this place is hidden: on to one that is not
+                at = text.find(q, seen.start() - len(q) + 1)
+                seen = _VISIBLE.search(dim, max(at, 0))
+            words = set().union(*(under[2][k] for n in range(line - 1, end) for _, _, k in under[1].get(n, ())))
+            if at < 0 or not seen or words & _said(said):
+                return None, "line-removed-as-hidden"
+            starts = list(itertools.accumulate([0] + [len(_ws(x)) + 1 if x.strip() else 0 for x in raw[:-1]]))
+            lo, hi = (bisect.bisect_right(starts, x) for x in (at, at + len(q) - 1))  # the rows of its first and last character
+            return "\n".join(pin.rows[p][line - 2 + lo:line - 1 + hi]), None
+    return (None, "line-removed-as-hidden") if _holds_hidden(pin, {"path": path, "quote": quote}) else None
 
 
 def _from_checkout(pin, path, quote):
@@ -1058,6 +1146,15 @@ def _candidate(o, pin, lane, base, ctx=None, nit_mode=False):
         if moved:
             c["line"], c["end_line"] = moved
             c["rows"], why = _cite(pin, c["path"], c["line"], c["end_line"], c["quote"])
+    if c["rows"] is None and why in ("quote-not-at-line", "line-out-of-range") and lane != "sota":
+        for q in filter(None, (c["quote"], alt)):
+            got = _unhide(pin, c["path"], c["line"], end, q, "\n".join((c["title"], c["trigger"], fix)))
+            if got and got[1]:
+                return None, got[1]
+            if got:
+                c["quote"] = got[0]
+                c["rows"], why = _cite(pin, c["path"], c["line"], end, c["quote"])
+                break
     if c["rows"] is None:
         return None, "quote-from-checkout" if why != "unreadable" and _from_checkout(pin, c["path"], c["quote"]) else why
     if c["category"] == "convention":
@@ -1167,7 +1264,8 @@ def _grep_hits(raw, pre):
 
 def _sweep(tj, findings, added):
     """gh#86: add same_class (at most SWEEP_CAP {path, line, text} outside the diff, sorted) and same_class_omitted to each
-    finding whose first quoted line occurs elsewhere in the pinned tree. Deterministic git grep, no LLM; verdict untouched."""
+    finding whose first quoted line occurs elsewhere in the pinned tree. A hit in a prose file shows the quote only: git grep
+    reads the file as written, and the rest of its line may be hidden. Deterministic git grep, no LLM; verdict untouched."""
     seen = {}
     for f in findings:
         q = next((x.strip() for x in f["quote"].split("\n") if x.strip()), "")
@@ -1180,7 +1278,7 @@ def _sweep(tj, findings, added):
         hits = sorted(h for h in seen[q] if h[1] not in added.get(h[0], ()) and not (
             h[0] == f["path"] and f["line"] <= h[1] <= f["end_line"]))
         if hits:
-            f["same_class"] = [{"path": p, "line": n, "text": _esc(t[:SWEEP_TEXT])} for p, n, t in hits[:SWEEP_CAP]]
+            f["same_class"] = [{"path": p, "line": n, "text": q[:SWEEP_TEXT] if sanitize.is_prose_file(p) else _esc(t[:SWEEP_TEXT])} for p, n, t in hits[:SWEEP_CAP]]
             f["same_class_omitted"] = len(hits) - len(f["same_class"])
 
 
@@ -1595,7 +1693,7 @@ def _read_lane(text, lane, run, shard=None):
         if c is None or same in kept:
             if c is None:
                 invalid += 1
-                rejected.append((why or check, ln, n, spec_lane))
+                rejected.append((why or check, ln, n, spec_lane or check == "line-removed-as-hidden" or bool(o) and _holds_hidden(pin, o)))
                 disp.append(_disp(n, _lost_id(ln, lane), "rejected", why or check))
             else:  # a duplicate loses nothing: no rejected row, so it is not counted invalid
                 disp.append(_disp(n, c["id"], "rejected", "duplicate"))
@@ -1627,7 +1725,8 @@ def _reject(run, name, rows):
     """<run>/rejected/<name>.txt holds one `reason line` row per rejected wire line, replaced whole by a re-ingest of
     the same lane or batch and removed when none is left. Rows are (reason, line, n, red): n is the line's position among
     the reply's wire lines (`dispositions[].index`, prose not counted). A red row (the spec axis: a line that may hold
-    spec text, CTX-03) keeps `index <n>` in place of the line, as does every row of a wire line that has a red row."""
+    spec text, CTX-03; a line that quotes text removed as hidden, gh#118) keeps `index <n>` in place of the line, as does
+    every row of a wire line that has a red row."""
     d, path = os.path.join(run, "rejected"), os.path.join(run, "rejected", name + ".txt")
     if rows:
         os.makedirs(d, mode=0o700, exist_ok=True)
@@ -1840,7 +1939,8 @@ def _one(parsed, allowed, cand_ids, pin, spec, copied, got, paths):
         raw, o = o, o and {k: o.get(k) for k in VERDICT_KEYS}  # raw: a line is stored as sent, so every string of it is checked
         if o is None or not isinstance(o.get("id"), str) or o.get("verdict") not in VERDICTS:
             why = _syntax(ln) if o is None else "bad-type"
-            bad.append((why, ln, n, _spec_line(o)))
+            ev = o.get("evidence") if o else None
+            bad.append((why, ln, n, _spec_line(o) or any(isinstance(e, dict) and _holds_hidden(pin, e) for e in (ev if isinstance(ev, list) else []))))
             disp.append(_disp(n, _did(o and o.get("id")), "rejected", why))
             continue
         if allowed is not None and o["id"] not in allowed:
@@ -1854,8 +1954,17 @@ def _one(parsed, allowed, cand_ids, pin, spec, copied, got, paths):
         ev = [dict(e, quote=_esc(e["quote"])) if isinstance(e, dict) and "quote" in e else e for e in ev] if isinstance(ev, list) else ev
         rows = {id(e): _cited(pin, e.get("path"), e.get("line"), e.get("line"), e.get("quote"))
                 for e in (ev if isinstance(ev, list) else []) if isinstance(e, dict)}
+        reason, hidden = o.get("reason"), False
+        for e in ev if isinstance(ev, list) else []:
+            if isinstance(e, dict) and rows[id(e)] is None:
+                shown, why = _unhide(pin, e.get("path"), e.get("line"), e.get("line"), e.get("quote"),
+                                     reason if isinstance(reason, str) else "") or (None, None)
+                hidden = hidden or why is not None
+                if shown is not None:
+                    e["quote"], rows[id(e)] = shown, _cited(pin, e["path"], e["line"], e["line"], shown)
         cites = [e for e in (ev if isinstance(ev, list) else []) if isinstance(e, dict) and rows[id(e)] is not None]
-        reason = o.get("reason")
+        if hidden:  # the reason explains a cite of hidden text, and the report prints it
+            reason = "line-removed-as-hidden"
         pairs = [(e["path"], rows[id(e)]) for e in cites]  # every validated cite exempts its own quote, dropped below or not (review-code-j959)
         # dc5: a repaired line carries no cite out of its candidate's file, nor out of a cite file holding a verdict-key token
         kept = [] if fix and _hostile(pin, paths[o["id"]], _VTOKEN) else [e for e in cites if not (fix and _hostile(pin, e["path"], _VTOKEN))]
@@ -1882,7 +1991,7 @@ def _one(parsed, allowed, cand_ids, pin, spec, copied, got, paths):
             if fix:  # a repaired line never refutes: text read from a quote must not drop a finding
                 kind, down = "unverifiable", "repaired"
             elif allowed is not None and not cites:
-                kind, down = "unverifiable", "quote-from-checkout" if any(isinstance(e, dict) and _from_checkout(
+                kind, down = "unverifiable", "line-removed-as-hidden" if hidden else "quote-from-checkout" if any(isinstance(e, dict) and _from_checkout(
                     pin, e.get("path"), e.get("quote")) for e in (ev if isinstance(ev, list) else [])) else "no-cite"
         elif dropped:  # a confirmed or unverifiable verdict keeps its kind; the reason shows why cites are missing
             down = "cites-dropped-wire-token"

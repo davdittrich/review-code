@@ -115,9 +115,9 @@ class Invisible(tr.Base):
         with open(os.path.join(self.run_dir, "verdicts.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)[i]["cites"], [{"path": "pkg/zw.py", "line": 1, "quote": "x = 1<U+200B>"}])
 
-    def test_a_quote_of_hidden_prose_is_not_at_the_line_not_from_the_checkout(self):
+    def test_a_quote_of_hidden_prose_is_removed_as_hidden_not_from_the_checkout(self):
         out = self.ingest(dict(tr.CAND, path="docs/note.md", line=2, quote="hidden note"))
-        self.assertEqual(reasons(out), [("rejected", "quote-not-at-line")])
+        self.assertEqual(reasons(out), [("rejected", "line-removed-as-hidden")])
 
 
 class MissingSymbol(tr.Base):
@@ -353,6 +353,101 @@ class ProcessCount(tr.Base):
         for argv in (a, b):
             self.assertEqual(sum(1 for x in argv if "ls-tree" in x), 1)
             self.assertEqual(sum(1 for x in argv if "cat-file" in x and "--batch" in x), 1)
+
+
+class HiddenQuotes(tr.Base):
+    """gh#118: a correct quote is not refused because of stripping, and no hidden text leaves through a finding."""
+    pin_args = ["--repo"]
+    base_files = dict(tr.BASE, **{"docs/n.md": "# Notes\n\nRun `<text: a, b hidden>` or <file hidden> first\n\nREQ-9 must hold\n"
+                                  "see <!-- INJECT payloadword\nmore INJECT --> tail words\n<div hidden>INJECT\u200b ONLY</div>\n"
+                                  "left ![ALTINJECT](u.png) right\n"})
+    N = {"path": "docs/n.md"}
+
+    def everything(self):
+        """Every report format, stdout of status and every file of the run that a reader or an agent is given, in one string."""
+        out = [self.rep("render", extra=["--format", f])[1] for f in ("text", "json", "sarif")] + [self.rep("status")[1]]
+        for d, _, names in os.walk(self.run_dir):
+            for n in names:
+                if "replies" not in d:  # the agent's own words, stored to be judged again
+                    with open(os.path.join(d, n), encoding="utf-8") as fh:
+                        out.append(fh.read())
+        return "\n".join(out)
+
+    def one(self, line, quote, end=None, **kw):
+        cand = dict(tr.CAND, **self.N, **dict({"line": line, "quote": quote, "fix": ""}, **kw))
+        out = self.ingest(dict(cand, **({"end_line": end} if end else {})), {"inspected": ["docs/n.md"]})
+        if out["ids"]:
+            with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
+                (c,) = json.load(fh)["candidates"]
+            return out, c
+        return out, None
+
+    def test_quote_below_placeholder_is_accepted(self):
+        out, c = self.one(5, "REQ-9 must hold")
+        self.assertEqual((reasons(out)[0], c["quote"]), (("accepted", None), "REQ-9 must hold"))
+        with open(os.path.join(self.run_dir, "inputs", "spec.md"), encoding="utf-8") as fh:
+            self.assertIn("REQ-9 must hold", fh.read())
+        self.assertEqual(reasons(self.one(3, "Run `<text: a, b hidden>` or <file hidden> first")[0])[0], ("accepted", None))
+
+    def test_quote_beside_removed_span_is_stored_stripped(self):
+        for line, end, quote, want in (
+                (6, None, "see <!-- INJECT payloadword", "see [hidden-comment removed: 39 chars]"),
+                (7, None, "INJECT --> tail words", "[hidden-comment end] tail words"),
+                (6, 8, "INJECT -->\ntail words", "[hidden-comment end] tail words"),
+                (6, 7, "payloadword\nmore INJECT --> tail", "see [hidden-comment removed: 39 chars]\n[hidden-comment end] tail words"),
+                (9, None, "![ALTINJECT](u.png) right", "left ![[hidden-alt-text removed: 9 chars]](u.png) right")):
+            with self.subTest(quote=quote):
+                out, c = self.one(line, quote, end)
+                self.assertEqual((reasons(out)[0], c["quote"], c["line"]), (("accepted", None), want, line))
+                self.assertNotIn("INJECT", self.everything())
+
+    def test_quote_inside_removed_span_is_line_removed_as_hidden(self):
+        for line, quote in ((6, "INJECT payloadword"), (8, "INJECT\u200b ONLY"), (8, "<div hidden>INJECT\u200b ONLY</div>"), (9, "ALTINJECT"),
+                            (5, "INJECT payloadword"), (99, "see <!-- INJECT payloadword")):  # the last two: not at the cited line
+            with self.subTest(line=line, quote=quote):
+                out, c = self.one(line, quote)
+                self.assertEqual((reasons(out)[0], c), (("rejected", "line-removed-as-hidden"), None))
+                with open(os.path.join(self.run_dir, "rejected", "defects.txt"), encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "failed-validation:line-removed-as-hidden index 1\n")
+                self.assertNotIn("INJECT", self.everything())
+        self.assertEqual(reasons(self.one(6, "no such text")[0])[0], ("rejected", "quote-not-at-line"))
+
+    def test_a_finding_that_repeats_hidden_words_beside_its_quote_is_refused(self):
+        for field in ("title", "trigger", "fix"):
+            with self.subTest(field=field):
+                out, _ = self.one(6, "see <!-- INJECT payloadword", **{field: "it says: PayloadWord"})
+                self.assertEqual(reasons(out)[0], ("rejected", "line-removed-as-hidden"))
+                self.assertNotIn("payloadword", self.everything().lower())
+        out, _ = self.one(6, "see <!-- INJECT payloadword", title="must hold more")  # `hold` is visible elsewhere, `more` is not
+        self.assertEqual(reasons(out)[0], ("rejected", "line-removed-as-hidden"))
+
+    def test_a_line_refused_for_another_reason_keeps_no_hidden_quote(self):
+        out, _ = self.one(6, "INJECT payloadword", severity="bogus")
+        self.assertEqual(reasons(out)[0], ("rejected", "bad-type"))
+        self.assertNotIn("INJECT", self.everything())
+
+    def test_hidden_quote_is_in_no_report_or_post(self):  # the posted comment: test_post.HiddenQuote
+        _, c = self.one(6, "see <!-- INJECT payloadword", severity="required")
+        self.verdicts({"id": c["id"], "verdict": "confirmed", "reason": "r", "evidence": [{"path": "docs/n.md", "line": 6, "quote": "see <!-- INJECT payloadword"}]})
+        d = self.doc()
+        (f,) = d["findings"]
+        self.assertEqual((f["quote"], f["evidence"][0]["quote"]), ("see [hidden-comment removed: 39 chars]",) * 2)
+        self.assertNotIn("INJECT", self.everything())
+
+    def test_verifier_quote_uses_the_same_rule(self):
+        _, c = self.one(5, "REQ-9 must hold", severity="required")
+        cite = lambda line, quote: {"path": "docs/n.md", "line": line, "quote": quote}  # noqa: E731
+        for kind, evidence, reason, want in (
+                ("confirmed", [cite(7, "INJECT --> tail")], "r", ("confirmed", None, "r", ["[hidden-comment end] tail words"])),
+                ("refuted", [cite(8, "INJECT\u200b ONLY")], "says INJECT", ("unverifiable", "line-removed-as-hidden", "line-removed-as-hidden", [])),
+                ("refuted", [cite(7, "INJECT --> tail")], "payloadword", ("unverifiable", "line-removed-as-hidden", "line-removed-as-hidden", []))):
+            with self.subTest(kind=kind, evidence=evidence):
+                rc, out = self.rep("verdicts", tr.lines({"id": c["id"], "verdict": kind, "evidence": evidence, "reason": reason}), ["--batch", "1"])
+                self.assertEqual(rc, 0, out)
+                with open(os.path.join(self.run_dir, "verdicts.json"), encoding="utf-8") as fh:
+                    v = json.load(fh)[c["id"]]
+                self.assertEqual((v["verdict"], v.get("downgraded"), v["reason"], [e["quote"] for e in v["cites"]]), want)
+                self.assertNotIn("INJECT", self.everything())
 
 
 if __name__ == "__main__":

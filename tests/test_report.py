@@ -3999,11 +3999,11 @@ class Dispositions(Lanes):
             os.makedirs(os.path.join(run, "conventions"))
             with open(os.path.join(run, "conventions", "c.md"), "w", encoding="utf-8") as fh:
                 fh.write("always name every module in lower case\n")
-            pin = types.SimpleNamespace(files={"a.py", "b.py"}, rows={"a.py": ["x = 1", "y = 2"]}, top=run)
+            pin = types.SimpleNamespace(files={"a.py", "b.py"}, rows={"a.py": ["x = 1", "y = 2"]}, top=run, under=lambda p: None)
             good = dict(CAND, path="a.py", line=1, quote="x = 1")
 
             def normed(size, blob, **kw):  # a pin whose one 'a.py' counts for nit.norm; a valid cite, so norm is reached
-                p = types.SimpleNamespace(files=pin.files, rows=pin.rows, top=run, every=lambda: [("a.py", size, "k")],
+                p = types.SimpleNamespace(files=pin.files, rows=pin.rows, top=run, under=pin.under, every=lambda: [("a.py", size, "k")],
                                           blobs=lambda keys: {"k": blob})
                 c = dict(good, severity="nit", category="norm", **dict(dict(norm_for="FOO", norm_against="x = 1", norm_glob="*.py"), **kw))
                 return report._candidate(c, p, "standards", run, nit_mode=True)
@@ -4030,6 +4030,8 @@ class Dispositions(Lanes):
                 "nit-basis": lambda: report._candidate(dict(good, severity="nit", category="smell"), pin, "standards", run,
                                                        nit_mode=True),
                 "nit-only": lambda: report._candidate(good, pin, "defects", run, nit_mode="only"),
+                "cand-hidden": lambda: report._candidate(dict(good, quote="secret"), types.SimpleNamespace(
+                    files=pin.files, rows=pin.rows, top=run, under=lambda p: (["x = 1 secret", "y = 2"], {0: [(6, 12, 0)]}, [set()])), "defects", run),
                 "norm-malformed": lambda: normed(10, b"", norm_for=""),
                 "norm-quote-mismatch": lambda: normed(10, b"", norm_against="zzz"),
                 "norm-too-large": lambda: normed(9 << 20, b""),
@@ -4042,7 +4044,7 @@ class Dispositions(Lanes):
             for name, why in got.items():
                 self.assertIn(why, report.REASONS, name)
             self.assertEqual(set(got.values()), {  # the table cannot shrink: each reason below is returned by a named row
-                "path-too-long", "path-not-in-tree", "line-out-of-range", "unreadable", "quote-not-at-line", "rule-malformed",
+                "path-too-long", "path-not-in-tree", "line-out-of-range", "unreadable", "quote-not-at-line", "line-removed-as-hidden", "rule-malformed",
                 "rule-source-unknown", "rule-not-in-conventions", "missing-field", "bad-type", "nit-not-enabled", "spec-line-invalid",
                 "nit-basis", "nit-only", "norm-malformed", "norm-quote-mismatch", "norm-too-large", "norm-sample-small",
                 "norm-not-majority"})
