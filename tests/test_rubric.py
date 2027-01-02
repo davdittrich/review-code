@@ -156,7 +156,7 @@ class Ledger(tl.Base):
         ledger.build(self.run_dir, rubrics=[path])
         with open(os.path.join(self.run_dir, "target.json"), encoding="utf-8") as fh:
             tj = json.load(fh)
-        d = plan._build_shard(self.run_dir, tj, 1, ["a.txt"], "unset", [])
+        d = plan._build_shard(self.run_dir, tj, {"id": 1, "files": ["a.txt"]}, "unset", [])
         with open(os.path.join(d, "ledger.json"), encoding="utf-8") as fh:
             e = [c for c in json.load(fh)["conventions"] if c.get("source") == "rubric"]
         self.assertEqual([c["sha256"] for c in e], [hashlib.sha256(RUBRIC.encode()).hexdigest()])

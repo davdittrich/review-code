@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import tempfile
+from typing import NamedTuple, Optional
 
 import coverage
 import hosts
@@ -276,9 +277,16 @@ with no trigger you can name is not sent. The verifier decides whether it stands
 NIT_ONLY = "\nThis run reports nits only (`--nit --lean`): send severity `nit` and no other severity."
 
 
-def _install_packs(run, packs, nit=None, strict=None, scope=None):
+class Modes(NamedTuple):
+    """The mode texts of one plan."""
+    nit: Optional[str] = None
+    strict: Optional[str] = None
+
+
+def _install_packs(run, packs, modes=Modes(), scope=None):
     """Copy packs [(name, files)] and smells.md under run/inputs and list them in the defects and standards inputs;
-    scope, nit and strict are the Scope, Nit mode and Strict mode section text for the standards input (None drops a stale one)."""
+    scope and the modes are the Scope, Nit mode and Strict mode section text for the standards input (None drops a stale one)."""
+    nit, strict = modes
     inp = os.path.join(run, "inputs")
     shutil.rmtree(os.path.join(inp, "packs"), ignore_errors=True)
     for name, _ in packs:
@@ -389,22 +397,23 @@ def _diff_scope(run):
         return SCOPE_DIFF % (json.dumps(path), fh.read().count("\n"))
 
 
-def _build_shard(run, tj, i, files, trust, packs, nit=None, tools=(), strict=None, parts=(), put_scope=None, ranges=None):
-    """<run>/shards/<i>/: target.json for its files, change.diff with their sections and those of no included file, own ledger and tree, the run's trust answer,
+def _build_shard(run, tj, shard, trust, packs, modes=Modes(), tools=(), parts=(), put_scope=None):
+    """<run>/shards/<id>/ for `shard`, its row of plan.json: target.json for its files, change.diff with their sections and those of no included file, own ledger and tree, the run's trust answer,
     and the global packs that match its files. `put_scope` writes the scope.txt of a path or repo shard and returns its `## Scope` text (None
-    for a diff); `ranges` is that of the shard in plan.json."""
-    d = os.path.join(run, "shards", str(i))
+    for a diff)."""
+    files, ranges = shard["files"], shard.get("ranges")
+    d = os.path.join(run, "shards", str(shard["id"]))
     os.makedirs(d, mode=0o700)
     own = dict(tj, included=files, run=d, **({"ranges": ranges} if ranges else {}))
     target.write_private(os.path.join(d, "target.json"), json.dumps(own, sort_keys=True, indent=2))
     mine = set(files)
     target.write_private(os.path.join(d, "change.diff"), "".join(t for n, t in parts if n is None or n in mine))
     ledger.copy_rubrics(run, d)  # gh#83: the run's rubric copies and hashes, so a shard's rule check finds them
-    ledger.build(d, nit=bool(nit), spec_text=False)
+    ledger.build(d, nit=bool(modes.nit), spec_text=False)
     if trust in ledger.TRUST_VALUES:
         ledger.trust_set(d, trust)
     ledger.tools_set(d, tools)
-    _install_packs(d, [(n, [f for f in fs if f in mine]) for n, fs in packs if mine & set(fs)], nit, strict, put_scope(d) if put_scope else _diff_scope(d))
+    _install_packs(d, [(n, [f for f in fs if f in mine]) for n, fs in packs if mine & set(fs)], modes, put_scope(d) if put_scope else _diff_scope(d))
     return d
 
 
@@ -688,7 +697,8 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
         os.remove(os.path.join(run, "scope.txt"))
     scope = None if len(groups) > 1 else _diff_scope(run) if not whole else _put_scope(
         run, spool, [x for p in dict.fromkeys(tj["included"]) for x in pieces[p]])
-    _install_packs(run, packs, nit_text, strict_text, scope)
+    modes = Modes(nit_text, strict_text)
+    _install_packs(run, packs, modes, scope)
     shards = []
     if len(groups) > 1:  # one group is the parent run itself
         os.makedirs(os.path.join(run, "shards"), mode=0o700)
@@ -699,8 +709,9 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
                 ranges = {files[0]: mine[0][0]}
             if whole:
                 put_scope = lambda d, mine=mine: _put_scope(d, spool, mine)  # noqa: E731
-            d = _build_shard(run, tj, i, files, ledger.stored_trust(led), packs, nit_text, tools, strict_text, parts, put_scope, ranges)
-            shards.append(dict({"id": i, "run": d, "files": files, "risk": round(risk, 3)}, **({"ranges": ranges} if ranges else {})))
+            shard = dict({"id": i, "files": files, "risk": round(risk, 3)}, **({"ranges": ranges} if ranges else {}))
+            shard["run"] = _build_shard(run, tj, shard, ledger.stored_trust(led), packs, modes, tools, parts, put_scope)
+            shards.append(shard)
     if whole:
         spool.close()
     for lane in lanes:
