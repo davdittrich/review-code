@@ -1,4 +1,4 @@
-"""Turn finder and verifier JSON lines into one schema v1 review document.
+"""Turn finder and verifier JSON lines into one review document (SCHEMA_VERSION).
 
 Wire form: every line is a JSON array of [key, value] pairs, nested objects likewise, so no line holds a brace (Claude
 Code's Bash guard denies a brace then a quote in a here-document). A line with a repeated key, a non-pair element, a
@@ -51,7 +51,7 @@ writes the report to a file and prints it, bounded):
                                    there; longer json or sarif prints one line {status, report, verdict, findings, not_run}
     report.py status   --run DIR   read-only: ids, spec_ids, lane_state, lane_calls and verify_calls (the
                                    calls to start now: start them all, ingest each reply, read status again; verify_calls stays empty while a lane call
-                                   is open), wave_size, blocked (coverage-open|lane-retry-open|null), stalled {lane: {rows, spans}} (the last wave of the lane
+                                   is open), wave_size, blocked (coverage-open|lane-retry-open|null), stalled {lane: {rows, spans, spans_omitted}} (the last wave of the lane
                                    covered nothing at the smallest size, or a scope without rows got no usable reply; the next
                                    call stays in lane_calls), confirmed,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict), hidden_text and hidden_routine as in the ledger's
@@ -71,7 +71,7 @@ Document (json output; no run path, no timestamps, so it is byte-reproducible):
   records; `kept`: the end of the span is not certain, so its text stays readable; `in_diff` and `diff_lines`: lines of change.diff
   (a removed line); `file` names no file but a PR, issue, ticket or commit text when `source` is `text`; `added` (only when above 0) is how many of those
   the change adds. A span's `signal` is `assistant`, `encoded`, `url`, `markup` or `long`; its `provenance` (`added`: it lies on a
-  line the change adds; `touched`: it lies in a file the change touches that has no diff) is separate and never lists it. history_cut (the ledger's capped.history, only when non-empty): what the history caps left out, {hunks, logs, files_omitted, unread: counts, bytes, log_failed: true}. Additive keys keep schema_version 1.
+  line the change adds; `touched`: it lies in a file the change touches that has no diff) is separate and never lists it. history_cut (the ledger's capped.history, only when non-empty): what the history caps left out, {hunks, logs, files_omitted, unread: counts, bytes, log_failed: true}. Additive keys keep the schema_version.
   Item keys (a finding also carries impact, the verifier's reason): id, path, line, end_line, severity (blocking|required|suggestion|nit|noted), category, title, trigger,
   quote, evidence[{path, line, quote}], evidence_class, score, verified, origin (introduced|pre-existing|
   existing), fix, reason, axis (defects|standards|spec), source_lane (the --lane of the ingest, never model output). A file name that holds a hidden character stays raw in findings[].path and evidence[].path (a machine key); the text report and hidden_content show it escaped.
@@ -144,7 +144,7 @@ import target
 
 MAX_HIDDEN = 40
 MAX_AREAS = 20  # areas inspected shown in a PR/MR body and in SARIF; the text report lists all
-SCHEMA_VERSION = 2  # 2: shards.skipped removed (gh#71); an added key keeps the version
+SCHEMA_VERSION = 3  # 2: shards.skipped removed (gh#71); 3: hidden_content_omitted removed (gh#118); an added key keeps the version
 VERIFY_BATCH = 5  # handoffs per verifier call; shortcut: fixed, raise it if verifier replies stay reliable past 5
 CANDIDATE_REQUIRED = ("path", "line", "severity", "category", "title", "trigger", "quote")
 CANDIDATE_OPTIONAL = ("end_line", "fix")
@@ -345,7 +345,7 @@ class _Pinned:
         self.top, self.files, self.rows = tj["repo"], set(), {}
         self.tree, self._every = tj.get("pinned_tree"), None
         self._sized, self._recs, self._pending = {}, [], None
-        self._raw = {}  # path -> its text as written, then what under() made of it
+        self._raw, self._under = {}, {}  # path -> its text as written; path -> what under() made of it
         if not self.tree:  # a run from before the pin (14-day retention) has nothing to judge a cite against
             raise target.Refuse("no-pin", "target.json has no pinned_tree: the run predates the pin, so review again")
         want = sorted({p for p in map(_norm, paths) if p})
@@ -401,9 +401,9 @@ class _Pinned:
     def under(self, p):
         """(rows as written, {row: [(start, end, span number)]} of the removed columns, [the words of each removed span that the
         shown file does not hold]) of a cited file, or None when nothing was removed from it."""
-        got = self._raw.get(p)
-        if not isinstance(got, str):
-            return got
+        if p not in self._raw:
+            return self._under.get(p)
+        got = self._raw.pop(p)
         rows, hid, words, row, base = got.split("\n"), {}, [], 0, 0  # base: the offset of `row`
         seen = _said(" ".join(self.rows[p]))
         for h in sanitize.spans(got):
@@ -417,8 +417,8 @@ class _Pinned:
                     break
                 base, row = base + len(rows[row]) + 1, row + 1
             words.append(_said(got[h.start:h.end]) - seen)
-        self._raw[p] = rows, hid, words
-        return self._raw[p]
+        self._under[p] = rows, hid, words
+        return self._under[p]
 
     def every(self):
         """[(path, size, blob id)] of every regular file of the pinned tree: one `ls-tree -r -l`, run once per call and only
@@ -1363,12 +1363,12 @@ def _short(run, cand):
 
 
 def _stalled(cand, calls):
-    """{lane key: {rows: open row count, spans: [[file, first line, last line], ...]}} of each lane whose last wave covered nothing at the
+    """{lane key: {rows: open row count, spans: [[file, first line, last line], ...], spans_omitted: n}} of each lane whose last wave covered nothing at the
     smallest size, or whose scope has no rows and whose call gave no usable reply. A notice, not an end: `calls` still holds the next
     call of the lane."""
     cover, parts = cand.get("coverage", {}), cand.get("parts", {})
     keys = [(_key(c["lane"], c["shard"]), _key(c["lane"], c["shard"], c["part"])) for c in calls]
-    return {n: {"rows": len(coverage.numbers(cover[n]["open"])), "spans": cover[n]["spans"][:MAX_HIDDEN]}
+    return {n: {"rows": len(coverage.numbers(cover[n]["open"])), "spans": cover[n]["spans"][:MAX_HIDDEN], "spans_omitted": len(cover[n]["spans"][MAX_HIDDEN:])}
             for n, k in keys if (parts[k]["stalled"] if k in parts else n in cover)}
 
 
@@ -1479,9 +1479,7 @@ def status(run):
         ver = {}
     state = cand.get("lane_state", {})
     plan = _plan(run)
-    keeps = plan.get("strict") is True and plan.get("mode") != "serial"  # as _build: --strict drops no refuted finding
-    refuted = [] if keeps else [_dropped_row(c, "refuted: " + ver[c["id"]]["reason"]) for c in cand["candidates"]
-                                if c["category"] != "sota" and ver.get(c["id"], {}).get("verdict") == "refuted"]
+    refuted = [r for r in (_refuted_row(c, ver, plan) for c in cand["candidates"]) if r]
     rej, rejb = _rejected(run)
     cnt = _counts(run)
     repaired = {n: k for n, k in cnt["repaired"].items() if k}
@@ -1594,6 +1592,11 @@ def _plan(run):
         if r.reason == "no-plan":
             return {}
         raise
+
+
+def _strict(plan):
+    """Whether --strict holds. Serial candidates are all self-scored: no verifier, so nothing to lift."""
+    return plan.get("strict") is True and plan.get("mode") != "serial"
 
 
 def _packs(run):
@@ -1795,9 +1798,9 @@ def _reject(run, name, rows):
         os.remove(path)
 
 
-def ingest(run, text, lane="defects", shard=None, agent=None, part=None, reply=True):
+def ingest(run, text, lane="defects", shard=None, agent=None, part=None):
     """Ingest the reply of one lane call under the run lock; the status dict. Without `text` the reply is the agent's capture; with both,
-    `agent` only names the transcript that proves what was read. `reply` false: the call ended without one."""
+    `agent` only names the transcript that proves what was read. With neither, the call ended without a reply."""
     with _locked(run):
         key = _key(lane, shard, part)
         if agent is not None:
@@ -1806,7 +1809,7 @@ def ingest(run, text, lane="defects", shard=None, agent=None, part=None, reply=T
                 text = _take(run, agent, _planned(run).get(_base(key), {}).get("agent"), True)
             elif not any(map(_WIRE.match, text.split("\n"))):  # words of an agent that stopped early are no reply
                 raise _refuse("empty-capture")
-        out = _ingest(run, text if reply else None, lane, shard, part, agent)
+        out = _ingest(run, text, lane, shard, part, agent)
         if agent is not None:
             _consume(run, agent, key)
         return out
@@ -1890,7 +1893,8 @@ def _left(rows, own, asked=()):
 def _seen(run, key, given, agent, new, rows):
     """(proof, rows read, rows claimed) of one reply, whose call was given the row ranges `given`. Without a transcript the names in
     `inspected` count, for the rows of this call; the Spec lane has no such list."""
-    got = coverage.returned(run, key, agent, rows, given if "+" in key else None) if agent else None
+    kind = _planned(run).get(_base(key), {}).get("agent")
+    got = coverage.returned(run, key, agent, kind, rows, given if "+" in key else None) if agent else None
     if got is not None:
         return True, got, []
     if key.startswith("spec"):
@@ -1987,8 +1991,7 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     refs = {sh: _refs(run, sh) for sh in {c.get("shard") for c in queue}}
     diff, root = ledger.difference_path(tj), target.root_of(tj)
     plan = _plan(run)
-    strict = plan.get("strict") is True and plan.get("mode") != "serial"  # serial: nothing to lift, no verifier
-    texts = [_handoff(c, run, nonce, packs, refs, diff, strict, root) for c in queue]
+    texts = [_handoff(c, run, nonce, packs, refs, diff, _strict(plan), root) for c in queue]
     # a lone surrogate (JSON \udcff in a path or text, or a non-UTF-8 run path) cannot be written; refuse before the run changes
     # every stored candidate (a downgraded one included) and every lane's inspected paths: candidates.json would escape them into render
     target.require_utf8(texts + [json.dumps([every, [v["inspected"] for v in lanes.values()]], ensure_ascii=False)],
@@ -2287,6 +2290,12 @@ def _dropped_row(c, reason):
                 **({"merged_from": c["merged_from"]} if c.get("merged_from") else {}))
 
 
+def _refuted_row(c, ver, plan):
+    """The _dropped_row of a finding that its verdict refutes, else None. --strict keeps such a finding as a question (gh#82); SOTA has no verifier."""
+    v = ver.get(c["id"], {})
+    return _dropped_row(c, "refuted: " + v["reason"]) if v.get("verdict") == "refuted" and c["category"] != "sota" and not _strict(plan) else None
+
+
 def _build(run):
     tj, led, cand = (target.load_json(run, n) for n in ("target.json", "ledger.json", "candidates.json"))
     _gate(run, cand)
@@ -2300,14 +2309,15 @@ def _build(run):
     capped = set(cand.get("capped_ids", []))
     plan = _plan(run)
     serial = plan.get("mode") == "serial"
-    strict = plan.get("strict") is True and not serial  # serial candidates are all self-scored: strict has nothing to lift
+    strict = _strict(plan)
     items, listed, dropped = [], [], dict(cand["dropped"], refuted=0, do_not_flag=0)
     for c in cand["candidates"]:
         v = {} if c["category"] == "sota" else ver.get(c["id"], {})
         cites, kind = v.get("cites", []), v.get("verdict")
-        if kind == "refuted" and not strict:  # --strict keeps it as a question (gh#82); serial has no verifier verdicts
+        row = _refuted_row(c, ver, plan)
+        if row:
             dropped["refuted"] += 1
-            listed.append(_dropped_row(c, "refuted: " + v["reason"]))
+            listed.append(row)
             continue
         lifted = False
         if c["category"] == "sota":
@@ -2726,7 +2736,7 @@ def main(argv):
             raise target.Refuse("bad-agent", "--agent is not an agent id")
         text = None if "--no-reply" in opts or agent and "--stdin" not in opts else _capped(sys.stdin.buffer).decode("utf-8", "replace")  # the capture replaces stdin
         shard, batch, part = (int(opts[k]) if k in opts else None for k in ("--shard", "--batch", "--part"))
-        out = ingest(run, text, lane, shard, agent, part, "--no-reply" not in opts) if sub == "ingest" else verdicts(run, text, batch, agent)
+        out = ingest(run, text, lane, shard, agent, part) if sub == "ingest" else verdicts(run, text, batch, agent)
     except target.Refuse as r:
         out, rc = dict({"status": "refuse", "reason": r.reason, "detail": r.detail}, **getattr(r, "more", {})), 1  # as plan.py; json.dumps escapes it
         if r.reason == "no-capture":

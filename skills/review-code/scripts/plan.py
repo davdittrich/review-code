@@ -390,9 +390,9 @@ def _diff_scope(run):
         return SCOPE_DIFF % (json.dumps(path), fh.read().count("\n"))
 
 
-def _build_shard(run, tj, i, files, trust, packs, nit=None, tools=(), strict=None, parts=(), scope=None, ranges=None):
+def _build_shard(run, tj, i, files, trust, packs, nit=None, tools=(), strict=None, parts=(), put_scope=None, ranges=None):
     """<run>/shards/<i>/: target.json for its files, change.diff with their sections and those of no included file, own ledger and tree, the run's trust answer,
-    and the global packs that match its files. `scope` writes the scope.txt of a path or repo shard and returns its `## Scope` text (None
+    and the global packs that match its files. `put_scope` writes the scope.txt of a path or repo shard and returns its `## Scope` text (None
     for a diff); `ranges` is that of the shard in plan.json."""
     d = os.path.join(run, "shards", str(i))
     os.makedirs(d, mode=0o700)
@@ -405,7 +405,7 @@ def _build_shard(run, tj, i, files, trust, packs, nit=None, tools=(), strict=Non
     if trust in ledger.TRUST_VALUES:
         ledger.trust_set(d, trust)
     ledger.tools_set(d, tools)
-    _install_packs(d, [(n, [f for f in fs if f in mine]) for n, fs in packs if mine & set(fs)], nit, strict, scope(d) if scope else _diff_scope(d))
+    _install_packs(d, [(n, [f for f in fs if f in mine]) for n, fs in packs if mine & set(fs)], nit, strict, put_scope(d) if put_scope else _diff_scope(d))
     return d
 
 
@@ -694,13 +694,13 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     if len(groups) > 1:  # one group is the parent run itself
         os.makedirs(os.path.join(run, "shards"), mode=0o700)
         for i, (risk, files) in enumerate(_rank_shards(tj, led, groups, stats), 1):
-            mine, ranges, scope = [x for p in files for x in pieces.get(p, ())], None, None
+            mine, ranges, put_scope = [x for p in files for x in pieces.get(p, ())], None, None
             if whole and files[0] in split:
                 mine = [pieces[files[0]].pop(0)]  # the ranking keeps equal shards in order, so the pieces go out first to last
                 ranges = {files[0]: mine[0][0]}
             if whole:
-                scope = lambda d, mine=mine: _put_scope(d, spool, mine)  # noqa: E731
-            d = _build_shard(run, tj, i, files, ledger.stored_trust(led), packs, nit_text, tools, strict_text, parts, scope, ranges)
+                put_scope = lambda d, mine=mine: _put_scope(d, spool, mine)  # noqa: E731
+            d = _build_shard(run, tj, i, files, ledger.stored_trust(led), packs, nit_text, tools, strict_text, parts, put_scope, ranges)
             shards.append(dict({"id": i, "run": d, "files": files, "risk": round(risk, 3)}, **({"ranges": ranges} if ranges else {})))
     if whole:
         spool.close()

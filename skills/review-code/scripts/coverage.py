@@ -6,10 +6,10 @@ edited scope file proves nothing. A row is one line, or one of several pieces of
 meaning for the life of the run, so the ranges of all replies of a lane add up by joining the lists.
 
     scope(run, key)                     the rows of a lane key: defects, standards@2, spec. A part suffix (+1) is ignored; sota has none
-    returned(run, key, agent, rows, part=None)
+    returned(run, key, agent, kind, rows, part=None)
                                         the ranges that non-error tool results gave agent id `agent`, or None without proof: no
-                                        transcript, or its agentType is not the agent plan.json names for the key. `part` is the
-                                        ranges of a continuation; without it the agent was given the planned scope file
+                                        transcript, or its agentType is not `kind`. `part` is the ranges of a continuation;
+                                        without it the agent was given the planned scope file
     uncovered(rows, read)               the ranges no entry of `read` holds. Blank rows alone are never open: nothing to review
     cut(rows, ranges, limit)            `ranges` as pieces, each a list of ranges whose render() has at most `limit` bytes, or one row
     render(rows, ranges)                the scope file text of `ranges`. Spec rows come inside a fresh UNTRUSTED block
@@ -22,7 +22,7 @@ meaning for the life of the run, so the ranges of all replies of a lane add up b
 
 The matcher (_match) never counts text that a tool cut, and counts the rows of an unnumbered output only from three rows that occur
 once in the scope file. It proves delivery, not understanding.
-plan.py uses files, cut and render; report.py uses the rest. SIZES holds the sizes of a planned scope and of its continuations.
+SIZES holds the sizes of a planned scope and of its continuations.
 """
 import glob
 import json
@@ -240,7 +240,7 @@ def blocks(run):
 
 def _transcript(agent, kind):
     """The transcript of agent id `agent`, only when Claude Code started it as agent type `kind`; else None."""
-    if not (isinstance(agent, str) and capture.ID.fullmatch(agent)):
+    if not (kind and isinstance(agent, str) and capture.ID.fullmatch(agent)):
         return None
     base = os.environ.get("CLAUDE_CONFIG_DIR")
     if not base:
@@ -386,13 +386,8 @@ def _match(page, texts):
     return got
 
 
-def returned(run, key, agent, rows, part=None):
+def returned(run, key, agent, kind, rows, part=None):
     lane, home = _home(run, key)
-    try:
-        kind = next(c["agent"] for c in target.load_json(run, "plan.json")["calls"]
-                    if (c["lane"], str(c["shard"] or "")) == (lane, key.partition("+")[0].partition("@")[2]))
-    except (target.Refuse, KeyError, TypeError, StopIteration):
-        return None
     path = _transcript(agent, kind)
     texts = _results(path) if path else None
     if texts is None:

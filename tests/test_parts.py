@@ -242,7 +242,7 @@ class Repo(Base):
             self.assertEqual((c["part"], "defects" in st["stalled"]), (n or None, n >= len(coverage.SIZES)))
             self.lost(c)
         st = self.status()
-        self.assertEqual(st["stalled"], {"defects": {"rows": 11, "spans": [["a.py", 1, 5], ["b.py", 1, 6]]}})
+        self.assertEqual(st["stalled"], {"defects": {"rows": 11, "spans": [["a.py", 1, 5], ["b.py", 1, 6]], "spans_omitted": 0}})
         self.assertEqual((st["blocked"], st["verify_calls"]), ("coverage-open", []))
         got = self.refused()
         self.assertEqual((got["stalled"], got["lane_calls"]), (st["stalled"], st["lane_calls"]))
@@ -390,7 +390,7 @@ class Renamed(Base):
         for _ in range(2):
             self.lost(c)
             st = self.status()
-            self.assertEqual((st["lane_calls"], st["stalled"], st["blocked"]), ([c], {"defects": {"rows": 0, "spans": []}}, "coverage-open"))
+            self.assertEqual((st["lane_calls"], st["stalled"], st["blocked"]), ([c], {"defects": {"rows": 0, "spans": [], "spans_omitted": 0}}, "coverage-open"))
         self.assertEqual(self.refused()["lane_calls"], [c])
         self.reply(c, self.text(c), inspected=["c.py"])
         st = self.status()

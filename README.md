@@ -169,7 +169,7 @@ When no tool starts a subagent, by any name, when an Agent call fails with a nes
 
 ## Output
 
-The default is a terminal report. `--json` prints the schema v1 review document and `--sarif` prints SARIF 2.1.0. Each render writes the whole report to `report.txt`, `report.json` or `report.sarif` in the run directory and prints it when it is at most 25000 characters (the text report then adds its file path). A longer text report prints its header, section heads and finding titles, cut at that size, and the path; longer JSON or SARIF prints one status line with `report` (the path), `verdict`, `findings` and `not_run`. In headless runs, redirect stdout to keep a short report and read the file for a long one. The schema is documented in the `skills/review-code/scripts/report.py` module docstring. Unverifiable items are listed in the text and JSON output but are not SARIF results.
+The default is a terminal report. `--json` prints the schema v3 review document and `--sarif` prints SARIF 2.1.0. Each render writes the whole report to `report.txt`, `report.json` or `report.sarif` in the run directory and prints it when it is at most 25000 characters (the text report then adds its file path). A longer text report prints its header, section heads and finding titles, cut at that size, and the path; longer JSON or SARIF prints one status line with `report` (the path), `verdict`, `findings` and `not_run`. In headless runs, redirect stdout to keep a short report and read the file for a long one. The schema is documented in the `skills/review-code/scripts/report.py` module docstring. Unverifiable items are listed in the text and JSON output but are not SARIF results.
 
 ## Posting
 

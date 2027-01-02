@@ -35,7 +35,7 @@ class Base(tr.Base):
 
     def read(self, *results, part=None, agent=AGENT):
         transcript(self.config, agent, self.kind, *results)
-        return coverage.returned(self.run_dir, self.key, agent, self.rows, part)
+        return coverage.returned(self.run_dir, self.key, agent, self.kind, self.rows, part)
 
     def open(self, *results, **kw):
         return coverage.spans(self.rows, coverage.uncovered(self.rows, self.read(*results, **kw)))
@@ -112,20 +112,22 @@ class Tree(Base):
 
     def test_a_transcript_needs_the_agent_type_of_the_call(self):
         path = transcript(self.config, AGENT, "review-code:standards", numbered(self.text))
-        ask = lambda agent=AGENT: coverage.returned(self.run_dir, "defects", agent, self.rows)  # noqa: E731
+        ask = lambda agent=AGENT: coverage.returned(self.run_dir, "defects", agent, FINDER, self.rows)  # noqa: E731
         self.assertIsNone(ask())
-        self.assertEqual(coverage.returned(self.run_dir, "standards", AGENT, self.rows), self.all)
+        self.assertEqual(coverage.returned(self.run_dir, "standards", AGENT, "review-code:standards", self.rows), self.all)
         os.remove(path[:-5] + "meta.json")
         self.assertIsNone(ask())
         for bad in (None, "", "*", "../" + AGENT, "ffff"):
             self.assertIsNone(ask(bad), bad)
+        transcript(self.config, AGENT, None, numbered(self.text))
+        self.assertIsNone(coverage.returned(self.run_dir, "defects", AGENT, None, self.rows))  # a plan without the call names no agent
 
     def test_a_transcript_of_an_unknown_form_is_no_proof(self):
         path = transcript(self.config, AGENT, FINDER)
-        self.assertEqual(coverage.returned(self.run_dir, "defects", AGENT, self.rows), [])  # known form, nothing read
+        self.assertEqual(coverage.returned(self.run_dir, "defects", AGENT, FINDER, self.rows), [])  # known form, nothing read
         with open(path, "w", encoding="utf-8") as fh:
             fh.write('{"kind": "user", "parts": []}\n{"broken\n[]\n')
-        self.assertIsNone(coverage.returned(self.run_dir, "defects", AGENT, self.rows))
+        self.assertIsNone(coverage.returned(self.run_dir, "defects", AGENT, FINDER, self.rows))
 
     def test_tampered_scope_file_is_not_trusted(self):
         fake = '=== "a.py"\n1\tpass\n2\tpass\n3\tpass\n'

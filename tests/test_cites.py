@@ -374,6 +374,7 @@ class HiddenQuotes(tr.Base):
         return "\n".join(out)
 
     def one(self, line, quote, end=None, **kw):
+        self.rep("discard")  # a second reply would add to the first
         cand = dict(tr.CAND, **self.N, **dict({"line": line, "quote": quote, "fix": ""}, **kw))
         out = self.ingest(dict(cand, **({"end_line": end} if end else {})), {"inspected": ["docs/n.md"]})
         if out["ids"]:
