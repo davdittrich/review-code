@@ -2,6 +2,7 @@
 live upstream default-branch tip, through the run-directory contract."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -15,7 +16,35 @@ import target  # noqa: E402
 import test_target as tt  # noqa: E402
 
 
-class Gate(tt.PRWorld):
+class Partial:
+    """A real blobless clone, and a presence check that never fetches whatever the git version."""
+
+    def partial(self, bare):
+        gitfix.run(["git", "config", "uploadpack.allowFilter", "true"], bare)
+        shutil.rmtree(self.repo)
+        gitfix.run(["git", "clone", "-q", "--filter=blob:none", "file://" + bare, self.repo], self.tmp)
+        self.git("config", "maintenance.auto", "false")
+
+    def cat(self, obj, **env):
+        return subprocess.call(["git", "cat-file", "-e", obj], cwd=self.repo, env=dict(os.environ, **env),
+                               stderr=subprocess.DEVNULL) == 0
+
+    def here(self, obj):
+        return self.cat(obj, GIT_ALLOW_PROTOCOL="none")  # no transport, so no lazy fetch
+
+    def unfetched(self, obj, act):
+        """`act` leaves `obj` absent, and the same clone does fetch it once lazy fetch is allowed."""
+        self.assertFalse(self.here(obj))
+        self.cat(obj, GIT_NO_LAZY_FETCH="1")
+        if self.here(obj):
+            self.skipTest("this git ignores GIT_NO_LAZY_FETCH")
+        act()
+        self.assertFalse(self.here(obj), "the gate fetched " + obj)
+        self.assertTrue(self.cat(obj))
+        self.assertTrue(self.here(obj))
+
+
+class Gate(Partial, tt.PRWorld):
     """The clone sits on main at the live tip of its bare 'GitHub'; PR #7 is not checked out."""
 
     def refused(self, reason, args=("7",), gh=None, cwd=None):
@@ -171,6 +200,21 @@ class Gate(tt.PRWorld):
         self.assertIn("detached worktree at " + merged, out["detail"])
         self.assertNotIn("git fetch", out["detail"])
 
+    def test_the_gate_fetches_nothing_into_a_partial_clone(self):
+        self.partial(self.bare)
+        self.git("remote", "set-url", "origin", self.URL)
+        self.git("config", "url." + self.bare + ".insteadOf", self.URL)
+        src = os.path.join(self.tmp, "src")
+        gitfix.commit(src, {"src/later.py": "z = 1\n"}, "remote moves on again")
+        gitfix.run(["git", "push", "-q", self.bare, "main"], src)
+        tip = gitfix.run(["git", "rev-parse", "HEAD"], src).strip()
+
+        def act():
+            rc, out = tt.call(["7"], self.repo, self.tmp, gh=self.gh())
+            self.assertEqual((rc, out["reason"]), (1, "checkout-not-synced"), out)
+            self.assertIn("this repository lacks the tip", out["detail"])
+        self.unfetched(tip, act)
+
     def test_the_presence_check_never_lazy_fetches_a_missing_commit(self):  # a partial clone would fetch it, then name no fetch
         with mock.patch.object(target, "_run", wraps=target._run) as run:
             target._have("0" * 40, self.repo)
@@ -178,7 +222,7 @@ class Gate(tt.PRWorld):
         self.assertEqual([c.kwargs.get("env") for c in cat], [{"GIT_NO_LAZY_FETCH": "1"}])
 
 
-class Fork(tt.PRWorld):
+class Fork(Partial, tt.PRWorld):
     """The PR's base repository o/r is a fork of u/r; the clone has both as remotes."""
 
     UP = "https://github.com/u/r.git"
@@ -224,6 +268,48 @@ class Fork(tt.PRWorld):
         self.assertIn("(fetch it first: git fetch origin refs/pull/7/head)", out["detail"])
         self.assertEqual(tp.snapshot(self.repo), before)
 
+    def partial_fork(self):
+        self.partial(self.bare)
+        self.git("remote", "add", "upstream", self.UP)
+        for name, url, path in (("origin", self.URL, self.bare), ("upstream", self.UP, self.up)):
+            self.git("remote", "set-url", name, url)
+            self.git("config", "url." + path + ".insteadOf", url)
+
+    def test_the_gate_fetches_no_fork_tip_into_a_partial_clone(self):  # local HEAD has the upstream tip, the fork's lacks it
+        self.partial_fork()
+        src = os.path.join(self.tmp, "src")
+        gitfix.run(["git", "fetch", "-q", self.up, "main"], src)
+        gitfix.run(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], src)
+        gitfix.commit(src, {"up.py": "u = 1\n"}, "upstream moves on")
+        gitfix.run(["git", "push", "-q", self.up, "HEAD:refs/heads/main"], src)
+        self.git("fetch", "-q", self.up, "main")
+        self.git("merge", "-q", "--no-edit", "FETCH_HEAD")
+        gitfix.run(["git", "checkout", "-q", "main"], src)
+        gitfix.commit(src, {"own.py": "f = 1\n"}, "the fork moves on alone")
+        gitfix.run(["git", "push", "-q", self.bare, "main"], src)
+        ftip = gitfix.run(["git", "rev-parse", "HEAD"], src).strip()
+
+        def act():
+            rc, out = tt.call(["7"], self.repo, self.tmp, gh=self.fork_gh)
+            self.assertEqual((rc, out["reason"]), (1, "checkout-not-synced"), out)
+            self.assertIn("which this repository lacks", out["detail"])
+        self.unfetched(ftip, act)
+
+    def test_the_gate_fetches_nothing_into_a_partial_clone(self):
+        self.partial_fork()
+        src = os.path.join(self.tmp, "src")
+        gitfix.run(["git", "fetch", "-q", self.up, "main"], src)
+        gitfix.run(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], src)
+        gitfix.commit(src, {"up.py": "u = 1\n"}, "upstream moves on")
+        gitfix.run(["git", "push", "-q", self.up, "HEAD:refs/heads/main"], src)
+        gitfix.run(["git", "push", "-q", self.bare, "HEAD:refs/heads/has-it"], src)  # the promisor could serve it
+        tip = gitfix.run(["git", "rev-parse", "HEAD"], src).strip()
+
+        def act():
+            rc, out = tt.call(["7"], self.repo, self.tmp, gh=self.fork_gh)
+            self.assertEqual((rc, out["reason"]), (1, "checkout-not-synced"), out)
+        self.unfetched(tip, act)
+
     def test_an_unreachable_fork_refuses_remote_unreachable(self):
         self.git("config", "--unset", "url." + self.bare + ".insteadOf")
         self.git("config", "url." + os.path.join(self.tmp, "gone.git") + ".insteadOf", self.URL)  # only the fork's URL moves
@@ -236,7 +322,7 @@ class Fork(tt.PRWorld):
         self.assertEqual((rc, out["reason"]), (1, "no-upstream-remote"), out)
 
 
-class RefKinds(tt.Base):
+class RefKinds(Partial, tt.Base):
     """A clone of a local bare repository: origin/HEAD names the upstream, feat is checked out."""
 
     def setUp(self):
@@ -304,6 +390,20 @@ class RefKinds(tt.Base):
         self.git("worktree", "add", "-q", "--detach", wt, self.base)
         rc, out = tt.call([self.base + "^!"], wt, self.tmp)
         self.assertEqual((rc, out["status"]), (0, "ok"), out)
+
+    def test_a_refused_range_or_commit_fetches_no_blob_into_a_partial_clone(self):  # the diff must come after the gate
+        bare = os.path.join(self.tmp, "bare.git")
+        self.git("push", "-q", "origin", "feat")
+        blob = self.git("rev-parse", "feat:b.py")
+        for target_arg in ("main..origin/feat", "origin/feat^!"):
+            with self.subTest(target_arg):
+                self.partial(bare)
+                self.git("checkout", "-q", "-b", "work")
+
+                def act():
+                    rc, out = tt.call([target_arg], self.repo, self.tmp)
+                    self.assertEqual((rc, out["reason"]), (1, "checkout-not-synced"), out)
+                self.unfetched(blob, act)
 
     def test_unreachable_origin_refuses_a_gated_head(self):
         self.git("checkout", "-q", "main")

@@ -689,8 +689,11 @@ def _fetch(remote: str, refspecs: List[str], cwd: str) -> None:
         raise Refuse("fetch-failed", "git could not fetch the pull request objects")
 
 
+_LOCAL = {"GIT_NO_LAZY_FETCH": "1"}  # a partial clone must not fetch; git before 2.45 (2.39.4, 2.43.4, 2.44.1 in older lines) ignores it
+
+
 def _have(oid: str, cwd: str) -> bool:
-    return _run(["cat-file", "-e", oid + "^{commit}"], cwd, env={"GIT_NO_LAZY_FETCH": "1"})[0] == 0  # a partial clone must not fetch
+    return _run(["cat-file", "-e", oid + "^{commit}"], cwd, env=_LOCAL)[0] == 0
 
 
 # Changed-file listing: plumbing at the top level, so no subdirectory cwd narrows it.
@@ -816,17 +819,17 @@ def _gate(remote: Optional[str], fork: Optional[str], cwd: str, head: str, ref: 
     linked = os.path.realpath(_rev_path("--absolute-git-dir", cwd)) != os.path.realpath(
         os.path.join(cwd, _rev_path("--git-common-dir", cwd)))
     on = _head_branch(cwd)
-    synced = _run(["merge-base", "--is-ancestor", tip, "HEAD"], cwd)[0] == 0 if fork else _head_oid(cwd) == tip
+    synced = _run(["merge-base", "--is-ancestor", tip, "HEAD"], cwd, env=_LOCAL)[0] == 0 if fork else _head_oid(cwd) == tip
     if synced and on == branch and not linked:
         if not fork:
             return
         fbranch, ftip = _default_tip(fork, cwd)
-        if _run(["merge-base", "--is-ancestor", tip, ftip], cwd)[0] == 0:
+        if _run(["merge-base", "--is-ancestor", tip, ftip], cwd, env=_LOCAL)[0] == 0:
             return
         text = "the fork %s/%s (tip %s%s) does not contain the upstream tip %s of %s/%s; sync the fork first" % (
             _q(fork), _q(fbranch), ftip[:12], "" if _have(ftip, cwd) else ", which this repository lacks", tip[:12], _q(remote), _q(branch))
     else:
-        rc, out, _ = _run(["rev-list", "--left-right", "--count", tip + "...HEAD"], cwd)
+        rc, out, _ = _run(["rev-list", "--left-right", "--count", tip + "...HEAD"], cwd, env=_LOCAL)
         n = out.decode().split()
         dist = "%s behind and %s ahead" % tuple(n) if rc == 0 and len(n) == 2 else "behind by an unknown count" + (
             "" if _have(tip, cwd) else " (this repository lacks the tip)")  # no fetch to count: the gate writes nothing
@@ -838,6 +841,17 @@ def _gate(remote: Optional[str], fork: Optional[str], cwd: str, head: str, ref: 
     if again:
         way += " with the target %s" % again
     raise Refuse("checkout-not-synced", text + way)
+
+
+def _gate_ref(head: str, again: str, top: str) -> None:
+    """The gate of a commit, branch or range target. It runs before the diff, whose blob reads a partial clone would fetch."""
+    if head == _head_oid(top):
+        return
+    if _symref(top, "refs/remotes/origin/HEAD") is None or \
+            _run(["config", "--get", "remote.origin.url"], top)[0] != 0:  # no url: ls-remote reads a path `origin`
+        raise Refuse("no-upstream-remote", "the upstream is the remote behind origin/HEAD, and there is none "
+                                           "(`git remote set-head origin --auto` sets it)")  # gh#49
+    _gate("origin", None, top, head, None, again)
 
 
 def _landed_base(merged: str, head: str, cwd: str) -> str:
@@ -957,6 +971,7 @@ def _plan_commit(rev: str, cwd: str) -> dict:
         base = out.decode("utf-8", "replace").strip()
     else:  # root commit: the empty tree of this repository's hash algorithm
         base = git(["hash-object", "-t", "tree", "--stdin"], cwd, stdin=b"").strip()
+    _gate_ref(head, head + "^!", cwd)
     plan = _plan_revs(base, head, base, cwd)
     plan["commits"] = [head]
     return plan
@@ -1504,6 +1519,7 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
         mb = git(["merge-base", base, head], cwd, check=False).strip()
         if not mb:
             raise Refuse("bad-ref", "no common ancestor")
+        _gate_ref(head, "%s..%s" % (base, head), top)  # forge kinds gate in _plan_forge
         plan = _plan_revs(base, head, mb, top)
     elif kind == "staged":
         head = _commit_id("HEAD", top)
@@ -1517,13 +1533,6 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
         plan = _plan_files(candidate.get("paths", []), cwd, top)
     else:
         raise Refuse("bad-ref", "unknown target kind")
-    if kind in ("commit", "branch", "range") and plan["head"] != _head_oid(top):  # forge kinds gate in _plan_forge
-        if _symref(top, "refs/remotes/origin/HEAD") is None or \
-                _run(["config", "--get", "remote.origin.url"], top)[0] != 0:  # no url: ls-remote reads a path `origin`
-            raise Refuse("no-upstream-remote", "the upstream is the remote behind origin/HEAD, and there is none "
-                                               "(`git remote set-head origin --auto` sets it)")  # gh#49
-        again = plan["head"] + "^!" if kind == "commit" else "%s..%s" % (plan["base"], plan["head"])
-        _gate("origin", None, top, plan["head"], None, again)
     names = sorted(set(plan["names"]) | set(plan["untracked"]))
     if not names:
         raise Refuse("no-files" if kind in WHOLE else "empty-diff",
