@@ -342,6 +342,17 @@ class Derivation(Base):
                       self.rep("render")[1])
         self.assertEqual(json.loads(self.rep("status")[1])["dropped_findings"], [row])
 
+    def test_absorbed_finding_of_a_refuted_one_is_listed(self):  # F4
+        self.ingest(cand(Q_ADD, 8, severity="blocking"), cand("def mul(a, b):", 10, title="t2", trigger="mul\x1b[2J"), {"inspected": ["src/calc.py"]})
+        self.verdicts(verdict((Q_ADD, 8), "refuted"))
+        gone = fid("src/calc.py", "bug", "def mul(a, b):")
+        (row,) = self.doc()["dropped_findings"]
+        self.assertEqual(row["merged_from"], [{"id": gone, "line": 10, "end_line": 10, "trigger": "mul\x1b[2J"}])
+        text = self.rep("render")[1]
+        self.assertIn("    merged: [%s] src/calc.py:10  mul<U+001B>[2J\n" % gone, text[text.index("Dropped findings"):])
+        (row,) = self.status()["dropped_findings"]
+        self.assertEqual(row["merged_from"][0]["trigger"], "mul<U+001B>[2J")
+
     def test_minor_on_unchanged_line_is_listed(self):
         _, old = self.dropped_run()
         row = {"id": old, "path": "src/calc.py", "line": 5, "title": "old div", "severity": "suggestion",

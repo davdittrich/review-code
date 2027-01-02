@@ -65,7 +65,7 @@ writes the report to a file and prints it, bounded):
 Document (json output; no run path, no timestamps, so it is byte-reproducible):
   schema_version, target{kind, head_sha, merge_base, label, not_a_change}, trust (own|external), verdict,
   findings[] (class reproduced|traced), unverifiable[] (class inferred|speculative), dropped{refuted,
-  do_not_flag, invalid}, dropped_findings[{id, path, line, title, severity, reason}] (the refuted findings and the minor ones on
+  do_not_flag, invalid}, dropped_findings[{id, path, line, title, severity, reason[, merged_from]}] (the refuted findings and the minor ones on
   unchanged lines; no verdict, SARIF, fix or comment reads them), inspected{files, ledger_counts, areas}, and, only when non-empty, hidden_content[{file, line|null,
   kind, length or codepoints, name, end_line, in_diff, kept, signal (text spans only)}] (notes, not findings; capped at 40, the
   spans with `kept` never) with hidden_content_omitted, and hidden_routine[{file, count, kinds, lines, diff_lines}]: the removed spans
@@ -1493,6 +1493,7 @@ def status(run):
     lane_calls = _lane_calls(run, cand)
     blocked = "coverage-open" if _short(run, cand) else "lane-retry-open" if any(cnt["attempts"].get(n, 0) < 2 for n in rej) else None
     calls = [] if blocked else calls
+    merged = {c["id"]: [dict(m, trigger=sanitize.escape_line(m["trigger"])) for m in c["merged_from"]] for c in cand["candidates"] if c.get("merged_from")}
     hidden, more = {}, {}
     with contextlib.suppress(target.Refuse, KeyError):
         hidden, more = ledger.hidden_lists(target.load_json(run, "ledger.json"))
@@ -1502,10 +1503,9 @@ def status(run):
             "lane_calls": lane_calls, "stalled": _stalled(cand, lane_calls), "wave_size": plan.get("caps", {}).get("wave_size"),
             "no_verdict": _no_verdict(run, cand, ver), "ids": [c["id"] for c in queue if c["axis"] != "spec"],
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "verify_calls": calls, "lane_state": state,
-            "merged_from": {c["id"]: [dict(m, trigger=sanitize.escape_line(m["trigger"])) for m in c["merged_from"]]
-                            for c in cand["candidates"] if c.get("merged_from")},
+            "merged_from": merged,
             "confirmed": sorted(i for i, v in ver.items() if v.get("verdict") == "confirmed" and v.get("cites")),
-            "dropped_findings": [{k: sanitize.escape_line(x) if isinstance(x, str) else x for k, x in r.items()} for r in refuted],
+            "dropped_findings": [{k: merged[r["id"]] if k == "merged_from" else sanitize.escape_line(x) if isinstance(x, str) else x for k, x in r.items()} for r in refuted],
             **hidden, **({"hidden_more": more, "ledger": os.path.join(run, "ledger.json")} if more else {})}
 
 
@@ -2287,8 +2287,9 @@ def build(run):
 
 
 def _dropped_row(c, reason):
-    """A finding the report leaves out, as listed: no verdict, SARIF, fix or comment reads it."""
-    return {"id": c["id"], "path": c["path"], "line": c["line"], "title": c["title"], "severity": c["severity"], "reason": reason}
+    """A finding the report leaves out, as listed with those it absorbed: no verdict, SARIF, fix or comment reads it."""
+    return dict({"id": c["id"], "path": c["path"], "line": c["line"], "title": c["title"], "severity": c["severity"], "reason": reason},
+                **({"merged_from": c["merged_from"]} if c.get("merged_from") else {}))
 
 
 def _build(run):
@@ -2630,8 +2631,8 @@ def _text(doc):
                        + (["(+%d more)" % doc["hidden_content_omitted"]] if doc.get("hidden_content_omitted") else [])
                        + [_routine_row(r, e) for r in doc.get("hidden_routine", [])])
     if doc["dropped_findings"]:
-        out += section("Dropped findings", ["- [%s] %s:%d  %s (%s): %s" % (r["id"], e(r["path"]), r["line"], e(r["title"]), r["severity"],
-                                                                       e(r["reason"])) for r in doc["dropped_findings"]])
+        out += section("Dropped findings", [x for r in doc["dropped_findings"] for x in ["- [%s] %s:%d  %s (%s): %s" % (
+            r["id"], e(r["path"]), r["line"], e(r["title"]), r["severity"], e(r["reason"]))] + _merged_rows(r, e)])
     if doc.get("not_reviewed"):
         out += section("Not reviewed", ["- %s: %s" % (e(x["path"]), e(x["reason"])) for x in doc["not_reviewed"]])
     out += section("Areas inspected", ["- " + e(a) for a in doc["inspected"]["areas"]]
