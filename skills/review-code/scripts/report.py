@@ -1934,7 +1934,7 @@ def _ingest(run, text, lane, shard, part=None, agent=None):
     target.load_json(run, "target.json")
     _counts(run)  # refuse a corrupt counters.json before anything is replaced
     if os.path.exists(_replies(run)) or os.path.exists(os.path.join(run, "verdicts.json")):  # it would drop the verdicts
-        raise target.Refuse("late-reply", "verification already started: discard the run to re-ingest a lane")
+        raise target.Refuse("late-reply", "verification already started: run `status` and go on from it")
     planned = _planned(run)
     if coverage.key(lane, shard) not in planned and (shard is not None or planned):  # without a plan the gate refuses the report
         raise target.Refuse("bad-shard", "--lane and --shard name no call of plan.json")

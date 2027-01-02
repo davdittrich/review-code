@@ -3638,7 +3638,8 @@ class AgentReply(Captured, Base):
         self.capture(self.REPLY)
         self.ingest(QCAND, {"inspected": ["src/calc.py"]})
         self.rep("verdicts", lines({"id": QID, "verdict": "confirmed", "evidence": [], "reason": "r"}), extra=["--batch", "1"])
-        self.assertEqual(self.agent_ingest(rc=1)["reason"], "late-reply")  # verification already started
+        got = self.agent_ingest(rc=1)
+        self.assertEqual((got["reason"], got["detail"]), ("late-reply", "verification already started: run `status` and go on from it"))
         self.assertEqual(self.held(), [AID + ".handback.json"])
 
     def test_verdicts_agent_takes_a_reply_with_quotes_and_consumes_it(self):
