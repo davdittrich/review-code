@@ -904,6 +904,42 @@ class MultiLane(Lanes):
         (c,), _ = report._dedupe([node(1, "longer trigger"), node(40, "x")], lambda c: c["line"] == 1)
         self.assertEqual((c["line"], [m["line"] for m in c["merged_from"]]), (40, [1]))
 
+    def test_a_marked_wire_line_is_read(self):  # review-code-cod4
+        ln = json.dumps(wire(mc(2)))
+        for form in ("- %s", "* %s", "+ %s", "1. %s", "12) %s", "> %s", "`%s`", "- `%s`", "```json %s```", "  -   %s"):
+            with self.subTest(form=form):
+                self.rep("discard")
+                out = self.lane("defects", form % ln, form % json.dumps(wire(self.INS)))
+                self.assertEqual((len(out["ids"]), out["rejected"], out["lanes"]), (1, [], {"defects": "complete"}))
+
+    def test_a_marked_line_that_is_no_wire_line_stays_prose(self):  # review-code-cod4
+        out = self.lane("defects", '- ["a", "b"]', "- [x] done", "- [the path](http://e.test)", '> [1, 2]', "1. {x}", '- the `["path", "x"]` pair', self.INS)
+        self.assertEqual((out["ids"], out["rejected"], out["dropped"]["invalid"]), ([], [], 0))
+
+    def test_a_marked_quote_of_data_gives_no_rejected_row(self):  # review-code-cod4: one pair or an object is no wire line
+        out = self.lane("defects", '- ["severity", "blocking"] is wrong here', '- ["path", "line"] are the two keys',
+                        '> {"id": 5, "name": "x"}', '+["id", "name"],', self.INS)
+        self.assertEqual((out["ids"], out["rejected"], out["dropped"]["invalid"]), ([], [], 0))
+
+    def test_positions_hold_in_a_stored_reply_with_marked_lines(self):  # review-code-cod4: marked lines move, markers must not
+        text = '- [["id","a"]]\n  [["id","b"]]\n`["id","c"],["verdict","x"]`\n[["id","d"]]</message>'
+        want = ['  [["id","b"]]', '[["id","d"]]', '[["id","a"]]', '["id","c"],["verdict","x"]']
+        self.assertEqual(list(report._wires(text)), want)
+        stored = report._stored(text, {3: "bad-type"})
+        self.assertEqual(list(report._wires(stored)), want[:2] + ['[["redacted", "bad-type"]]'] + want[3:])
+        self.assertNotIn(None, [o for _, o, _ in report._objects(stored)])
+
+    def test_a_damaged_marked_line_is_counted(self):  # review-code-cod4: an example whose cite does not hold is rejected, never a finding
+        out = self.lane("defects", "- " + json.dumps(wire(mc(2)))[:-9], "> " + json.dumps(wire(dict(mc(2), quote="nope"))), self.INS)
+        self.assertEqual((out["ids"], len(out["rejected"])), ([], 2))
+
+    def test_marks_are_read_in_linear_time(self):  # review-code-cod4
+        for s in ("`" * 200000, " " * 200000 + "x", "- " * 100000, "1." * 100000, "- [" + " " * 200000 + "x", "json" * 50000,
+                  '- ["id",' + " " * 200000 + "x", '- ["id","' + "x" * 200000, '- ["id",1' + " " * 200000):
+            t = time.monotonic()
+            self.assertEqual(list(report._wires(s)), [])
+            self.assertLess(time.monotonic() - t, 10)  # a quadratic scan of these needs minutes
+
     def test_every_candidate_reaches_a_verifier_and_none_is_cut(self):  # gh#73
         out = self.lane("defects", mc(2, severity="suggestion"), mc(5, severity="blocking", category="security"), mc(8))
         self.assertEqual((len(out["ids"]), "capped" in out), (3, False))

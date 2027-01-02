@@ -9,7 +9,7 @@ never repaired.
 A line that lost its outer or only its opening bracket is read as if it had it; an inspected or summary line short of its final
 closers is closed and counts as `repaired`.
 
-Gate: every rejected line is kept as `<reason> <line>` (a spec-axis line: `<reason> index <i>`, <i> its place among the reply's wire lines as in `dispositions[].index`) in <run>/rejected/<lane or batch>.txt (batch-K, serial), replaced by a
+Gate: every rejected line is kept as `<reason> <line>` (a spec-axis line: `<reason> index <i>`, <i> its place among the reply's wire lines, marked ones last, as in `dispositions[].index`) in <run>/rejected/<lane or batch>.txt (batch-K, serial), replaced by a
 re-ingest of the same lane or batch. A lane line's reason is `invalid-json[:bad-escape]`, `retired-object-form`, or
 `failed-validation:<check>` (see REASONS; the two copy checks end in `:N:field=a-b`, a word count and positions). `status` shows rejected, rejected_total and no_verdict; `render` shows a Warning
 section and does not go above Needs discussion while either is nonzero.
@@ -804,10 +804,33 @@ def _parse(ln, load):
 
 _INSPECTED = re.compile(r'\s*\[\s*\[\s*"(?:inspected|summary)"')  # a lane's attestation or summary line: the only lines _parse closes
 _WIRE = re.compile(r'\s*(\{|\[\s*[\["])')  # the start of a wire line; any other line of a reply is prose
+# List, quote or code marks before a wire line. Only three openings count, so one quoted pair or object stays prose:
+# `[["key"`, `["inspected"` or `["summary"`, and `["key", value], [` (the dropped outer bracket).
+_KEY = '"(?:%s)"' % "|".join(sorted(KEYS))
+_MARK = re.compile(r'(?:[\s>*+`-]|[0-9]{1,9}[.)]|json)+(?=\[\s*(?:\[\s*%(key)s\s*[,:]|"(?:inspected|summary)"\s*[,:]|'
+                   r'%(key)s\s*,(?:\s*"(?:[^"\\]|\\.)*"\s*|[^\]\["]*)\]\s*,\s*\[))' % {"key": _KEY})
 _MARKED = re.compile(r"copied-from-spec" + _COPY_TAIL + r"|bad-type|invalid-json(?::bad-escape)?|retired-object-form|other-batch|unknown-id|duplicate")  # reasons a stored marker may carry
 
 
 _KEPT = ("other-batch", "unknown-id", "duplicate")  # verdict lines dropped before the copy guard: no rejected row, so no spec check
+
+
+def _wires(text):
+    """The wire lines of a reply, the unmarked ones first, then those behind a Markdown mark (`- `, `1. `, `> `, `+`,
+    backticks) without it: a verdict a reply only quotes never comes before its own. One `</message>` at the end of the
+    whole reply (after trailing whitespace) is dropped first: a lane wrote SubagentHandback's closing tag into its message."""
+    body = text.rstrip()
+    if body.endswith("</message>"):  # seen live (review-code-cqca): only this one tag, only at the tail of the reply
+        text = body[:-len("</message>")]  # here, before the reorder moves the tail line
+    marked = []
+    for ln in text.split("\n"):
+        m = _MARK.match(ln)
+        if m and not m.group().isspace():  # indentation alone is no mark
+            rest = ln[m.end():]
+            marked.append(rest.rstrip("` \t\r") if "`" in m.group() else rest)
+        elif _WIRE.match(ln):
+            yield ln
+    yield from marked
 
 
 def _objects(text, total=None):
@@ -815,20 +838,15 @@ def _objects(text, total=None):
     the dict is None when it is not a valid pair array. Prose is skipped. Finding, verdict and lane lines alike: a `["` line
     whose outer bracket is missing, or only its opening bracket, is read as if it had one; an `inspected` or `summary` line
     short of its final closers (one trailing comma allowed) as if it had them (the closed one flagged repaired). The strict parse comes first; only a line it could not parse at all goes to _repair, which draws
-    on `total` (a one-item list, INGEST_STEPS by default) shared by every line of the caller's call. One `</message>` at the
-    end of the whole reply (after trailing whitespace) is dropped first: a lane wrote SubagentHandback's closing tag into its message."""
+    on `total` (a one-item list, INGEST_STEPS by default) shared by every line of the caller's call. The order is _wires'."""
     total = [INGEST_STEPS] if total is None else total
-    body = text.rstrip()
-    if body.endswith("</message>"):  # seen live (review-code-cqca): only this one tag, only at the tail of the reply
-        text = body[:-len("</message>")]
-    for ln in text.split("\n"):
-        if _WIRE.match(ln):
-            # shortcut: only the dropped outer or opening bracket, an inspected or summary line's missing final closers (and a trailing comma) and raw quotes are repaired (seen live); other damage stays invalid, upgrade when a lane shows a new slip
-            parsed, o = _parse(ln, _loads)
-            if not parsed and o is None:
-                line = [REPAIR_STEPS]
-                _, o = _parse(ln, lambda c: _repair(c, total, line))
-            yield ln, o, not parsed and o is not None
+    for ln in _wires(text):
+        # shortcut: only the dropped outer or opening bracket, an inspected or summary line's missing final closers (and a trailing comma) and raw quotes are repaired (seen live); other damage stays invalid, upgrade when a lane shows a new slip
+        parsed, o = _parse(ln, _loads)
+        if not parsed and o is None:
+            line = [REPAIR_STEPS]
+            _, o = _parse(ln, lambda c: _repair(c, total, line))
+        yield ln, o, not parsed and o is not None
 
 
 def _plain(s):
@@ -1806,7 +1824,7 @@ def ingest(run, text, lane="defects", shard=None, agent=None, part=None):
             _bind(run, agent, key)
             if text is None:
                 text = _take(run, agent, _planned(run).get(_base(key), {}).get("agent"), True)
-            elif not any(map(_WIRE.match, text.split("\n"))):  # words of an agent that stopped early are no reply
+            elif not any(True for _ in _wires(text)):  # words of an agent that stopped early are no reply
                 raise _refuse("empty-capture")
         out = _ingest(run, text, lane, shard, part, agent)
         if agent is not None:
@@ -2134,12 +2152,8 @@ def _stored(text, marks):
     """The reply as kept in replies/verify (CTX-03): each wire line at a position of `marks` (position -> reason) becomes a
     marker wire line that judges again as the same rejection, so the positions after it hold. Prose is dropped: no check
     judges it and replay ignores it."""
-    n, out = 0, []
-    for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if _WIRE.match(ln):
-            n += 1
-            out.append(json.dumps([["redacted", marks[n]]]) if n in marks else ln)
-    return "\n".join(out)
+    return "\n".join(json.dumps([["redacted", marks[n]]]) if n in marks else ln
+                     for n, ln in enumerate(_wires(text.replace("\r\n", "\n").replace("\r", "\n")), 1))
 
 
 def _verdicts(run, text, batch, agent=None):

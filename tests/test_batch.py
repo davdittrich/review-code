@@ -195,6 +195,18 @@ class Verdicts(BigRun):
         out = self.batch(1, dict(ln, evidence=ln["evidence"] * 2))
         self.assertEqual((out["refuted"], self.reasons(out)), ([self.first[0]], [(self.first[0], "accepted", None)]))
 
+    def test_marked_verdict_lines_are_read(self):  # review-code-cod4
+        a, b = (tr.lines(self.line(i)).strip() for i in self.first[:2])
+        out = self.batch(1, "- " + a, "2. `%s`" % b)
+        self.assertEqual(out["confirmed"], sorted(self.first[:2]))
+
+    def test_a_quoted_marked_verdict_never_beats_the_own_line(self):  # review-code-cod4: "+" is how a diff under review is quoted
+        quoted = tr.lines(self.line(self.first[0], "refuted")).strip()
+        for mark in ("+", "- ", "> "):
+            with self.subTest(mark=mark):
+                out = self.batch(1, mark + quoted, self.line(self.first[0]))
+                self.assertEqual((out["confirmed"], out["refuted"]), ([self.first[0]], []))
+
     def test_a_batched_refutation_with_no_valid_cite_is_a_visible_downgrade(self):  # gh#27
         out = self.batch(1, self.line(self.first[0], "refuted", False))
         self.assertEqual((out["refuted"], self.stored()[self.first[0]]["verdict"]), ([], "unverifiable"))
