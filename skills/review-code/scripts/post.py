@@ -244,6 +244,7 @@ class GitHub:
             if not isinstance(rid, int) or isinstance(rid, bool):
                 raise Refuse("post-failed")
         except BaseException as e:  # the forge may have stored the review although its answer was lost
+            target.hold_stops()
             self._orphan(payload["head_sha"])
             if isinstance(e, Refuse) and e.reason == "gh-failed":
                 raise Refuse("post-failed", e.detail)
@@ -455,6 +456,7 @@ class GitLab:
                     pos["old_line"] = c["old_line"]
                 self._draft({"note": c["body"], "commit_id": payload["head_sha"], "position": pos})
         except BaseException:
+            target.hold_stops()
             self.cleanup(None)
             raise
         return first
@@ -847,6 +849,7 @@ def submit(run: str, digest: str) -> dict:
         gh.recount(payload, handle)  # the last read: nothing joined the review since verify
         gh.finish(handle)
     except BaseException:  # any failure, an interrupt too, withdraws the review this call created
+        target.hold_stops()
         gh.cleanup(handle)  # names what it could not remove
         raise
     out = {"status": "ok", "posted": len(payload["comments"]), "in_body": len(payload["in_body"]), "review_id": handle}

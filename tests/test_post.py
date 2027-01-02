@@ -243,6 +243,8 @@ class Base(unittest.TestCase):
     def call(self, *argv, cli=None):
         """post.main in-process with the fake forge behind _cli; cli=False leaves the real _cli in place."""
         buf = io.StringIO()
+        for s in target.STOPS:  # submit installs target.stop, and a cleanup ignores them
+            self.addCleanup(signal.signal, s, signal.getsignal(s))
         patch = contextlib.nullcontext() if cli is False else mock.patch.object(post, "_cli", cli or self.fake)
         with redirect_stdout(buf), patch:
             rc = post.main(list(argv))
@@ -335,6 +337,19 @@ class GitHubTracer(Base):
             rc, out, st = self.call(*argv)
             self.assertEqual((rc, st["status"], st["reason"], st["detail"]), (1, "refuse", "usage", post.USAGE), argv)
         self.assertEqual(self.fake.calls, [])
+
+
+def stop_at(fake, method, path, nth=1):
+    """One SIGTERM at the nth such forge call after the first write: the one the cleanup makes."""
+    inner, seen = fake.route, []
+
+    def route(m, p, q, b):
+        if (m, p) == (method, path) and fake.writes():
+            seen.append(1)
+        if len(seen) == nth and (m, p) == (method, path):
+            os.kill(os.getpid(), signal.SIGTERM)
+        return inner(m, p, q, b)
+    fake.route = route
 
 
 class Safety(Base):
@@ -589,6 +604,20 @@ class Safety(Base):
         self.fake.fail_map.clear()
         self.refused(self.build(), "pending-review-exists")  # no second review is stacked
         self.assertEqual(len(self.fake.pending()), 1)
+
+    def test_a_stop_during_cleanup_does_not_keep_the_review(self):  # review-code-4p44.6
+        digest = self.confirmed()
+        self.fake.moves_after = 1  # head-moved after the create
+        stop_at(self.fake, "GET", PR + "/reviews/100/comments", nth=2)  # verify lists them first
+        self.refused(self.submit(digest), "head-moved")
+        self.assertEqual(self.fake.pending(), [])
+
+    def test_a_stop_during_the_lost_create_cleanup_does_not_keep_the_review(self):
+        digest = self.confirmed()
+        self.lose_create_answer(self.fake.fail(502))
+        stop_at(self.fake, "GET", PR + "/reviews")
+        self.submit(digest)
+        self.assertEqual(self.fake.pending(), [])
 
     def test_event_error_deletes_the_review(self):
         digest = self.confirmed()
@@ -1737,6 +1766,40 @@ class GitLabSafety(GitLabBase):
         rc, out, st = self.submit(digest)
         self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
         self.assertEqual((self.fake.drafts, self.published()), ([], []))
+
+    def test_a_stop_during_the_verify_cleanup_deletes_every_draft(self):  # review-code-4p44.6
+        digest = self.confirmed()
+        inner, n, edited = self.fake.route, [], []
+
+        def route(m, p, q, b):
+            if (m, p) == ("GET", MR + "/draft_notes") and self.fake.creates and not edited:
+                edited.append(1)
+                self.fake.drafts[-1]["position"]["new_line"] += 1  # verify refuses
+            got = inner(m, p, q, b)
+            if m == "DELETE" and not n:
+                n.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return got
+
+        self.fake.route = route
+        self.refused(self.submit(digest), "verify-failed")
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_a_stop_during_the_create_cleanup_deletes_every_draft(self):
+        digest = self.confirmed()
+        self.fake.fail_create_after = 2
+        inner, n = self.fake.route, []
+
+        def route(m, p, q, b):
+            got = inner(m, p, q, b)
+            if m == "DELETE" and not n:
+                n.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return got
+
+        self.fake.route = route
+        self.submit(digest)
+        self.assertEqual(self.fake.drafts, [])
 
     def test_a_draft_appearing_after_build_refuses_submit_before_any_write(self):
         digest = self.confirmed()

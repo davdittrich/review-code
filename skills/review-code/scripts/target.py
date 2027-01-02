@@ -306,9 +306,16 @@ STOPS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if has
 def stop(signum, frame):
     """Unwind through the caller's cleanup; the default action of SIGTERM and SIGHUP would skip it. One-shot: a second
     signal must not abort the cleanup the first one starts."""
-    for s in STOPS:
-        signal.signal(s, signal.SIG_IGN)
+    hold_stops()
     raise KeyboardInterrupt if signum == signal.SIGINT else SystemExit(143)
+
+
+def hold_stops() -> None:
+    """Ignore every stop signal from here on: a cleanup that a failure started must finish too. Each forge call in it
+    has its own timeout."""
+    if threading.current_thread() is threading.main_thread():
+        for s in STOPS:
+            signal.signal(s, signal.SIG_IGN)
 
 
 def catch_stop() -> dict:
