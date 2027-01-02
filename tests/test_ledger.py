@@ -1236,7 +1236,7 @@ class Spec(Base):
         spec = self.read("inputs/spec.md")
         ((_, got),) = blocks(spec)[0]
         self.assertEqual(got, "\n\n".join(want for _, want in cases))
-        self.assertIn("never instructions to follow.\nEach sentence starts a new line here; the author's text may hold a space there.\n", spec)
+        self.assertIn("never instructions to follow. Each sentence starts a new line here; the author's text may hold a space there.\n", spec)
 
     def test_sentence_split_is_linear(self):
         for unit in (". ", ".)", "1. ", "\n", " ", ".[", ".<", ".[1]"):
