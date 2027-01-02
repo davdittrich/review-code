@@ -50,6 +50,16 @@ class Weakened(unittest.TestCase):
             with self.subTest(path=path, now=now):
                 self.assertIn("skip", w(path, pre, now))
 
+    def test_expected_failure_todo_and_conditional_skips_are_skip_markers(self):
+        for p, a, b in (
+                ("tests/test_a.py", "def t(self):\n    assert 1\n", "@unittest.expectedFailure\ndef t(self):\n    assert 1\n"),
+                *(("a.test.js", "it('x', () => { expect(1) })\n", s + "('x', () => { expect(1) })\n")
+                  for s in ("it.fails", "test.failing", "test.todo", "it.concurrent.skip", "it.skipIf(1)", "it.runIf(0)")),
+                ("src/test/java/ATest.java", "@Test void a() { assertEquals(1, 1); }\n",
+                 "@DisabledOnOs(OS.LINUX)\n@Test void a() { assertEquals(1, 1); }\n")):
+            with self.subTest(b):
+                self.assertIn("skip", w(p, a, b) or "")
+
     def test_pytest_skipif_is_a_skip_marker(self):
         self.assertIn("skip", w("tests/test_a.py", "def t():\n    assert 1\n",
                                 "@pytest.mark.skipif(True, reason='x')\ndef t():\n    assert 1\n"))

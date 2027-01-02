@@ -9,12 +9,12 @@ _SLASH = ("//", "/*", "*")
 # suffix -> (comment prefixes, assertion line, skip marker). shortcut: line patterns, not a parse; a weaker assertion that
 # keeps the count is not seen, upgrade with a per-language parser.
 _JS = (_SLASH, re.compile(r"\bexpect\s*\(|\bassert\b|\.should\b"),
-       re.compile(r"\b(?:it|test|describe|context)\.(?:skip|only)\b|\bx(?:it|describe|test)\s*\(|\b(?:fit|fdescribe)\s*\("
+       re.compile(r"\b(?:it|test|describe|context)(?:\.\w+)*\.(?:skip(?:If)?|runIf|only|todo|fixme|fail(?:s|ing)?)\b|\bx(?:it|describe|test)\s*\(|\b(?:fit|fdescribe)\s*\("
                   r"|\bthis\.skip\s*\("))
-_JAVA = (_SLASH, re.compile(r"\bassert\w*\s*\(|\bAssert\.|\bfail\s*\("), re.compile(r"@Ignore\b|@Disabled\b"))
+_JAVA = (_SLASH, re.compile(r"\bassert\w*\s*\(|\bAssert\.|\bfail\s*\("), re.compile(r"@Ignore\b|@Disabled\w*"))
 RULES = {
     ".py": (_C, re.compile(r"\bassert\b|\bself\.assert\w*\(|\bpytest\.raises\b|\bself\.fail\("),
-            re.compile(r"\b(?:skip|skipif|skipIf|skipUnless|skipTest|SkipTest|xfail|importorskip)\b")),
+            re.compile(r"\b(?:skip|skipif|skipIf|skipUnless|skipTest|SkipTest|xfail|importorskip|expectedFailure)\b")),
     ".rb": (_C, re.compile(r"\bexpect\s*[({]|\bassert\w*|\bshould\b"), re.compile(r"\b(?:skip|pending|xit|xdescribe|xcontext)\b")),
     ".go": (_SLASH, re.compile(r"\b(?:assert|require)\.\w+|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\b"),
             re.compile(r"\bt\.Skip\w*")),
