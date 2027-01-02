@@ -258,7 +258,8 @@ def spans(text: str) -> List[_Hit]:
     p = _Spans(blanked)
     p.feed(blanked)
     out, last, held, full = [], 0, {}, len(text.rstrip("\r\n"))  # without the last line break, as a diff shows the file
-    for a, b, kind in sorted(found + p.finish()):
+    # kept first, then longest: a removed span of the same start would set `last` and drop the kept one around it
+    for a, b, kind in sorted(found + p.finish(), key=lambda x: (x[0], certain(x[0], x[1]), -x[1] if x[1] >= 0 else -full, x[2])):
         kept = not certain(a, b)
         if a < last or kept and a < held.get(kind, 0):
             continue
