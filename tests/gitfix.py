@@ -260,10 +260,13 @@ def finish(case, run):
         case.assertEqual((rc, err), (0, ""), out)
         return json.loads(out)
     for _ in range(9):  # a loop without an end must fail, not hang
-        for c in report("status", "--run", run)["lane_calls"]:
+        calls = report("status", "--run", run)["lane_calls"]
+        if not calls:
+            return
+        for c in calls:
             extra = [x for k in ("lane", "shard", "part") if c[k] is not None for x in ("--" + k, str(c[k]))]
             report(*reads(case.tmp, ["ingest", "--run", run] + extra), stdin=lines({"inspected": []}) + answers(run, c["lane"]))
-    case.assertEqual(report("status", "--run", run)["lane_calls"], [])
+    case.fail("status still lists lane calls after 9 rounds")
 
 
 def nested_reads_as_corrupt(case, path, call):

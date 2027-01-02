@@ -1,4 +1,4 @@
-"""report.py on real target.py and ledger.py run dirs: finder line -> verdict -> schema v1 document."""
+"""report.py on real target.py and ledger.py run dirs: finder line -> verdict -> document."""
 import ast
 import hashlib
 import sys
@@ -2633,7 +2633,7 @@ class LostRecovery(Lanes):  # gh-14: a lost line counts as recovered only when t
         d = self.doc()
         self.assertEqual((d["lost"], d.get("recovered"), d["verdict"]), ({"standards": 1}, None, "Needs discussion"))
 
-    def test_a_complete_retry_recovers_a_lost_line_that_named_no_id(self):  # gh#18: a retry replaces the lane wholesale
+    def test_a_complete_retry_recovers_a_lost_line_that_named_no_id(self):  # gh#18: a complete retry that loses no line clears the earlier loss
         self.lane("standards", '[["path","src/calc.py"],', self.INS)
         self.assertEqual(self.doc()["lost"], {"standards": 1})
         self.lane("standards", self.conv(RULE_REVIEW), self.INS)

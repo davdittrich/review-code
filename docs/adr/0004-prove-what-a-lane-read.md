@@ -19,7 +19,7 @@ For review-code-vw34 the owner had kept `No blocking findings` for a whole-tree 
 - A second reply to a call adds to the first. It removes no accepted finding.
 - A Spec lane also owes one answer for each text block of the spec: a sentence, list item, table row or labelled line.
 - Without a transcript (serial mode, other hosts, a reply on stdin with no agent id) coverage is **claimed**: the lane's
-  `inspected` names count, the report and any posted review say so, and the verdict is never `No blocking findings`.
+  `inspected` names count (a Spec reply claims its whole part), the report and any posted review say so, and the verdict is never `No blocking findings`.
 
 ## Alternatives considered
 
