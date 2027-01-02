@@ -471,7 +471,8 @@ class GitLab:
             if not isinstance(note, str):
                 raise Refuse("verify-failed")
             if _marked(note, review):
-                ok = not pos and "summary" not in seen
+                # GitLab answers a draft without a position with a position object whose places are null
+                ok = not any((pos or {}).get(k) for k in ("old_path", "new_path", "old_line", "new_line")) and "summary" not in seen
                 seen.add("summary")
             else:
                 found = MARK_RE.findall(note.replace("\r\n", "\n"))
@@ -861,6 +862,7 @@ def main(argv: List[str]) -> int:
         if argv[:2] == ["build", "--run"] and len(argv) == 3:
             out = build(argv[2])
         elif argv[:2] == ["submit", "--run"] and len(argv) == 5 and argv[3] == "--digest":
+            target.catch_stop()  # a stop runs the cleanup that withdraws the drafts or the pending review
             out = submit(argv[2], argv[4])
         else:
             raise Refuse("usage", USAGE)
@@ -871,6 +873,8 @@ def main(argv: List[str]) -> int:
             out["detail"] = r.detail
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as e:
         out, rc = {"status": "refuse", "reason": "internal-error", "detail": type(e).__name__}, 1
+    except (KeyboardInterrupt, SystemExit):  # target.stop: submit withdrew what it had created
+        out, rc = {"status": "refuse", "reason": "interrupted"}, 143
     target.emit(out, STDOUT_KEYS)
     return rc
 

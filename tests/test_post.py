@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -652,8 +653,8 @@ class Safety(Base):
     def test_interrupt_after_create_deletes_the_review(self):
         digest = self.confirmed()
         self.fake.stored_override = mock.Mock(side_effect=[KeyboardInterrupt, []])  # one Ctrl-C; cleanup then lists
-        with self.assertRaises(KeyboardInterrupt):
-            self.submit(digest)
+        rc, _, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
         self.assertEqual(self.fake.pending(), [])
 
     def test_a_branch_run_is_not_a_forge_target(self):
@@ -1518,8 +1519,12 @@ class FakeGitLab:
     def writes(self):
         return [c for c in self.calls if c[0] in ("POST", "PUT", "DELETE")]
 
-    def add_draft(self, note, author=42):
-        d = {"id": self.next_id, "note": note, "position": None, "author": {"id": author}}
+    def add_draft(self, note, position=None, commit_id=None):
+        """GitLab's documented draft note: one without a position still has a position object, with null places."""
+        d = {"id": self.next_id, "author_id": 42, "merge_request_id": 11, "resolve_discussion": False,
+             "discussion_id": None, "note": note, "commit_id": commit_id, "line_code": None,
+             "position": {**dict.fromkeys(("base_sha", "start_sha", "head_sha", "old_path", "new_path", "old_line",
+                                           "new_line", "line_range")), "position_type": "text", **(position or {})}}
         self.next_id += 1
         self.drafts.append(d)
         return d
@@ -1577,16 +1582,14 @@ class FakeGitLab:
             pos = dict(body["position"]) if body.get("position") else None
             if pos and self.drop_old_line:
                 pos.pop("old_line", None)
-            d = self.add_draft(body["note"])
-            d.update(position=pos, commit_id=body.get("commit_id"))
-            return self.ok(d)
+            return self.ok(self.add_draft(body["note"], pos, body.get("commit_id")))
         if (method, path) == ("POST", MR + "/draft_notes/bulk_publish"):
             assert body is None, body  # no note and no review state
             for d in self.drafts:
                 p = d["position"]
-                if p and (p["new_path"], p["new_line"]) in self.context and "old_line" not in p:
+                if (p["new_path"], p["new_line"]) in self.context and p["old_line"] is None:
                     return self.fail(500)  # GitLab accepts the draft and fails at publish
-            self.notes += [{"id": d["id"], "body": d["note"], "author": d["author"], "position": d["position"]}
+            self.notes += [{"id": d["id"], "body": d["note"], "author": {"id": d["author_id"]}, "position": d["position"]}
                            for d in self.drafts]
             self.drafts = []
             return 0, b"", b""
@@ -1694,6 +1697,46 @@ class GitLabSafety(GitLabBase):
         self.assertEqual(self.fake.writes(), [])
         self.assertEqual(self.fake.drafts, [d])
         self.assertFalse(os.path.exists(self.payload_path()))
+
+    def test_posting_md_gives_submit_a_timeout_that_outlasts_a_publish(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "review-code", "references", "posting.md")
+        with open(path, encoding="utf-8") as fh:
+            step = [ln for ln in fh.read().splitlines() if ln.startswith("3. Only on")][0]
+        self.assertIn("`timeout` of 600000", step)  # a Bash timeout stops submit mid-way; the cleanup then runs
+
+    def test_a_summary_draft_with_a_place_is_refused(self):
+        digest = self.confirmed()
+        inner = self.fake.route
+
+        def route(m, p, q, b):
+            got = inner(m, p, q, b)
+            if (m, p) == ("POST", MR + "/draft_notes") and self.fake.creates == 1:  # the summary draft
+                self.fake.drafts[-1]["position"]["new_path"] = "src/calc.py"  # a place: it may not pass as the summary
+            return got
+
+        self.fake.route = route
+        self.refused(self.submit(digest), "verify-failed")
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_sigterm_after_the_creates_withdraws_the_drafts(self):
+        def boom(*a):
+            raise RuntimeError("no handler")
+        old = {s: signal.signal(s, boom) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        for s, h in old.items():
+            self.addCleanup(signal.signal, s, h)
+        digest = self.confirmed()
+        inner, n = self.fake.route, []
+
+        def route(m, p, q, b):
+            if (m, p) == ("GET", MR + "/draft_notes") and self.fake.creates and not n:
+                n.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return inner(m, p, q, b)
+
+        self.fake.route = route
+        rc, out, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
+        self.assertEqual((self.fake.drafts, self.published()), ([], []))
 
     def test_a_draft_appearing_after_build_refuses_submit_before_any_write(self):
         digest = self.confirmed()
@@ -1814,7 +1857,7 @@ class GitLabSafety(GitLabBase):
             if (m, p) != ("POST", MR + "/draft_notes/bulk_publish"):
                 return real(m, p, q, b)
             d = self.fake.drafts.pop(0)  # GitLab published the summary draft, then failed on the next
-            self.fake.notes.append({"id": d["id"], "body": d["note"], "author": d["author"], "position": d["position"]})
+            self.fake.notes.append({"id": d["id"], "body": d["note"], "author": {"id": d["author_id"]}, "position": d["position"]})
             if also:
                 also()
             return self.fake.fail(500)
