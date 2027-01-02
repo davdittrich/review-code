@@ -54,7 +54,7 @@ The handoff may carry more blocks:
 
 ## Output
 
-Write one line per handoff, in the order listed, nothing else. Each line is a JSON array of [key, value] pairs, never an object; a list of cites is a list of such arrays. Cite paths are repository-relative; reason is one sentence:
+Reply once, with one line per handoff, in the order listed, nothing else. Each line is a JSON array of [key, value] pairs, never an object; a list of cites is a list of such arrays. Cite paths are repository-relative; reason is one sentence:
 
 [["id", "F-0123456789"], ["verdict", "confirmed"], ["evidence", [[["path", "src/calc.py"], ["line", 41], ["quote", "return sum(xs) / len(xs)"]]]], ["reason", "mean([]) passes the empty list straight to the division, and no caller checks for it."]]
 

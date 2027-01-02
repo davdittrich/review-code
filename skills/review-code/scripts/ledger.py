@@ -53,9 +53,11 @@ STDOUT_KEYS = {"status", "difference", "reason", "detail", "run", "label", "spec
 _ROLES = ("OWNER", "MEMBER", "COLLABORATOR")  # a comment by any other role is no spec: anyone may write one
 _ISSUE = re.compile(r"(?<![\w/&])#([0-9]{1,9})\b")  # nine digits at most: int() of a longer run is attacker-sized
 _MR_REF = re.compile(r"(?<![\w/&])!([0-9]{1,9})\b")
-_HOST = r"[A-Za-z0-9][\w.-]*"
-_XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
-_FILE_EXT = re.compile(r"\.(?:py|js|ts|tsx|jsx|md|rst|txt|go|rs|java|c|h|cpp|rb|php|json|ya?ml|toml|sh|cfg|ini|html|css)\Z", re.I)
+_HOST = r"[A-Za-z0-9][\w.-]*(?::[0-9]+)?"
+_REF_START = r"(?<![\w/.-])(?!(?<=:)[0-9]+/)"  # no part of a longer path; the `3000/` of `localhost:3000/` is a port
+_XREF = re.compile(_REF_START + r"([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
+_GL_XREF = re.compile(_REF_START + r"([A-Za-z0-9][\w.-]*(?::[0-9]+(?=/))?(?:/[\w.-]+)+)#([0-9]{1,9})\b")  # on GitLab: subgroups, or a host in front
+_ANY_EXT = re.compile(r"\.[A-Za-z]\w*\Z")  # shortcut: below two folders any extension is a file, so g/sub/my.app#1 is too; its issue URL is not
 _GH_URL = re.compile(r"https?://(%s)/([\w.-]+/[\w.-]+)/issues/([0-9]{1,9})\b" % _HOST)
 _GL_URL = re.compile(r"https?://(%s)/([\w.-]+(?:/[\w.-]+)+?)/-/issues/([0-9]{1,9})\b" % _HOST)
 INDEX = "--cached"  # _grep rev that searches the index (staged target)
@@ -100,7 +102,7 @@ def _dec(raw: bytes) -> str:
 
 def _worktree_names(repo: str, untracked: List[str]) -> List[str]:
     tracked = [_dec(n) for n in target.git_bytes(["ls-files", "-z"], repo).split(b"\0") if n]
-    return sorted(n for n in set(tracked) | set(untracked) if os.path.lexists(os.path.join(repo, n)))
+    return sorted(n for n in target.unlinked(repo, set(tracked) | set(untracked)) if os.path.lexists(os.path.join(repo, n)))
 
 
 def _blob_stream(repo: str, oids) -> Iterator[Tuple[str, int, Optional[bytes]]]:
@@ -134,7 +136,7 @@ def _grep(repo: str, rev: Optional[str], patterns: List[str], names_only: bool =
                            check=False, env={"LC_ALL": "C"})  # bytes: [^..] misses an invalid UTF-8 byte
     pre = len(rev) + 1 if rev and rev != INDEX else 0  # `--cached` prints bare paths, a rev prefixes "rev:"
     if names_only:
-        return [(_dec(r[pre:]), 0) for r in raw.split(b"\0") if r]
+        return _drop_linked(repo, rev, [(_dec(r[pre:]), 0) for r in raw.split(b"\0") if r])
     hits, i, n = [], 0, len(raw)
     while i < n:  # path NUL line NUL text NL: scan NULs first so a newline in a path cannot split a record
         a = raw.find(b"\0", i)
@@ -144,7 +146,15 @@ def _grep(repo: str, rev: Optional[str], patterns: List[str], names_only: bool =
         c = raw.find(b"\n", b + 1)
         hits.append((_dec(raw[i + pre:a]), int(raw[a + 1:b]), _dec(raw[b + 1:] if c < 0 else raw[b + 1:c])))
         i = n if c < 0 else c + 1
-    return hits
+    return _drop_linked(repo, rev, hits)
+
+
+def _drop_linked(repo: str, rev: Optional[str], hits: List[tuple]) -> List[tuple]:
+    """`hits` without those of a path behind a linked folder: git grep of the working tree (no rev) reads through the link."""
+    if rev:
+        return hits
+    keep = target.unlinked(repo, {h[0] for h in hits})
+    return [h for h in hits if h[0] in keep]
 
 
 def defined_name(text: str) -> str:
@@ -184,9 +194,7 @@ def _diff_symbols(diff: Iterable[str]) -> Iterator[Tuple[str, str, str]]:
                 yield from _def_names([("hunk header", parts[2])], cur)
         elif hdr:
             if line.startswith(("--- ", "+++ ")):
-                p = sanitize.unquote_path(line[4:])
-                if p != "/dev/null":
-                    cur = p[2:]
+                cur = sanitize._hdr_path(line[4:], "a/" if line[0] == "-" else "b/") or cur
         elif line[:1] in ("+", "-"):
             yield from _def_names([("changed line", line[1:])], cur)
         elif line[:1] == " ":
@@ -195,7 +203,7 @@ def _diff_symbols(diff: Iterable[str]) -> Iterator[Tuple[str, str, str]]:
 
 def _file_symbols(repo: str, included: List[str]) -> Iterator[Tuple[str, str, str]]:
     for p in included:
-        status, got = target.read_working(os.path.join(repo, p), target.MAX_FILE)  # 6xl.91: never a symlink or FIFO
+        status, got = target.read_working(p, target.MAX_FILE, repo)  # 6xl.91: never a symlink or FIFO
         if status != "ok":
             continue
         text = got.decode("utf-8", "replace")
@@ -519,7 +527,7 @@ def _rubrics(run: str, paths, repo: str) -> list:
         if os.path.commonpath([os.path.realpath(full), root]) == root:  # a rubric from the reviewed repository is the change's own text
             raise target.Refuse("bad-rubric", "the --rubric file is inside the reviewed repository")
         try:
-            status, data = target.read_working(full, target.MAX_FILE)
+            status, data = target.read_working(full, target.MAX_FILE, None)
         except OSError:  # a directory: open succeeds, fdopen refuses
             status, data = "special", None
         text = _text(data) if status == "ok" else None
@@ -567,7 +575,7 @@ def _conventions(run: str, repo: str, mb: str, head: str, files: List[str], head
             diff = head_ls.get(p, (None, None))[1] != base_ls[p][1]
         else:
             fp = os.path.join(repo, p)
-            ok = os.path.lexists(fp) and stat.S_ISREG(os.lstat(fp).st_mode)
+            ok = os.path.lexists(fp) and target.unlinked(repo, [p]) and stat.S_ISREG(os.lstat(fp).st_mode)
             diff = not ok or target.git(["hash-object", "--no-filters", "--", p], repo).strip() != base_ls[p][1]
         return False, {"file": p, "source": "base", "copy": "conventions/" + p, "differs_on_head": diff, "how": "base-ref"}
 
@@ -814,15 +822,11 @@ def _materialize(run: str, repo: str, listing: Optional[dict], included: List[st
     pin = [p for p in jobs if p in copy]
     pin_ls = listing if listing is not None and tj["kind"] not in target.INPLACE else \
         _pinned_listing(repo, tj["pinned_tree"], pin) if pin else {}
-    top = os.path.realpath(repo) + os.sep
     want = {}
     for p in jobs:
         ls = pin_ls if p in copy else listing
         if ls is None:
-            fp = os.path.join(repo, p)
-            if not (os.path.realpath(os.path.dirname(fp)) + os.sep).startswith(top):
-                continue  # a parent directory that leads out of the repository
-            status, got = target.read_working(fp, target.MAX_FILE)
+            status, got = target.read_working(p, target.MAX_FILE, repo)
             if status == "ok":
                 emit(p, got)
             elif status in ("symlink", "special", "too-large"):  # a link into the host never enters the run dir
@@ -831,7 +835,7 @@ def _materialize(run: str, repo: str, listing: Optional[dict], included: List[st
         mode, oid = ls.get(p, (None, None))
         if mode is None and p in copy and _ESCAPED.search(p):  # an escaped difference name: the raw one holds hidden characters
             skipped.append({"path": p, "reason": "hidden-name"})
-        elif mode == "120000":
+        elif mode == "120000" or mode is None and p in inc and not target.unlinked(target.root_of(tj), [p]):
             skipped.append({"path": p, "reason": "symlink"})
         elif mode == "160000":
             skipped.append({"path": p, "reason": "submodule"})
@@ -892,17 +896,24 @@ def _forge(tj: dict) -> Tuple[Optional[dict], List[dict]]:
         return None, []
 
 
-def _own_repo(tj: dict) -> Tuple[str, str]:
-    """(forge tool, host/owner/repo) of the target's repository: from the PR or MR URL, else from the checkout's remotes."""
+def _own_repo(tj: dict) -> Tuple[str, str, bool]:
+    """`target.own_repo` of the target's repository: from the PR or MR URL, else from the checkout's remotes."""
     u = urlparse(tj.get("url") or "")
     m = re.match(r"(/.+?)/(?:-/)?(?:pull|merge_requests)/\d+\Z", u.path.rstrip("/"))
-    tool, repo = ("", _host(u.netloc) + m.group(1)) if u.netloc and m else target.own_repo(tj["repo"])
-    return {"pr": "gh", "mr": "glab"}.get(tj["kind"], tool), repo.removeprefix("www.")
+    tool, repo, web = ("", _host(u.netloc) + m.group(1), True) if u.netloc and m else target.own_repo(tj["repo"])
+    return {"pr": "gh", "mr": "glab"}.get(tj["kind"], tool), repo.removeprefix("www."), web
 
 
 def _host(netloc: str) -> str:
     """One spelling per host: the target's URL and an issue URL are compared as text."""
-    return netloc.lower().removeprefix("www.")
+    return target.web_host(netloc).removeprefix("www.")
+
+
+def _is_own(repo: str, own: str, web: bool) -> bool:
+    """Whether the `-R` value `repo` names the own repository. Two web ports are two servers; an ssh remote (not `web`) names
+    no web port, so any fits."""
+    a, b = (r.lower().removeprefix("github.com/") for r in (repo if web else re.sub(r"\A([^/:]+):[0-9]+/", r"\1/", repo), own))
+    return a == b
 
 
 def _issue(tool: str, where: List[str], n, cwd: str, label: str) -> Optional[Tuple[str, List[Tuple[str, str]], int, List[dict]]]:
@@ -931,15 +942,33 @@ def _issue(tool: str, where: List[str], n, cwd: str, label: str) -> Optional[Tup
         return None
 
 
-def _xrefs(prose: List[str], tool: str, host: str) -> List[tuple]:
+def _named(full: str, host: str) -> Optional[Tuple[str, str]]:
+    """(`-R` value, repository path) of a written `[host/]owner/repo`, or None for a host other than `host`: that one needs the issue URL."""
+    at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
+    head, _, rest = full.partition("/")
+    if "/" in rest:
+        h = _host(head)
+        if h.partition(":")[0] == host.partition(":")[0]:
+            return (h + "/" if ":" in head else at) + rest, rest  # a written port stays: _is_own decides if it is the own server
+        if "." in head:  # shortcut: a top group with a dot that holds a subgroup reads as a host; its issue URL does not
+            return None
+    return None if ":" in head else (at + full, full)
+
+
+def _xrefs(prose: List[str], tool: str, host: str, files=()) -> List[tuple]:
     """Issues named with their repository, in text order: (tool, `-R` value, number, label) for
     owner/repo#N (the target's `tool` and `host`), GitHub issue URLs (gh) and GitLab issue URLs (glab).
-    Other trackers cannot be fetched."""
-    at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
+    Other trackers cannot be fetched. `files` holds the paths of the review: src/app.py#12 is a file and a line, no repository."""
+    tops = {f.partition("/")[0] for f in files if "/" in f}
+    ends = {"/".join(f.rsplit("/", 2)[-2:]) for f in files}  # a text may name a path from a subfolder
     seen, out = set(), []
     for t in prose:
-        hits = [(m.start(), tool, at + m.group(1), m.group(2)) for m in _XREF.finditer(t)
-                if not _FILE_EXT.search(m.group(1))]  # src/app.py#12 is a file and a line, not a repository
+        hits = []
+        for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t):
+            repo, r = _named(m.group(1), host) or (None, "")
+            if repo and not (m.group(1) in files or r in ends or sanitize.is_prose_file(r)
+                             or _ANY_EXT.search(r) and (r.count("/") > 1 or r.partition("/")[0] in tops)):
+                hits.append((m.start(), tool, repo, m.group(2)))
         for m in _GH_URL.finditer(t):
             h = _host(m.group(1))
             hits.append((m.start(), "gh", m.group(2) if h == "github.com" else h + "/" + m.group(2), m.group(3)))
@@ -1083,7 +1112,7 @@ def _spec_files(repo: str, head_ls: dict, spec: Optional[str], toks: set, every:
                 root, fp = os.path.realpath(repo), os.path.realpath(os.path.join(repo, spec))
                 if not fp.startswith(root + os.sep):
                     raise target.Refuse("bad-spec", "the --spec path must be inside the repository")
-                status, got = target.read_working(fp, target.MAX_FILE)  # 6xl.91: no FIFO, bounded read
+                status, got = target.read_working(fp, target.MAX_FILE, None)  # 6xl.91: no FIFO, bounded read
                 if status != "ok":
                     raise target.Refuse("bad-spec", "the --spec file is %s" % {
                         "too-large": "over %d bytes" % target.MAX_FILE}.get(status, "not a readable regular file"))
@@ -1116,11 +1145,11 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     prose = messages + [body]
     ids = {int(n) for t in prose for n in _ISSUE.findall(t)} | (forge["closing"] if forge else set())
     # a reference that names the target's own repository is an own issue: one fetch, one section
-    tool, own = _own_repo(tj)
-    where, here = ["-R", own] if own else [], own.lower().removeprefix("github.com/")
-    xrefs = _xrefs(prose, tool, own.split("/")[0])
-    ids |= {int(x[2]) for x in xrefs if x[1].lower() == here}
-    xrefs = [x for x in xrefs if x[1].lower() != here]
+    tool, own, web = _own_repo(tj)
+    where = ["-R", own] if own else []
+    xrefs = _xrefs(prose, tool, own.split("/")[0], {*head_ls, *tj["included"]})
+    ids |= {int(x[2]) for x in xrefs if _is_own(x[1], own, web)}
+    xrefs = [x for x in xrefs if not _is_own(x[1], own, web)]
     if kind == "pr":
         ids.discard(tj["number"])
     if kind == "mr":

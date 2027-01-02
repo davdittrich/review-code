@@ -52,7 +52,7 @@ OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # SHA-1 or SHA-256, lowercas
 PR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/pull/([0-9]+)(?:[/?#].*)?", re.S)
 MR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/-/merge_requests/([0-9]+)(?:[/?#].*)?", re.S)
 _DIGITS = re.compile(r"[0-9]+")
-_REMOTE_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?[:/](.+?)/?", re.I | re.S)
+_REMOTE_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://(?:[^@/]+@)?(?P<host>[^/:]+)(?::[0-9]+)?/|(?:[^@/]+@)?(?P<scp>[^/:]+)[:/])(?P<path>.+?)/?", re.I | re.S)
 _SSH_443 = {"ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com"}  # a forge's ssh host for port 443
 _WEB_HOST = re.compile(r".+\.[a-z]{2,}(?::[0-9]+)?")  # a host such as github.com-work is an unresolved ssh alias, no forge
 _OWN_ORDER = ("upstream", "origin")  # gh's order without its "github": a mirror beside a GitLab origin must not win
@@ -497,15 +497,20 @@ def _repo_key(url: str) -> Optional[str]:
     m = _REMOTE_URL.fullmatch(url.strip())
     if not m:
         return None
-    path = m.group(2)
+    host, path = m["host"] or m["scp"], m["path"]
     if path.lower().endswith(".git"):
         path = path[:-4]
-    return (_SSH_443.get(m.group(1).lower(), m.group(1)) + "/" + path).lower()
+    return (_SSH_443.get(host.lower(), host) + "/" + path).lower()
+
+
+def web_host(host: str) -> str:
+    """One spelling per web server: lowercase, its port only when it is not the default of http or https."""
+    return re.sub(r":(?:80|443)\Z", "", host.lower())
 
 
 def _forge_key(host: str, path: str) -> str:
-    """Lowercase host/path without the web port, the form `_repo_key` gives a remote (an ssh port is not the web port)."""
-    return (re.sub(r":[0-9]+\Z", "", host) + "/" + path).lower()
+    """Lowercase host/path of a repository named by a web URL, for `_remote_of`."""
+    return web_host(host) + "/" + path.lower()
 
 
 def _remote_config(cwd: str, key: str) -> List[tuple]:
@@ -527,7 +532,7 @@ def _remotes(cwd: str) -> List[tuple]:
     """(name, repo key, web host with its port or None) from the raw remote URLs; `git remote get-url` would expand insteadOf."""
     rows = [(name, _repo_key(url), re.match(r"https?://(?:[^@/]*@)?([^/]+)", url.strip(), re.I))
             for name, url in _remote_config(cwd, "url")]
-    return [(name, key, web.group(1).lower() if web else None) for name, key, web in rows
+    return [(name, key, web_host(web.group(1)) if web else None) for name, key, web in rows
             if key and name and not name.startswith("-")]
 
 
@@ -543,35 +548,40 @@ def _ssh_host(host: str, cwd: str) -> str:
 
 def _remote_of(key: str, cwd: str) -> Optional[str]:
     """The remote that is repository `key`: one that names its host, else an ssh:// or scp-like one whose path is the
-    repository's and whose host the user's ssh config resolves to that host. Other schemes are never aliases."""
+    repository's and whose host the user's ssh config resolves to that host. Other schemes are never aliases.
+    Two web ports are two servers. A URL without one comes second: a forge behind a proxy may not know its own port."""
     rows, (host, path) = _remotes(cwd), key.split("/", 1)
+    name = host.partition(":")[0]
+    near = [(n, web) for n, k, web in rows if k == name + "/" + path]
     ssh = {n for n, u in _remote_config(cwd, "url") if not re.match(r"(?!ssh://)[a-z][a-z0-9+.-]*://", u.strip(), re.I)}
-    return next((n for n, k, _ in rows if k == key), None) or next(
-        (n for n, k, _ in rows if n in ssh and k.split("/", 1)[1] == path and _ssh_host(k.split("/", 1)[0], cwd) == host),
+    return next((n for n, web in near if web in (None, host)), None) or next(
+        (n for n, web in near if name in (web, host)), None) or next(
+        (n for n, k, _ in rows if n in ssh and k.split("/", 1)[1] == path and _ssh_host(k.split("/", 1)[0], cwd) == name),
         None)
 
 
-def own_repo(cwd: str) -> Tuple[str, str]:
-    """(forge tool, host/owner/repo) of this checkout: the `gh repo set-default` choice, else _OWN_ORDER, else the only
-    remote. ("gh", "") when none of these names a forge: gh then picks by the hosts it knows."""
+def own_repo(cwd: str) -> Tuple[str, str, bool]:
+    """(forge tool, host/owner/repo, whether a web URL named the host, so that its port is known) of this checkout: the
+    `gh repo set-default` choice, else _OWN_ORDER, else the only remote. ("gh", "", False) when none of these names a
+    forge: gh then picks by the hosts it knows."""
     rows = _remotes(cwd)
     if not rows:
-        return "gh", ""
+        return "gh", "", False
     chosen = dict(_remote_config(cwd, "gh-resolved"))
     name, key, web = min(rows, key=lambda r: (r[0] not in chosen,
                                               _OWN_ORDER.index(r[0]) if r[0] in _OWN_ORDER else len(_OWN_ORDER)))
     if name not in chosen and name not in _OWN_ORDER and len(rows) > 1:
-        return "gh", ""
+        return "gh", "", False
     host, path = key.split("/", 1)
     host = web or _ssh_host(host, cwd)  # glab knows a host by its web port too
     if not _WEB_HOST.fullmatch(host):
-        return "gh", ""
+        return "gh", "", False
     if chosen.get(name, "base") != "base":
         path = chosen[name].lower()
     # shortcut: a GitLab host is known by its name or a .gitlab-ci.yml, so an Enterprise host without "github" in its
     # name that has one reads as GitLab; ask glab's config then
     gitlab = "gitlab" in host or "github" not in host and os.path.isfile(os.path.join(cwd, ".gitlab-ci.yml"))
-    return "glab" if gitlab else "gh", host + "/" + path
+    return "glab" if gitlab else "gh", host + "/" + path, web is not None
 
 
 def shown(name: str) -> str:
@@ -779,11 +789,23 @@ def _have(oid: str, cwd: str) -> bool:
 _NAME_FLAGS = ["-r", "-z", "-M", "--numstat", "--no-ext-diff", "--no-textconv"]
 
 
-def read_working(path: str, limit: int) -> Tuple[str, object]:
-    """("ok", bytes) | ("symlink"|"special"|"missing", None) | ("too-large", size) for a working-copy file. It is
-    opened without following a link or blocking on a FIFO, and judged on the open descriptor."""
+def unlinked(top: str, names) -> set:
+    """The repository paths of `names` with no link among their folders in the checkout `top`. git calls a path behind a
+    linked folder deleted; a read of it returns a file of another place, one of the host's too."""
+    root = os.path.realpath(top)
+    dirs = {d: os.path.normpath(os.path.join(root, d)) for d in {os.path.dirname(n) for n in names}}
+    plain = {d for d, full in dirs.items() if os.path.realpath(full) == full}
+    return {n for n in names if os.path.dirname(n) in plain}
+
+
+def read_working(path: str, limit: int, top: Optional[str]) -> Tuple[str, object]:
+    """("ok", bytes) | ("symlink"|"special"|"missing", None) | ("too-large", size) for `path` of the checkout `top`, or for
+    a file the user named (`top` None: its folders may be links). It is opened without following a link, in its folders
+    neither, or blocking on a FIFO, and judged on the open descriptor."""
+    if top is not None and not unlinked(top, [path]):
+        return "symlink", None
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        fd = os.open(os.path.join(top or "", path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError as e:
         return ("symlink" if e.errno == errno.ELOOP else "missing"), None
     with os.fdopen(fd, "rb") as fh:
@@ -867,8 +889,8 @@ def _parent_key(kind: str, info: dict, cwd: str) -> Optional[str]:
         name = "%s/%s" % (o.get("login"), p.get("name")) if isinstance(o, dict) and isinstance(o.get("login"), str) \
             and isinstance(p.get("name"), str) else None
     else:
-        web = MR_URL.fullmatch(info["url"]).group(1)  # web host with its port; one argv, so no dash reads as a flag
-        j = glab_json(["api", "--hostname=" + web, "projects/" + urllib.parse.quote(path, safe="")], cwd)
+        # one argv, so no dash reads as a flag
+        j = glab_json(["api", "--hostname=" + host, "projects/" + urllib.parse.quote(path, safe="")], cwd)
         p = j.get("forked_from_project") if isinstance(j, dict) else None
         name = p.get("path_with_namespace") if isinstance(p, dict) else None
     return _forge_key(host, name) if isinstance(name, str) else None
@@ -1148,7 +1170,7 @@ def _files(names: List[str], top: str) -> dict:
     left out, and one over the cap gets only its size."""
     out = {}
     for n in names:
-        status, got = read_working(os.path.join(top, n), MAX_FILE)
+        status, got = read_working(n, MAX_FILE, top)
         if status == "ok":
             out[n] = _scan(got)
         elif status == "too-large":
@@ -1171,6 +1193,9 @@ def filter_files(kind: str, plan: dict, names: List[str], top: str) -> tuple:
         excluded.append({"path": n, "reason": reason, "detail": detail})
 
     working = kind in ("unstaged", "worktree", "path", "repo")
+    # git's combined diff of an unmerged path reads its file through a linked folder
+    behind_link = set(names) - unlinked(top, names) if working else set()
+    behind_link &= {e.partition("\t")[2] for e in _split(git_bytes(["ls-files", "-u", "-z"], top))} if behind_link else behind_link
     memo = {}
 
     def lists():  # review-code-mosd: the two tree passes are built on first need, not for a lockfile-only change
@@ -1191,6 +1216,8 @@ def filter_files(kind: str, plan: dict, names: List[str], top: str) -> tuple:
             drop(n, "lockfile", "basename")  # a lockfile name that is a gitlink is dropped as a lockfile: never read either way
         elif n in lists()["links"]:
             drop(n, "submodule", "a tracked gitlink (submodule), never read")
+        elif n in behind_link:
+            drop(n, "symlink", "an unmerged path behind a linked folder, never read")
         elif n in nested:
             drop(n, "nested-repository", "an untracked nested repository or worktree, never read")
         elif isdir:
@@ -1392,9 +1419,10 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
     with the kind's working files hashed raw (no filter runs, the stored bytes are the bytes on disk); the checkout, its
     index and its refs are only read. The difference tags each path where the checkout differs from the pinned tree:
     `modified`, `untracked` (in the checkout, not ignored, not in the tree) or `absent-in-checkout`; in place it holds
-    only the worktree edits of `staged` (its tree is the index) and files the tree could not take. Its cost follows the
-    change and the drift: one raw diff, one untracked listing, one config read in place, at most one hash-object and one
-    update-index; with a filter driver configured, one ls-files and one check-attr more, and every filtered file read."""
+    only the worktree edits of `staged` (its tree is the index) and files the tree could not take, and for every kind a tracked path whose
+    file lies behind a link that leads elsewhere, or is a link that the pinned tree does not hold. Each call lists the whole index and checks every tracked path for a link;
+    the rest follows the change: one raw diff, one untracked listing, one config read in place, at most one hash-object and one
+    update-index; with a filter driver configured, one check-attr more, and every filtered file read."""
     idx = os.path.join(run, "index.tmp")
     real = os.path.join(top, _rev_path("--git-path", top, "index"))
     if os.path.exists(real):
@@ -1408,19 +1436,28 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
     imode = {p: m[1:7] for m, p in zip(f[0::2], f[1::2]) if m[1:7] in REGULAR}
     other = plan["untracked"] if kind in ("unstaged", "worktree") else plan["others"] if "others" in plan else \
         _untracked(top)  # path and repo listed theirs already
+    # a tracked path whose file is one of another place: skip-worktree and assume-unchanged hide it from the diff, and a lane
+    # reads a path that no list names at the root
+    # "<mode> <oid> <stage>\t<path>" per entry; an unmerged path repeats
+    ent = [(e[:6], e.partition("\t")[2]) for e in _split(git_bytes(["ls-files", "-s", "-z"], top, env=env))]
+    real_dir = unlinked(top, [p for _, p in ent] + list(other))  # the paths with no link among their folders
+    root, outside, swapped = os.path.join(os.path.realpath(top), ""), {}, {}
+    for m, p in ent:
+        link = p in real_dir and os.path.islink(os.path.join(top, p))
+        if p not in real_dir or link and not os.path.join(os.path.realpath(os.path.join(top, p)), "").startswith(root):
+            outside[p] = "modified"
+        elif link and m != "120000":
+            swapped[p] = "modified"  # a link in the place of a file: equal to the pinned tree once that link is pinned
     tmp, blobs, idxmode = [], {}, {}
     try:
-        if not inplace:
-            paths = {p: "absent-in-checkout" if s == "D" else "untracked" if s == "A" else "modified" for s, p in edits}
-            # shortcut: an untracked file at a pinned path is tagged modified unread; compare blobs if a tag must be exact
-            paths.update((p, "modified" if p in paths else "untracked") for p in other)
-        else:
-            paths = {p: "absent-in-checkout" if s == "D" else "modified" for s, p in edits}
-            paths.update((p, "untracked") for p in other)
+        paths = {p: "absent-in-checkout" if s == "D" else "untracked" if s == "A" and not inplace else "modified" for s, p in edits}
+        # shortcut: an untracked file at a pinned path is tagged modified unread; compare blobs if a tag must be exact
+        paths.update((p, "modified" if p in paths else "untracked") for p in other)
+        paths = {**swapped, **outside, **paths}
+        if inplace:
             if kind != "staged" and _NO_FILTERS.get(top):  # a filter is configured: an unedited file's blob is filtered
-                # "<mode> <oid> <stage>\t<path>" per entry (an unmerged path repeats); the raw diff lists only edits, so an
-                # unedited file's index mode comes from here, which core.fileMode=false makes the only mode that counts
-                ent = [(e[:6], e.partition("\t")[2]) for e in _split(git_bytes(["ls-files", "-s", "-z"], top, env=env))]
+                # the raw diff lists only edits, so an unedited file's index mode comes from here, which core.fileMode=false
+                # makes the only mode that counts
                 for m, p in ent:
                     if m in REGULAR:
                         idxmode.setdefault(p, m)
@@ -1428,15 +1465,20 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
                     p + "\0" for p in dict.fromkeys(p for _, p in ent)).encode("utf-8", "surrogateescape")))
                 paths.update((p, "modified") for p, v in zip(attrs[0::3], attrs[2::3])
                              if v not in ("unspecified", "unset") and p not in paths)  # so it is hashed as on disk
-            # staged pins the index as it is; every other in-place kind pins the whole checkout, so its difference is empty
+            # staged pins the index as it is; every other in-place kind pins the whole checkout, so its difference
+            # holds only the paths in `outside` and those whose content is not pinned below (a folder, a FIFO, an oversized file)
             take = [] if kind == "staged" else sorted(paths)
             zero, srcs = "0" * len(plan["head"]), []
             # core.fileMode=false: the exec bit on disk means nothing, so a tracked file keeps its index mode, a new one 100644
             trust = git(["config", "--type=bool", "--get", "core.fileMode"], top, check=False).strip() != "false"
-            # an unmerged path has no stage-0 entry to pin: the staged tree leaves it out, and it stays in the difference
-            unmerged = {p: "0 " + zero for s, p in edits if s == "U"} if kind == "staged" else {}
-            recs = dict(unmerged)
+            # an unmerged path has no stage-0 entry to pin: unless its file is hashed below, the tree leaves it out, and a file on disk stays in the difference
+            recs = {p: "0 " + zero for s, p in edits if s == "U"}
+            unmerged = {p for p in recs if os.path.lexists(os.path.join(top, p))}
             for p in take:
+                if p not in real_dir:  # behind a linked folder: the file there is another one, so the index entry stays, or git's "deleted"
+                    if paths[p] == "absent-in-checkout":
+                        recs[p] = "0 " + zero
+                    continue
                 try:
                     st = os.lstat(os.path.join(top, p))
                 except OSError:
@@ -1462,7 +1504,7 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
                 recs.update(blobs)
             tree = _write_index_tree(top, env, b"".join(
                 ("%s\t" % recs[p]).encode() + p.encode("utf-8", "surrogateescape") + b"\0" for p in sorted(recs)))
-            paths = {p: t for p, t in paths.items() if p not in recs or p in unmerged}
+            paths = {p: t for p, t in paths.items() if p not in recs or p in outside or p in unmerged and p not in blobs}
     finally:
         for t in tmp + [idx]:
             if os.path.exists(t):
@@ -1574,13 +1616,15 @@ def integrity_changes(top: str, snap: dict) -> dict:
 
 def _checkout_root(top: str, head: str) -> str:
     """top when it has head checked out, else the first other worktree that does, else top (fix mode then refuses)."""
+    if _head_oid(top) == head:
+        return os.path.realpath(top)
     held = []
     common = os.path.realpath(os.path.join(top, _rev_path("--git-common-dir", top)))  # a separate git dir is listed as the main worktree
     for blk in git_bytes(["worktree", "list", "--porcelain"], top, check=False).decode("utf-8", "surrogateescape").split("\n\n"):
         f = {k: v for k, _, v in (ln.partition(" ") for ln in blk.split("\n"))}
         if f.get("HEAD") == head and "bare" not in f and "prunable" not in f and os.path.isdir(f.get("worktree", "")) and os.path.realpath(f["worktree"]) != common:
             held.append(os.path.realpath(f["worktree"]))
-    return os.path.realpath(top) if os.path.realpath(top) in held or not held else held[0]
+    return held[0] if held else os.path.realpath(top)
 
 
 def _write_difference(run: str, tree: Optional[str], paths: dict) -> Tuple[str, str]:
@@ -1719,7 +1763,7 @@ def _file_hashes(options: List[str], cwd: str) -> dict:
         if flag == "--spec" and not os.path.lexists(full):
             full = os.path.join(_toplevel(cwd), path)
         try:
-            status, data = read_working(os.path.realpath(full), MAX_FILE)
+            status, data = read_working(os.path.realpath(full), MAX_FILE, None)
         except OSError:  # a directory
             status = "special"
         out[path] = hashlib.sha256(data).hexdigest() if status == "ok" else None

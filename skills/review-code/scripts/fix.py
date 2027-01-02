@@ -318,7 +318,7 @@ def _changed_lines(a: bytes, b: bytes) -> int:
 
 
 def _tests(run: str, st: dict) -> dict:
-    """Run the stored command once in the checkout `_root` returns (the worktree holding the reviewed head; else the repository top). pass: exit 0 and no timeout or launch error."""
+    """Run the stored command once in the checkout `target.root_of` returns (the worktree holding the reviewed head; else the repository top). pass: exit 0 and no timeout or launch error."""
     raw = _read(os.path.join(_fixdir(run), "plan.json"))
     if hashlib.sha256(raw).hexdigest() != st["digest"]:
         raise target.Refuse("digest-mismatch")
@@ -326,15 +326,15 @@ def _tests(run: str, st: dict) -> dict:
     ledger.trust_gate(run, command)
     home, tmp = (os.path.join(_fixdir(run), n) for n in ("home", "tmp"))
     for d in (home, tmp):
-        shutil.rmtree(d, ignore_errors=True)
+        repro._remove(d)
         os.mkdir(d, 0o700)
     env = {k: os.environ[k] for k in repro.ENV_KEEP if k in os.environ}
     env.update(HOME=home, TMPDIR=tmp)
     try:
         res = repro._execute(command, target.root_of(target.load_target(run)), env, "", timeout=TIMEOUT)  # empty id: only the exit counts
     finally:
-        shutil.rmtree(home, ignore_errors=True)
-        shutil.rmtree(tmp, ignore_errors=True)
+        repro._remove(home)
+        repro._remove(tmp)
     tail = sanitize.escape_for_code(res["tail"])[0]
     if res["outcome"] in ("timeout", "error"):
         return {"outcome": res["outcome"], "exit": res["exit"], "tail": tail}

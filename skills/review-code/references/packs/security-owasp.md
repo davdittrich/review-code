@@ -1,6 +1,6 @@
 # Pack: security-owasp
 
-Applies to changes whose paths or content touch authentication, sessions, tokens, cryptography, uploads, queries or command execution. Checks are grouped by OWASP Top 10:2025 category name. Every finding here needs a traced path from an untrusted source to the sink: name the source, each hop and the sink, or do not report it.
+Checks are grouped by OWASP Top 10:2025 category name. Every finding here needs a traced path from an untrusted source to the sink: name the source, each hop and the sink, or do not report it.
 
 ## Checks
 

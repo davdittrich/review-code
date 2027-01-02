@@ -292,7 +292,7 @@ class Categories(Base):
         self.assertEqual((rc, json.loads(buf.getvalue())["label"]), (0, "triage"))
 
     def test_ledger_cli_rejects_extra_or_malformed_args(self):
-        # WR-02: anything but `build --run DIR [--spec PATH]` is a usage refusal
+        # WR-02: a malformed argv is a usage refusal
         for argv in (["build", "--run", "R", "--spec", "x", "extra"], ["build", "--run", "R", "--spec"],
                      ["build", "--run", "R", "--found", "x"], ["build", "--run", "R", "--found"],
                      ["build", "--run", "R", "extra"], ["build", "--run", "R", "--bogus", "x"]):
@@ -479,7 +479,7 @@ class NitConventions(Base):
 
 class Conventions(Base):
     def test_conventions_base_only(self):
-        base = self.base({"CLAUDE.md": "base rule\n", "src/a.py": "pass\n"})
+        self.base({"CLAUDE.md": "base rule\n", "src/a.py": "pass\n"})
         self.branch({"CLAUDE.md": "head rule INJECT-RULE\n", "REVIEW.md": "INJECT-RULE review\n"})
         _, led = self.build()
         with open(os.path.join(self.run_dir, "conventions", "CLAUDE.md"), "rb") as fh:
@@ -494,7 +494,6 @@ class Conventions(Base):
             for n in names:
                 with open(os.path.join(root, n), "rb") as fh:
                     self.assertNotIn(b"INJECT-RULE", fh.read())
-        self.assertTrue(base)
 
     def _fresh(self, name):
         """A new repo and run dir inside the same isolated environment (no second setUp)."""
@@ -974,7 +973,6 @@ class Tree(Base):
         ledger.build(self.run_dir)
         self.assertIn({"path": "p.fifo", "reason": "special"}, self.load()["tree"]["skipped"])
 
-    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
     def test_tree_hidden_text_in_place_is_scanned(self):
         self.base({"a.md": "x\n"})
         with open(os.path.join(self.repo, "a.md"), "w", encoding="utf-8") as fh:
@@ -1561,8 +1559,34 @@ class Spec(Base):
         _, led = self.build(kind="path", included=["notes/prd.md"], found=["notes/prd.md", "notes/other.md"])
         self.assertEqual([s["ref"] for s in led["spec"]["sources"]], ["notes/other.md"])
 
+    def test_a_reference_with_a_port_or_a_subgroup_is_found(self):  # GitHub #124
+        files = ("src/app.py", "R/a.R", "doc/b.txt", "pkg/lib/util.py")
+        for tool, text, want in (
+                ("gh", "see vercel/next.js#123", "vercel/next.js"), ("gh", "lib/util.py#3", None),
+                ("glab", "see gitlab.com/g/p#5 other.example:8443/g/p#6 localhost:3000/page#2", None),
+                ("glab", "git.example.com:8443/g/p#5", "git.example.com:8443/g/p"),
+                ("glab", "git.example.com:443/g/p#5", "git.example.com/g/p"),
+                ("glab", "https://git.example.com:8443/g/p/-/issues/3", "git.example.com:8443/g/p"),
+                ("gh", "https://ghe.example.com:8443/o/r/issues/3", "ghe.example.com:8443/o/r"),
+                ("glab", "see g/sub/p#5", "git.example.com/g/sub/p"), ("gh", "see g/sub/p#5", None),
+                ("glab", "src/app.py#12 docs/a/b.md#3 src/main/Foo.kt#1 docs/a/readme.markdown#3 http://localhost:3000/docs/page#2", None),
+                ("glab", "docs/readme.markdown#3 src/Foo.kt#1 R/utils.R#12 doc/a.adoc#1 http://localhost:3000/page#2", None),
+                ("gh", "docs/readme.markdown#3 src/Foo.kt#1 R/utils.R#12 doc/a.adoc#1 http://localhost:3000/page#2", None),
+                ("gh", "see socketio/socket.io#1", "socketio/socket.io"),
+                ("glab", "Git.Example.Com/g/sub/p#5", "git.example.com/g/sub/p"), ("glab", "Fixes:g/p#3", "git.example.com/g/p"),
+                ("glab", "see git.example.com/g/sub/p#5", "git.example.com/g/sub/p"),
+                ("glab", "git.example.com/socketio/socket.io#1", "git.example.com/socketio/socket.io"),
+                ("glab", "git.example.com/src/main/Foo.vue#1", None)):
+            with self.subTest(text=text, tool=tool):
+                self.assertEqual([r[1] for r in ledger._xrefs([text], tool, "git.example.com" if tool == "glab" else "github.com", files)],
+                                 [want] if want else [])
+
+    def test_the_symbols_of_a_file_name_with_a_space_keep_the_name(self):
+        diff = "diff --git a/my file.py b/my file.py\n--- a/my file.py\t\n+++ b/my file.py\t\n@@ -0,0 +1 @@\n+def foo(): pass\n"
+        self.assertEqual({s[1] for s in ledger._diff_symbols(diff.split("\n"))}, {"my file.py"})
+
     def test_file_fragments_are_not_cross_repo_refs(self):
-        refs = ledger._xrefs(["see src/app.py#12, docs/guide.md#3 and Makefile#4 but acme/widgets#7"], "gh", "")
+        refs = ledger._xrefs(["see src/app.py#12, docs/guide.md#3 and Makefile#4 but acme/widgets#7"], "gh", "", ("src/app.py",))
         self.assertEqual([r[3] for r in refs], ["acme/widgets#7"])
 
     def test_found_paths_are_capped(self):
@@ -1686,6 +1710,51 @@ class Spec(Base):
             issue = [c for c in calls if c[:2] == ["issue", "view"]][0]
             self.assertEqual(issue[-2:], ["-R", want], kind)
 
+    def test_another_web_port_is_another_repository(self):  # a web URL without a port names the default one
+        self.base({"README.md": "r\n"})
+        self.branch({"a.txt": "a\n"})
+        calls, url = [], "https://gitlab.example%s/g/p/-/issues/%d"
+
+        def fake(args, cwd):
+            calls.append(list(args))
+            return {"title": "t", "description": " ".join((url % (":9443", 3), url % ("", 4), url % (":8443", 5))), "source_branch": "wip"}
+        with mock.patch.object(target, "glab_json", side_effect=fake):
+            self.build(kind="mr", commits=[], number=7, url="https://gitlab.example:8443/g/p/-/merge_requests/7")
+        self.assertEqual({c[2]: c[-1] for c in calls if c[:2] == ["issue", "view"]},
+                         {"3": "gitlab.example:9443/g/p", "4": "gitlab.example/g/p", "5": "gitlab.example:8443/g/p"})
+
+    def test_the_port_of_the_own_repository_counts_only_when_a_web_url_gave_it(self):
+        for repo, own, web, want in (
+                ("git.example:8443/g/p", "git.example/g/p", False, True), ("git.example:8443/g/p", "git.example/g/p", True, False),
+                ("git.example/g/p", "git.example:8443/g/p", True, False), ("O/R", "github.com/o/r", True, True),
+                ("git.example/G/p", "git.example/g/p", True, True)):
+            with self.subTest(repo=repo, own=own, web=web):
+                self.assertEqual(ledger._is_own(repo, own, web), want)
+
+    def test_a_bare_reference_names_the_own_host_with_or_without_its_port(self):
+        for tool, host, text, want in (("glab", "git.example.com:8443", "Git.Example.com/g/p#5", "git.example.com:8443/g/p"),
+                                       ("glab", "git.example.com:8443", "git.example.com:8443/g/p#5", "git.example.com:8443/g/p"),
+                                       ("gh", "ghe", "ghe/tool#5", "ghe/ghe/tool")):
+            with self.subTest(text=text):
+                self.assertEqual([r[1] for r in ledger._xrefs([text], tool, host)], [want])
+
+    def test_a_reference_scan_takes_linear_time(self):
+        for name in ("a/" * 50000 + "a", "a/" * 50000 + "a.b" * 9000 + "-"):
+            t = time.process_time()
+            ledger._xrefs([name + "#1"], "glab", "git.example.com")
+            self.assertLess(time.process_time() - t, 1)
+
+    def test_a_file_of_the_review_is_no_repository(self):
+        self.base({"README.md": "r\n", "src/App.vue": "a\n", "src/Old.vue": "o\n", "tools/docker/Dockerfile": "FROM x\n"})
+        self.g("checkout", "-q", "-b", "wip")
+        self.g("rm", "-q", "src/Old.vue")
+        sha = gitfix.commit(self.repo, {"a.txt": "a\n"},
+                            "see src/App.vue#12, src/Old.vue#3, tools/docker/Dockerfile#4 and socketio/socket.io#1")
+        seen = []
+        with mock.patch.object(ledger, "_issue", side_effect=lambda tool, where, n, cwd, label: seen.append(label)):
+            self.build(commits=[sha], included=["a.txt", "src/Old.vue"])
+        self.assertEqual(seen, ["issue socketio/socket.io#1"])
+
     def test_a_reference_to_the_own_repository_is_one_own_issue(self):
         calls = []
         pr = dict(self.PR, body="Fixes https://github.com/Up/Stream/issues/12, up/stream#13 and up/stream#7")
@@ -1756,6 +1825,21 @@ class Spec(Base):
                         self.g("config", "--remove-section", section)
                     if ci:
                         os.remove(os.path.join(self.repo, ".gitlab-ci.yml"))
+
+    def test_an_ssh_remote_names_no_web_port_so_any_port_of_its_host_is_the_own_server(self):
+        self.base({"README.md": "r\n"})
+        self.g("checkout", "-q", "-b", "wip")
+        sha = gitfix.commit(self.repo, {"a.txt": "a\n"}, "see https://gitlab.example.com:8443/g/p/-/issues/12")
+        self.g("config", "remote.origin.url", "git@gitlab.example.com:g/p.git")
+        calls = []
+
+        def view(args, cwd):
+            calls.append(args[args.index("-R") + 1])
+            return {"title": "t", "description": "b"}
+        with mock.patch.object(target, "glab_json", side_effect=view), \
+                mock.patch.object(target, "cli_run", return_value=(0, b"hostname gitlab.example.com\n", b"")):
+            _, led = self.build(commits=[sha])
+        self.assertEqual((calls, [s["ref"] for s in led["spec"]["sources"]]), (["gitlab.example.com/g/p"], ["#12"]))
 
     def test_every_written_form_of_a_reference_names_one_repository_on_one_host(self):  # review-code-cqjb
         self.base({"README.md": "r\n"})
@@ -2354,6 +2438,7 @@ class GitProcessCount(Base):
             self.assertEqual(sum(s["refs"] for s in led["symbols"]), nsym)
             sizes.append((Counted.n, max(len(h) for h in hits)))
         for calls, nhits in sizes:
+            self.assertGreater(calls, 0)  # the counting wrapper saw the regex
             self.assertLessEqual(calls, nhits)  # at most one pass per hit, whatever the symbol count
 
     def test_commit_messages_equal_one_log_per_commit_in_the_given_order(self):

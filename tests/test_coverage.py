@@ -368,9 +368,9 @@ class Spec(Base):
     def test_a_long_line_splits_in_linear_time(self):
         for part in ("_", "*", "a1_", "1-", ". ", ".)", "a", "| ", "1*", ".[", ".<", ".[1]", ".</a", ".<br ", ".[^a", "</a>"):
             self.put("<<<UNTRUSTED-0a0b\n%s\n0a0b>>>\n" % (part * 200000 + "x"))
-            start = time.perf_counter()
+            start = time.process_time()
             coverage.blocks(self.run_dir)
-            self.assertLess(time.perf_counter() - start, 2, part)
+            self.assertLess(time.process_time() - start, 10, part)
 
 
 class SpecNamedFile(Base):

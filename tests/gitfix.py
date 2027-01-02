@@ -293,5 +293,5 @@ def lines(*objs):
     return "\n".join(o if isinstance(o, str) else json.dumps(wire(o)) for o in objs) + "\n"
 
 
-def fid(path, category, quote):
-    return "F-" + hashlib.sha256("\0".join((path, category, " ".join(quote.split()))).encode()).hexdigest()[:10]
+def fid(path, category, quote, *salt):  # salt: "base" for a merge-base claim
+    return "F-" + hashlib.sha256("\0".join((path, category, " ".join(quote.split())) + salt).encode()).hexdigest()[:10]

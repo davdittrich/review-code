@@ -238,6 +238,18 @@ class Echo(Base):
 
 
 class Rules(Base):
+    def test_a_filter_included_for_the_new_worktree_alone_never_runs(self):
+        gitfix.commit(self.repo, {".gitattributes": "*.py filter=x\n"}, "attributes")
+        ran, inc = os.path.join(self.tmp, "ran"), os.path.join(self.tmp, "inc")
+        with open(inc, "w") as fh:
+            fh.write("[filter \"x\"]\n\tsmudge = touch '%s'; cat\n" % ran)
+        self.git("config", "includeIf.gitdir:**/worktrees/**.path", inc)
+        run = self.start()
+        self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"])[1]["outcome"], "reproduced")
+        self.assertFalse(os.path.exists(ran))
+        self.git("worktree", "add", "-q", "--detach", os.path.join(self.tmp, "w"))  # control: a plain checkout runs it
+        self.assertTrue(os.path.exists(ran))
+
     def test_env_allowlist_and_home(self):
         run = self.start()
         src = ("import os, sys\n"
@@ -262,16 +274,88 @@ class Rules(Base):
                "if v == 'V = 3\\n':\n    print('REPRO-%s')\n    sys.exit(1)\n" % FID)
         self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], src)[1]["outcome"], "reproduced")
 
-    def test_unstaged_carries_tracked_not_untracked(self):
+    def test_unstaged_carries_tracked_and_untracked(self):
         with open(os.path.join(self.repo, "src/calc.py"), "w") as fh:
             fh.write("V = 5\n")
         with open(os.path.join(self.repo, "scratch.txt"), "w") as fh:
             fh.write("x")
         run = self.start("--unstaged")
         src = ("import os, sys\n"
-               "if open('src/calc.py').read() == 'V = 5\\n' and not os.path.exists('scratch.txt'):\n"
+               "if open('src/calc.py').read() == 'V = 5\\n' and os.path.exists('scratch.txt'):\n"
                "    print('REPRO-%s')\n    sys.exit(1)\n" % FID)
         self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], src)[1]["outcome"], "reproduced")
+
+    def test_an_in_place_review_is_reproduced_after_its_content_is_committed(self):
+        with open(os.path.join(self.repo, "src/calc.py"), "w") as fh:
+            fh.write("V = 5\n")
+        run = self.start("--unstaged")
+        self.git("commit", "-aqm", "later")
+        src = "import sys\nif open('src/calc.py').read() == 'V = 5\\n':\n    print('REPRO-%s')\n    sys.exit(1)\n" % FID
+        self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], src)[1]["outcome"], "reproduced")
+
+    def test_a_sparse_checkout_is_reproduced_with_every_file(self):
+        gitfix.commit(self.repo, {"top/a.py": "a = 1\n", "d/b.py": "b = 1\n"}, "more")
+        self.git("sparse-checkout", "set", "top")
+        run = self.start()
+        out = self.repro(run, "t.py", [sys.executable, "t.py"], "open('d/b.py')\n")[1]
+        self.assertEqual(out["exit"], 0, out)
+
+    def test_a_repository_that_recurses_into_submodules_is_reproduced(self):
+        gitfix.make_repo(os.path.join(self.tmp, "sub"))
+        gitfix.commit(os.path.join(self.tmp, "sub"), {"s.py": "s = 1\n"}, "s")
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", os.path.join(self.tmp, "sub"), "sub")
+        self.git("commit", "-q", "-m", "sub")
+        self.git("config", "submodule.recurse", "true")
+        run = self.start()
+        self.assertEqual(self.repro(run, "t.py", [sys.executable, "-c", "raise SystemExit(0)"])[1]["exit"], 0)
+
+    def test_a_read_only_folder_of_the_test_leaves_no_worktree(self):
+        run = self.start()
+        far = os.path.join(self.tmp, "far")
+        os.mkdir(far)
+        os.chmod(far, 0o755)  # whatever the umask
+        src = "import os\nos.symlink(%r, 'ln')\nos.mkdir('d'); open('d/f', 'w').close(); os.chmod('d', 0o555); os.remove('.git')\n" % far
+        try:
+            self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], src)[1]["exit"], 0)
+            self.assert_clean(run)
+            self.assertEqual(os.stat(far).st_mode & 0o777, 0o755)
+        finally:
+            for root, dirs, _ in os.walk(run):
+                for d in dirs:
+                    os.chmod(os.path.join(root, d), 0o700)
+
+    def test_a_read_only_folder_anywhere_does_not_break_the_next_run_of_the_id(self):
+        run = self.start()
+        for top in ("os.environ['HOME']", "os.environ['TMPDIR']", "'.'"):
+            src = "import os\nd = os.path.join(%s, 'm')\nos.mkdir(d)\nopen(os.path.join(d, 'f'), 'w').close()\n" \
+                  "os.chmod(d, 0o555)\nos.chmod(%s, 0o555)\n" % (top, top)
+            for no in (1, 2):
+                with self.subTest(top=top, no=no):
+                    self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], src)[1]["exit"], 0)
+                    self.assert_clean(run)
+
+    def test_a_test_that_removes_its_git_file_leaves_no_worktree(self):
+        run = self.start()
+        self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], "import os\nos.remove('.git')\n")[1]["exit"], 0)
+        self.assert_clean(run)
+
+    def test_a_test_that_replaces_its_worktree_with_a_link_changes_nothing_outside(self):
+        run = self.start()
+        far = os.path.join(self.tmp, "far")
+        os.makedirs(os.path.join(far, "child"))
+        os.chmod(os.path.join(far, "child"), 0o755)
+        src = "import os, shutil\nw = os.getcwd()\nshutil.rmtree(w)\nos.symlink(%r, w)\n" % far
+        self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], src)[1]["exit"], 0)
+        self.assertEqual(os.stat(os.path.join(far, "child")).st_mode & 0o777, 0o755)
+        self.assert_clean(run)
+
+    def test_the_record_of_a_missing_unrelated_worktree_stays(self):
+        away = os.path.join(self.tmp, "away")
+        self.git("worktree", "add", "-q", "--detach", away)
+        run = self.start()
+        os.rename(away, away + "2")  # an unmounted disk looks the same
+        self.repro(run, "t.py", [sys.executable, "t.py"])
+        self.assertTrue(os.path.isdir(os.path.join(self.repo, ".git", "worktrees", "away")))
 
     def test_path_escapes_refused(self):
         outside = os.path.join(self.tmp, "outside")

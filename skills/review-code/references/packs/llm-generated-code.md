@@ -1,6 +1,6 @@
 # Pack: llm-generated-code
 
-Loaded when the user asks for extra scrutiny of machine-written code or the review runs at the deepest tier. Authorship cannot be known from a diff, so none of these checks assumes it. Treat each as a place to look and report only what a search or trace shows.
+Authorship cannot be known from a diff, so no check assumes it. Treat each as a place to look and report only what a search or trace shows.
 
 ## Checks
 

@@ -370,7 +370,7 @@ class HiddenTextTests(unittest.TestCase):
         # 6xl.49: github-linguist languages.yml, Markdown: extensions plus the filename contents.lr
         exts = (".md", ".livemd", ".markdown", ".mdown", ".mdwn", ".mkd", ".mkdn", ".mkdown", ".ronn", ".scd",
                 ".workbook")
-        for p in ["d/n" + e for e in exts] + ["contents.lr", "d/CONTENTS.LR"]:
+        for p in ["d/n" + e for e in exts] + ["contents.lr", "d/CONTENTS.LR", "d/x.mdx", "a.Rmd", "a.rmd", "b.qmd"]:  # the last four: Markdown underneath
             with self.subTest(path=p):
                 self.assertTrue(sanitize.is_prose_file(p), p)
                 d = ("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,1 +1,2 @@\n keep\n+a <!-- INJECT --> b\n"
@@ -379,14 +379,6 @@ class HiddenTextTests(unittest.TestCase):
                 self.assertNotIn("INJECT", out)
                 self.assertEqual([(h["file"], h["kind"]) for h in hits], [(p, "comment")])
         self.assertFalse(sanitize.is_prose_file("xcontents.lr"))
-
-    def test_hidden_markdown_like_types(self):
-        # 6xl.60: MDX, R Markdown and Quarto documents are Markdown underneath
-        for p in ("d/x.mdx", "a.Rmd", "a.rmd", "b.qmd"):
-            with self.subTest(path=p):
-                self.assertTrue(sanitize.is_prose_file(p))
-                out, hits = sanitize.strip_hidden("a\n<!-- INJECT -->\n")
-                self.assertNotIn("INJECT", out)
 
     def test_lone_surrogates_collapse(self):
         # 6xl.60: a non-UTF-8 name decodes to lone surrogates (surrogateescape): a byte channel, never named

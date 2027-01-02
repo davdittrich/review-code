@@ -140,9 +140,15 @@ PACKS = (
     ("python", ("*.py", "pyproject.toml"), None, None),
     ("r", ("*.R", "*.r", "*.Rmd", "*.rmd", "DESCRIPTION", "NAMESPACE"), None, None),
     ("js-ts", ("*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs", "package.json"), None, None),
-    ("sql", ("*.sql",), None, None),
+    ("sql", ("*.sql",), re.compile(
+        r"\.(?:executemany|executescript)\("
+        r"|(?:\b|_)(?:db|conn|connection|client|pool|knex|session|sequelize|engine|cursor|cur|tx|trx)(?:\(\))?\.(?:execute|query)\("
+        r"|\.execute\(\s*\w{0,2}[\"']+\s*(?i:select|insert\s+into|update\s+\w+|delete\s+from|with|create|alter|drop|truncate|pragma)\b"
+        r"|\.objects\.(?:all|filter|get|exclude|values|raw|create|bulk_create|select_related|prefetch_related|get_or_create"
+        r"|update_or_create|annotate|aggregate|order_by|count|first|last|exists|in_bulk|using)\("
+        r"|\bSELECT\b[^\n]*\bFROM\b"), None),
     ("data-migrations", ("migrations/*", "*/migrations/*", "migrate/*", "*/migrate/*", "alembic/*", "*/alembic/*"),
-     re.compile(r"\b(?:CREATE|ALTER|DROP)\b", re.I), ("*.sql",)),
+     re.compile(r"\b(?:CREATE|ALTER|DROP|TRUNCATE)\b", re.I), ("*.sql",)),
     ("security-owasp", OWASP_PATHS, re.compile(
         r"\bsubprocess\b|\beval\(|\bexec\(|innerHTML|\bpickle\b|yaml\.load\b|os\.system\b"
         r"|\b(?:select|insert\s+into|update|delete\s+from)\b[^\n]*(?:[\"']\s*(?:%|\+)|\.format\(|\{[^{}]*\})", re.I), None),
@@ -247,11 +253,11 @@ def _put_spec_modes(path, nit, strict):
 
 
 def _put_nav(path, hint):
-    """One `Navigation preference:` line at the end of a lane input file; a rerun replaces it, or clears it when hint is None."""
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
-    text = re.sub(r"^Navigation preference: .*\n?", "", text, flags=re.M).rstrip("\n")
-    target.write_private(path, text + ("\n\nNavigation preference: " + hint if hint else "") + "\n")
+    """One `Navigation preference:` line at the end of a lane input file. _install_packs ran just before and cut the end of
+    the file from its first section, an earlier line included, so nothing is searched in text the change author wrote."""
+    if hint:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\nNavigation preference: " + hint + "\n")
 
 
 SCOPE = "Scope file: %s (%d lines). " + coverage.READ + "\n"
@@ -358,16 +364,15 @@ def _churn(repo, names):
     return churn
 
 
-def _rank_shards(tj, led, groups, stats):
+def _rank_shards(tj, groups, stats):
     """[(risk, files)] riskiest first. Risk = files whose path holds a RISK_TOKENS entry, plus 1 when no file of the
-    shard is a test or has a test in the ledger, plus churn over the line count of its counted files. Weights are
+    shard is a test, plus churn over the line count of its counted files. Weights are
     unvalidated: ties break by first path."""
     churn = _churn(tj["repo"], {p for g in groups for p in g})
-    tested = {e["file"] for e in led.get("tests", []) if isinstance(e, dict) and isinstance(e.get("file"), str)}
     ranked = []
     for g in groups:
         tokens = sum(1 for p in g if any(t in p.lower() for t in RISK_TOKENS))
-        untested = 0 if any(p in tested or ledger._is_test(p) for p in g) else 1
+        untested = 0 if any(map(ledger._is_test, g)) else 1
         known = [p for p in g if stats[p][1] is not None]  # shortcut: a file with no line count (over MAX_FILE) leaves both sums, so a shard of only such files ranks on tokens and tests alone; upgrade when a count exists for it
         ranked.append((tokens + untested + sum(churn.get(p, 0) for p in known) / max(1, sum(stats[p][1] for p in known)), g))
     return sorted(ranked, key=lambda r: (-r[0], r[1][0]))
@@ -597,6 +602,11 @@ TOOLS = {
 }
 
 
+def lost_line(t):
+    """The fixed line that names the lost tool `t`; post.py lets exactly these lines through."""
+    return "%s: %s" % (t, TOOLS[t]["loss"])
+
+
 def _selectable():
     return sorted(t for t, r in TOOLS.items() if r["agent"])
 
@@ -702,7 +712,7 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
     shards = []
     if len(groups) > 1:  # one group is the parent run itself
         os.makedirs(os.path.join(run, "shards"), mode=0o700)
-        for i, (risk, files) in enumerate(_rank_shards(tj, led, groups, stats), 1):
+        for i, (risk, files) in enumerate(_rank_shards(tj, groups, stats), 1):
             mine, ranges, put_scope = [x for p in files for x in pieces.get(p, ())], None, None
             if whole and files[0] in split:
                 mine = [pieces[files[0]].pop(0)]  # the ranking keeps equal shards in order, so the pieces go out first to last
@@ -742,7 +752,7 @@ def plan(run, tier, cfg, flag_tier=False, sota=None, serial=False, ai=False, nit
            "max_turns": {} if off else dict(MAX_TURNS),
            "packs": [{"name": n, "path": os.path.join("inputs", "packs", n + ".md"), "files": f} for n, f in packs],
            "shards": shards, "skipped": skipped, "lost_guarantees": lost, "tools": sorted(tools),
-           "lost_capabilities": ["%s: %s" % (t, TOOLS[t]["loss"]) for t in _selectable() if t not in tools],
+           "lost_capabilities": [lost_line(t) for t in _selectable() if t not in tools],
            "sota_inventory": inventory, "preview": [], "confirm": tier == "deep" or tj["kind"] in ledger.WHOLE or bool(shards), "ai": ai,
            "effective_overrides": {k: v for k, v in sorted(cfg.items())  # the declared default is no override
                                    if k != "default_tier" or not (flag_tier or v == DEFAULT_TIER)}}

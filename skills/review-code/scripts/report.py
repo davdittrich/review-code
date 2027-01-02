@@ -18,7 +18,8 @@ Ingest and verdicts stdout carry `dispositions`, one row {index, id|null, dispos
 (prose is skipped): accepted, rejected or downgraded, with a key of REASONS (the closed reason -> retry hint table; the two copy keys end in `:N:field=a-b`) or
 null. Cumulative figures stay cumulative: `dropped` sums every stored lane (`lane_dropped` is the ingested lane's own
 count) and verdicts.json holds every stored batch. Ingest stdout also carries `inspected_unmatched`, the count of this call's `inspected`
-entries that name no pinned or changed file once a trailing ` (note)`, the checkout root or `tree/` is read off (run files and files outside the tree stay out of the areas). In `verdicts` stdout, confirmed, refuted and unverifiable are
+entries that name no pinned or changed file once a trailing ` (note)`, the checkout root or `tree/` is read off (run files and files outside the tree stay out of the areas). In `verdicts` stdout, confirmed, refuted, unverifiable and
+base_ids (the merge-base claims that `repro.py --base` can settle; `status` has them too) are
 cumulative over the stored batches (`cumulative` names them); `batch_ids` names the ids this call covers (every queued id for
 a serial reply); `no_verdict` lists queued ids with no stored verdict. `rejected` [{batch, index, check}] lists this call's
 rejected lines, never the wire line.
@@ -53,7 +54,7 @@ writes the report to a file and prints it, bounded):
                                    calls to start now: start them all, ingest each reply, read status again; verify_calls stays empty while a lane call
                                    is open), wave_size, blocked (coverage-open|lane-retry-open|null), stalled {lane: {rows, spans, spans_omitted}} (the last wave of the lane
                                    covered nothing at the smallest size, or a scope without rows got no usable reply; the next
-                                   call stays in lane_calls), confirmed,
+                                   call stays in lane_calls), confirmed, base_ids,
                                    rejected {lane or batch: count}, rejected_total, no_verdict (ids of a stored batch without a verdict), hidden_text and hidden_routine as in the ledger's
                                    context (every kept span, other rows up to 40 in all; hidden_more {key: count left out} and ledger, the file that holds all),
                                    dropped_findings (the refuted findings known so far, as in the report, escaped)
@@ -165,6 +166,7 @@ VERDICTS = ("confirmed", "refuted", "unverifiable")
 # --strict (gh#82): the one evidence class (below traced) a verdict may lift into findings, and the reason prefix by which the
 # verifier says it re-derived the trigger from source. fix.py and post.py read STRICT_CLASS; nothing else names the floor.
 STRICT_CLASS, STRICT_PREFIX = "inferred", "re-derived:"
+BASE_PREFIX = "passes on the merge base"  # finder.md prescribes it
 SCORE = {"reproduced": 100, "traced": 75, "inferred": 50, "speculative": 25}
 ID_RE = r"F-[0-9a-f]{10}"
 ID_FULL = re.compile(ID_RE)
@@ -330,7 +332,7 @@ class _Pinned:
 
     def __init__(self, run, paths, cited=(), records=()):
         tj = target.load_json(run, "target.json")
-        self.top, self.files, self.rows = tj["repo"], set(), {}
+        self.top, self.root, self.files, self.rows = tj["repo"], target.root_of(tj), set(), {}
         self.tree, self._every = tj.get("pinned_tree"), None
         self._sized, self._recs, self._pending = {}, [], None
         self._raw, self._under = {}, {}  # path -> its text as written; path -> what under() made of it
@@ -518,11 +520,7 @@ def _from_checkout(pin, path, quote):
     p, q = _norm(path), isinstance(quote, str) and _ws(quote)
     if not p or not q or ".git" in p.split("/") or q in _ws(" ".join(pin.rows.get(p) or ())):
         return False
-    top = os.path.realpath(pin.top)
-    up = os.path.realpath(os.path.dirname(os.path.join(top, p)))
-    if up != top and not up.startswith(top + os.sep):  # a parent directory that leads out of the checkout
-        return False
-    status, data = target.read_working(os.path.join(top, p), target.MAX_FILE)
+    status, data = target.read_working(p, target.MAX_FILE, pin.root)
     t = ledger._text(data) if status == "ok" else None
     return t is not None and q in _ws(ledger._scan(p, t)[0])  # read as the rows are, so hidden prose is no checkout quote
 
@@ -1216,12 +1214,13 @@ def _candidate(o, pin, lane, base, ctx=None, nit_mode=False):
     if _int(o.get("spec_line")) and "spec_line" in LANE_OPTIONAL[lane]:
         c["spec_line"] = o["spec_line"]
     c["axis"], c["source_lane"] = LANE_AXIS[lane], lane
-    c["id"] = _fid(c["axis"], c["path"], c["category"], c["quote"], c["severity"])
+    c["id"] = _fid(c["axis"], c["path"], c["category"], c["quote"], c["severity"], _says_base(c))
     return c, None
 
 
-def _fid(axis, path, category, quote, severity=None):
+def _fid(axis, path, category, quote, severity=None, base=False):
     key = (os.path.normpath(path), category, _ws(quote)) + (("nit",) if severity == "nit" else ())  # a nit never shares a stronger finding's id
+    key += ("base",) if base else ()  # nor a merge-base claim a test gap's; _lost_id leaves it out: a lost line may lack the trigger
     # Defects keeps the Phase 3 input; other axes salt it
     return "F-" + hashlib.sha256("\0".join(key if axis == "defects" else (axis,) + key).encode(
         "utf-8", "surrogatepass")).hexdigest()[:10]
@@ -1537,6 +1536,7 @@ def status(run):
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "verify_calls": calls, "lane_state": state,
             "merged_from": merged,
             "confirmed": sorted(i for i, v in ver.items() if v.get("verdict") == "confirmed" and v.get("cites")),
+            "base_ids": _base_ids(cand, ver),
             "dropped_findings": [{k: merged[r["id"]] if k == "merged_from" else sanitize.escape_line(x) if isinstance(x, str) else x for k, x in r.items()} for r in refuted],
             **hidden, **({"hidden_more": more, "ledger": os.path.join(run, "ledger.json")} if more else {})}
 
@@ -1575,24 +1575,23 @@ def _merged_rows(c, e):
 def _dedupe(cands, doomed=lambda c: False):
     """(survivors, merged count). Per axis, candidates on one path and category whose ranges lie within 2 lines merge;
     one that `doomed` does not drop survives, then the more severe, then the longer trigger, then the smaller id. A wrong merge hides a finding and a missed
-    one shows two, so categories and axes never merge. One id (shards whose trees share a referenced file) always
+    one shows two, so categories and axes never merge, nor a merge-base claim and another finding: a base run settles only the claim. One id (shards whose trees share a referenced file) always
     merges first, wherever its lines are: not doomed, the more severe, then the longer trigger, then the lower line and shard; one
     whose trigger or line differs from the survivor's is listed in merged_from under that same id."""
     best, folded, merged = {}, {}, 0
-    for c in sorted(cands, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["line"],
-                                          c.get("shard") or 0)):
+    for c in sorted(cands, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["line"], c.get("shard") or 0)):
         k = (c["axis"], c["path"], c["category"], c["id"])  # the id is a 40-bit hash: never merge across its inputs
         merged += k in best
         first = best.setdefault(k, c)
         if (c["line"], c["trigger"]) != (first["line"], first["trigger"]):
             folded.setdefault(k, {})[c["line"], c["trigger"]] = c  # keyed: a repeat from another shard is one row
     out = []
-    ordered = sorted(best.values(), key=lambda c: (c["axis"], c["path"], c["category"], c["line"], c["end_line"], c["id"]))
+    kind = lambda c: (c["axis"], c["path"], c["category"], _says_base(c))  # noqa: E731
+    ordered = sorted(best.values(), key=lambda c: (kind(c), c["line"], c["end_line"], c["id"]))
     i = 0
     while i < len(ordered):
         j, end = i + 1, ordered[i]["end_line"]
-        while (j < len(ordered) and ordered[j]["axis"] == ordered[i]["axis"] and ordered[j]["path"] == ordered[i]["path"]
-               and ordered[j]["category"] == ordered[i]["category"] and ordered[j]["line"] <= end + 2):
+        while j < len(ordered) and kind(ordered[j]) == kind(ordered[i]) and ordered[j]["line"] <= end + 2:
             end, j = max(end, ordered[j]["end_line"]), j + 1
         group = ordered[i:j]
         win = min(group, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["id"]))
@@ -2253,10 +2252,10 @@ def _verdicts(run, text, batch, agent=None):
         _consume(run, agent, "batch-%d" % batch)
     conf = sorted(i for i, v in got.items() if v["verdict"] == "confirmed" and v["cites"])
     ref = sorted(i for i, v in got.items() if v["verdict"] == "refuted")
-    # confirmed, refuted and unverifiable describe every stored batch (verdicts.json is cumulative); batch_ids names the ids of
+    # confirmed, refuted, unverifiable and base_ids describe every stored batch (verdicts.json is cumulative); batch_ids names the ids of
     # this call, no_verdict the queued ids with no stored verdict (not yet ingested, or their line was rejected)
-    out = {"status": "ok", "confirmed": conf, "refuted": ref, "unverifiable": sorted(set(got) - set(conf) - set(ref)),
-           "cumulative": ["confirmed", "refuted", "unverifiable"],
+    out = {"status": "ok", "confirmed": conf, "refuted": ref, "base_ids": _base_ids(cand, got), "unverifiable": sorted(set(got) - set(conf) - set(ref)),
+           "cumulative": ["confirmed", "refuted", "unverifiable", "base_ids"],
            "no_verdict": sorted(queued - set(got)), "batch_ids": sorted(queued if batch is None else calls[batch]),
            "repaired": repaired, "dispositions": disp, "rejected": rej}
     return out if batch is None else dict(out, foreign=foreign)
@@ -2277,6 +2276,21 @@ def _discard(run):
         if os.path.exists(os.path.join(run, f)):
             os.remove(os.path.join(run, f))
     return {"status": "ok"}
+
+
+def _says_base(c):
+    """A `test` finding that claims the change's own test passes on the merge base; a test gap has no such claim."""
+    return c["category"] == "test" and c["trigger"].lower().startswith(BASE_PREFIX)
+
+
+def _base_claim(c, ver):
+    """A merge-base claim that reading did not settle: only `repro.py --base` shows it."""
+    v = ver.get(c["id"], {})
+    return _says_base(c) and v.get("verdict") == "unverifiable" and bool(v.get("cites"))
+
+
+def _base_ids(cand, ver):
+    return [c["id"] for c in cand["candidates"] if _base_claim(c, ver)]
 
 
 def _cap(cls, category):
@@ -2362,7 +2376,7 @@ def _build(run):
             cls, reason = "inferred", "self-scored"
         elif kind == "confirmed" and cites:
             cls, reason = ("reproduced" if _repro(run, c["id"], ("run", None)) == "reproduced" else "traced"), v["reason"]
-        elif kind == "unverifiable" and cites and not serial and c["category"] == "test" and _repro(run, c["id"], ("base",)) == "reproduced":
+        elif not serial and _base_claim(c, ver) and _repro(run, c["id"], ("base",)) == "reproduced":
             cls, reason = "reproduced", v["reason"]  # "passes on the merge base" is observed by repro.py --base, not by reading
         elif strict and kind == "unverifiable" and cites and v["reason"].startswith(STRICT_PREFIX):
             cls, reason, lifted = STRICT_CLASS, v["reason"], True  # the verifier re-derived the trigger by reading: a finding, capped like a traced finding of its category
@@ -2574,8 +2588,9 @@ def _text(doc):
         return out + (["    fix: " + e(i["fix"])] if i["fix"] else [])
 
     t, d, fs = doc["target"], doc["dropped"], doc["findings"]
-    out = ["Summary"] + ["%s change summary (model text, unverified): %s" % (e(x["lane"]), e(x["text"])) for x in doc["summary"]]
-    out += ["verdict: " + doc["verdict"], "target: %s %s (merge base %s), ledger %s" % (
+    out = ["Summary", "verdict: " + doc["verdict"]]
+    out += ["%s change summary (model text, unverified): %s" % (e(x["lane"]), e(x["text"])) for x in doc["summary"]]
+    out += ["target: %s %s (merge base %s), ledger %s" % (
         e(t["kind"]), e(t["head_sha"]), e(t["merge_base"]), e(t["label"]))]
     if t["not_a_change"]:
         out.append("Target is not a change: whole-file findings")
@@ -2693,7 +2708,7 @@ def _shortened(body, n_summary, tail):
             head = head if x.startswith("- ") else x
     room = target.MAX_PREVIEW - len(tail) - len("shortened: %d of %d lines shown\n" % (len(lines), len(lines)))
     if sum(len(x) + 1 for x in lines[:lines.index("")]) > room:
-        del keep[1:1 + n_summary]
+        del keep[2:2 + n_summary]
     out = []
     for i in keep + nits:
         room -= len(lines[i]) + 1

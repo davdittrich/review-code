@@ -14,7 +14,6 @@ import report  # noqa: E402
 
 PACK_NAMES = ("security-owasp", "concurrency", "api-compat", "data-migrations", "llm-generated-code",
               "python", "r", "js-ts", "sql", "test-quality")
-OWN_AXES = set(report.LANE_CATEGORIES["defects"]) | set(report.LANE_CATEGORIES["standards"])
 BANNED = re.compile(r"slop|lazy|lazi", re.IGNORECASE)  # D-14: internal pejoratives never ship
 BULLET_CAT = re.compile(r"\(`([a-z-]+)`\)\s*$")
 
@@ -60,13 +59,15 @@ class Structure(unittest.TestCase):
                 self.assertGreaterEqual(len(bullets(secs["Sources"])), 1)
                 self.assertGreaterEqual(len(bullets(secs["Checks"])), 2)
 
-    def test_check_categories_are_on_a_lane_axis(self):
+    def test_every_check_is_taken_by_a_lane(self):
+        taken = re.search(r"take their ([^;]*) checks;", " ".join(read(os.path.join(paths.AGENTS, "standards.md")).split())).group(1)
+        owned = set(report.LANE_CATEGORIES["defects"]) | set(re.findall(r"`([a-z]+)`", taken))
         for name in self.packs():
             for b in bullets(sections(read(pack_path(name)))["Checks"]):
                 with self.subTest(pack=name, check=b[:50]):
                     m = BULLET_CAT.search(b)
                     self.assertIsNotNone(m, "check must end with its category in backticks")
-                    self.assertIn(m.group(1), OWN_AXES)
+                    self.assertIn(m.group(1), owned)
 
     def test_smell_baseline(self):
         text = read(os.path.join(REFS, "smells.md"))
@@ -122,7 +123,7 @@ class ContractCoverage(unittest.TestCase):
             with self.subTest(pack=stem, rows=rows):
                 self.assertTrue(os.path.exists(pack_path(stem)))
 
-    def test_all_nine_packs_exist(self):
+    def test_all_named_packs_exist(self):
         packs_dir = os.path.join(REFS, "packs")
         self.assertEqual(sorted(f[:-3] for f in os.listdir(packs_dir) if f.endswith(".md")), sorted(PACK_NAMES))
 
@@ -146,6 +147,22 @@ class PathRouting(unittest.TestCase):
             self.assertIn("security-owasp", self.packs(path), path)
         self.assertNotIn("security-owasp", self.packs("src/calc.py"))
         self.assertNotIn("security-owasp", self.packs("migrations/001_add.sql"))
+
+
+class ContentRouting(unittest.TestCase):
+    def packs(self, path, text):
+        return [n for n, _ in plan._match_packs([path], {path: [(1, text)]}, False)]
+
+    def test_a_query_in_code_loads_the_sql_pack(self):
+        for path, text in (("app.py", 'cur.execute(q)'), ("app.py", "self._conn.cursor().execute(q)"), ("app.py", 'c.execute("insert into t values (1)")'), ("app.py", "c.execute(f'UPDATE tbl SET a = 1')"),
+                           ("views.py", "for b in Book.objects.all():"), ("a.ts", 'const q = "SELECT a FROM t"')):
+            self.assertIn("sql", self.packs(path, text), text)
+        for text in ("x = select(a, from_=b)", "self.objects.append(x)", "tree.query(point)", "Command().execute()", "task.execute('update')", "from git.objects.base import Object"):
+            self.assertNotIn("sql", self.packs("app.py", text), text)
+        self.assertIn("sql", self.packs("a.js", "const r = await pool.query(q)"))
+
+    def test_truncate_in_sql_loads_data_migrations(self):
+        self.assertIn("data-migrations", self.packs("clean.sql", "TRUNCATE TABLE t;"))
 
 
 class TestQualityPack(unittest.TestCase):
@@ -181,8 +198,8 @@ class TestQualityPack(unittest.TestCase):
         self.assertNotIn("- Property-based or fuzz tests,", dnf)
 
     def test_pack_cap_drops_the_pack_matching_fewest_files_not_a_named_one(self):
-        files = ["a.py", "b.py", "tests/test_a.py"]
-        self.assertEqual([n for n, _ in plan._match_packs(files, {}, False)][:2], ["python", "test-quality"])
+        files = ["a.py", "q.sql", "r.sql"]  # the reverse of the PACKS order
+        self.assertEqual([n for n, _ in plan._match_packs(files, {}, False)], ["sql", "python"])
         text = " ".join(read(os.path.join(REFS, "lanes.md")).split())
         self.assertIn("most files first", text)
 

@@ -1,6 +1,6 @@
 # Pack: js-ts
 
-Applies to `*.js`, `*.jsx`, `*.ts`, `*.tsx`, `*.mjs` and `package.json` changes, including front-end code. Report a check only with the evidence its category needs.
+Report a check only with the evidence its category needs.
 
 ## Checks
 
@@ -10,7 +10,7 @@ Applies to `*.js`, `*.jsx`, `*.ts`, `*.tsx`, `*.mjs` and `package.json` changes,
 - A request, query or file read inside a loop or render path, where the loop and the call both sit in the change. (`performance`)
 - An `<img>` or equivalent without alternative text, or a form control without a label or accessible name. State the element and line. Low contrast counts only when literal colour values in the change give a computable ratio. (`accessibility`)
 - Loose equality (`==`) or the `any` type in changed code when no linter or type checker forbids it. (`smell`)
-- Styling split across inline styles, modules and global sheets with no stated rule for choosing. (`convention`)
+- Styling split across inline styles, modules and global sheets with no stated rule for choosing. (`smell`)
 
 ## Do not flag
 

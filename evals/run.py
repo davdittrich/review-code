@@ -283,7 +283,7 @@ def meta_warnings(base):
 # ---- ADAPTER: the only code that touches the live `claude` CLI (all of it UNVERIFIED, see README) --------
 
 def run_claude(repo, plugin, case, lean):
-    """Run one headless review in repo; returns (text, cost_usd or None). Raises on a failed or unparsable call."""
+    """Run one headless review in repo; returns (text, cost_usd or None). A failed call raises; the exception holds both too."""
     flags = "--json --own" + (" --lean" if lean else "")
     prompt = ("%s Use the review-code skill on the last commit (HEAD~1..HEAD) with %s. "
               "Reply with the JSON review document it prints and nothing else." % (case["prompt"], flags))
@@ -296,12 +296,16 @@ def run_claude(repo, plugin, case, lean):
     out = p.stdout.decode("utf-8", "replace")
     try:
         obj = json.loads(out)
-        text, cost = obj.get("result", ""), obj.get("total_cost_usd")
+        text, cost = obj.get("result") or "", obj.get("total_cost_usd")
     except ValueError:
         text, cost = out, None
-    if p.returncode != 0 and not text:
-        raise RuntimeError("claude exited %d: %s" % (p.returncode, p.stderr.decode("utf-8", "replace")[-300:]))
-    return text if isinstance(text, str) else json.dumps(text), cost if isinstance(cost, (int, float)) else None
+    text, cost = text if isinstance(text, str) else json.dumps(text), cost if isinstance(cost, (int, float)) else None
+    if p.returncode != 0:  # a failed call can still print a review document
+        said = p.stderr.decode("utf-8", "replace").strip() or text or out
+        e = RuntimeError("claude exited %d: %s" % (p.returncode, said[-300:]))
+        e.text, e.cost = text, cost
+        raise e
+    return text, cost
 
 
 # ---- running ---------------------------------------------------------------------------------
@@ -369,6 +373,11 @@ def report(names, cases, scores_by, base, lane):
     return code
 
 
+def score_run(raw, case, lane):
+    """Score one saved run; a failed call is an error also when it printed a document."""
+    return None if raw.get("error") is not None else score(raw.get("doc") or extract_doc(raw.get("text", "")), case, lane)
+
+
 def rescore(path, names, cases, lane):
     out = {}
     for n in names:
@@ -377,7 +386,7 @@ def rescore(path, names, cases, lane):
         for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
             with open(os.path.join(d, fn), encoding="utf-8") as fh:
                 raw = json.load(fh)
-            scores.append(score(raw.get("doc") or extract_doc(raw.get("text", "")), cases[n], lane))
+            scores.append(score_run(raw, cases[n], lane))
         out[n] = scores
     return out
 
@@ -399,13 +408,13 @@ def run_cases(names, cases, runs, lane, stamp):
                 try:
                     raw["text"], raw["cost"] = run_claude(repo, plugin, cases[n], bool(lane))
                 except Exception as e:  # an errored run is excluded from n and flagged
-                    raw["text"], raw["cost"], raw["error"] = "", None, str(e)
+                    raw["text"], raw["cost"], raw["error"] = getattr(e, "text", ""), getattr(e, "cost", None), str(e)
                 raw["doc"] = extract_doc(raw["text"])  # a long report lies in repo, which is deleted at the end
                 d = os.path.join(OUT, stamp, n)
                 os.makedirs(d, exist_ok=True)
                 with open(os.path.join(d, "run%d.json" % i), "w", encoding="utf-8") as fh:
                     json.dump(raw, fh, indent=1)
-                scores_by[n].append(score(raw["doc"], cases[n], lane))
+                scores_by[n].append(score_run(raw, cases[n], lane))
                 costs[n] = None if costs[n] is None or raw["cost"] is None else costs[n] + raw["cost"]
     return scores_by, costs
 
@@ -449,6 +458,9 @@ def main(argv=None):
         return 1 if bad else 0
     lane = "standards" if a.cheap else None
     names = [n for n, c in cases.items() if not lane or not c.get("defects") or any(d["lane"] == lane for d in c["defects"])]
+    if not names:
+        print("no case with a %s defect" % lane, file=sys.stderr)
+        return 2
     base = load_baseline()
     for w in meta_warnings(base):
         print("warning: " + w, file=sys.stderr)

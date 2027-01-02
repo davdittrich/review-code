@@ -52,6 +52,14 @@ class GitCallers(unittest.TestCase):
         gitfix.commit(r, {"a": "1\n"}, "base")
         return r
 
+    def test_the_checkout_of_a_separate_git_dir_is_its_own_root(self):  # target._checkout_root
+        self.repo()
+        r, other = os.path.join(self.tmp, "sep"), os.path.join(self.tmp, "other")
+        gitfix.run(["git", "init", "-q", "-b", "main", "--separate-git-dir", os.path.join(self.tmp, "gd"), r], self.tmp)
+        head = gitfix.commit(r, {"a": "1\n"}, "base")
+        gitfix.run(["git", "worktree", "add", "-q", "--detach", other], r)
+        self.assertEqual([target._checkout_root(d, head) for d in (r, other)], [r, other])
+
     def test_the_ref_digest_tells_two_non_utf8_branch_names_apart(self):  # fix._refs
         r = self.repo()
         gitfix.run(["git", "branch", os.fsdecode(b"x\xfe")], r)

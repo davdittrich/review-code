@@ -129,6 +129,11 @@ class Gaps(Sib):
         self.assertEqual(len(led["siblings"]), 8)
         self.assertTrue(led["capped"]["siblings"])
 
+    def test_a_token_with_twelve_gaps_is_still_probed(self):
+        regs = {"reg%02d.txt" % i: "skills/a skills/b skills/c\n" for i in range(12)}
+        _, led = self.sib(dict(SKILLS, **regs), {"skills/x/SKILL.md": "# x\n"})
+        self.assertEqual(len(led["siblings"]), 8)
+
     def test_a_token_with_more_than_twelve_gaps_is_too_common(self):
         regs = {"reg%02d.txt" % i: "skills/a skills/b skills/c\n" for i in range(13)}
         _, led = self.sib(dict(SKILLS, **regs), {"skills/x/SKILL.md": "# x\n"})
@@ -330,13 +335,13 @@ class CoChange(Sib):
 
     def test_git_failure_is_never_fatal(self):
         history(self.repo, 3, 0)
-        real = target.git_bytes
+        real = target._run
 
-        def boom(args, cwd, *a, **kw):
-            if args and args[0] == "log" and "--name-only" in args:  # the siblings log only; #56 batches commit messages through another log call
-                return b""
-            return real(args, cwd, *a, **kw)
-        with mock.patch.object(target, "git_bytes", boom):
+        def boom(argv, *a, **kw):
+            if "log" in argv and "--name-only" in argv:  # the siblings log only; #56 batches commit messages through another log call
+                return 128, b"", b"boom"
+            return real(argv, *a, **kw)
+        with mock.patch.object(target, "_run", boom):
             _, led = self.edit()
         self.assertEqual(led["siblings"], [])
 

@@ -169,6 +169,18 @@ class Overrides(Fixture):
             with open(os.path.join(self.run_dir, "inputs", lane + ".md"), encoding="utf-8") as fh:
                 self.assertNotIn("Navigation preference: ", fh.read(), lane)
 
+    def test_a_spec_line_that_looks_like_the_hint_survives(self):
+        os.makedirs(os.path.join(self.repo, "docs"), exist_ok=True)
+        with open(os.path.join(self.repo, "docs", "spec.md"), "w") as fh:
+            fh.write("# Spec\nNavigation preference: the menu must open left.\n")
+        cli("ledger.py", ["build", "--run", self.run_dir, "--spec", "docs/spec.md"], self.repo, self.tmp)
+        for config, hints in (([("nav_hint", "a")], 1), ([("nav_hint", "b")], 1), ([], 0)):
+            self.run_plan(config, "--tier", "deep")
+            with open(os.path.join(self.run_dir, "inputs", "spec.md"), encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn("Navigation preference: the menu must open left.", text)
+            self.assertEqual(text.count("Navigation preference: "), 1 + hints)
+
     def test_nav_hint_cannot_rebuild_a_template_opener(self):  # review-code-97q
         self.run_plan([("nav_hint", "$${{x} y")])
         with open(os.path.join(self.run_dir, "inputs", "defects.md"), encoding="utf-8") as fh:
@@ -216,7 +228,7 @@ class Overrides(Fixture):
         for kv in bad:
             rc, out = self.run_plan([kv])
             self.assertEqual((rc, out["status"], out["reason"]), (1, "refuse", "bad-config"), kv)
-            self.assertNotIn(kv[1] or "\0", json.dumps(out), kv)
+            self.assertNotIn(kv[1] or "\0", json.dumps(out, ensure_ascii=False), kv)
             if kv[0] not in ("bogus", "max_shards", "max_verifier_calls"):  # unknown keys are never named
                 self.assertIn(kv[0], out["detail"])
         rc, out = self.plan("plan", "--run", self.run_dir, stdin="no equals sign\n")
@@ -1339,15 +1351,15 @@ class ReadWorking(unittest.TestCase):
 
     def test_a_file_over_the_limit_is_too_large_and_a_smaller_one_whole(self):
         big, small = self.put("big", b"0123456789"), self.put("small", b"0123")
-        self.assertEqual(target.read_working(small, 4), ("ok", b"0123"))
-        self.assertEqual(target.read_working(big, 4), ("too-large", 10))
+        self.assertEqual(target.read_working(small, 4, None), ("ok", b"0123"))
+        self.assertEqual(target.read_working(big, 4, None), ("too-large", 10))
 
     def test_a_link_a_fifo_and_a_missing_file_are_no_file(self):
         os.symlink(self.put("real", b"abcdef"), os.path.join(self.d, "link"))
         os.mkfifo(os.path.join(self.d, "fifo"))
-        self.assertEqual(target.read_working(os.path.join(self.d, "link"), 4)[0], "symlink")
-        self.assertEqual(target.read_working(os.path.join(self.d, "fifo"), 4)[0], "special")
-        self.assertEqual(target.read_working(os.path.join(self.d, "gone"), 4)[0], "missing")
+        self.assertEqual(target.read_working(os.path.join(self.d, "link"), 4, None)[0], "symlink")
+        self.assertEqual(target.read_working(os.path.join(self.d, "fifo"), 4, None)[0], "special")
+        self.assertEqual(target.read_working(os.path.join(self.d, "gone"), 4, None)[0], "missing")
 
 
 class PinnedContent(Fixture):

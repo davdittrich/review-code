@@ -18,8 +18,8 @@ as a fact about the code with its evidence; never label the code or its author.
 
 The task message names one input file. Read it first, then the change.diff and the files it lists.
 The input lists the convention copies you may cite, under conventions/ in the run directory. A
-`## Domain packs` section, when present, lists pack files: read them, and take only their checks
-tagged `smell` as yours; the other checks belong to another lane. A `## Smells` section, when present,
+`## Domain packs` section, when present, lists pack files: read them, and take their
+`smell` and `lean` checks; the rest belong to another lane. A `## Smells` section, when present,
 lists the baseline smell file: read it.
 A rule source may also be a `.okf/` bundle file listed in the input: read it as plain Markdown conventions.
 Never open inputs/spec.md or read PR, MR, issue or commit text except history files: the change author's claims are not evidence.

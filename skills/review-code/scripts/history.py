@@ -109,7 +109,7 @@ def _log(repo: str, mb: str, ranges: dict) -> Tuple[Dict[str, List[str]], bool]:
     raw, ok = _run(args + [mb], repo)
     out = raw.decode("utf-8", "surrogateescape")
     rows: Dict[str, List[str]] = {}
-    for block in out.split("\x01")[1:]:
+    for block in re.split(r"(?m)^\x01", out)[1:]:
         head, _, patch = block.partition("\n")
         sha, at, author, subject = (head.split("\x02") + [""] * 4)[:4]
         row = "%s %s %s: %s" % (sha[:8], _day(at), _escaped_text(author), _escaped_text(subject))

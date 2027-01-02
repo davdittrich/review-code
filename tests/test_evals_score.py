@@ -112,9 +112,6 @@ class Score(unittest.TestCase):
 
 class Gate(unittest.TestCase):
     def test_worked_numbers(self):
-        # p0 = (7+1)/(8+2... ) -> choose hits_base/n_base giving p0 = 0.8: hits 3, n 3 -> 4/5
-        p0 = (3 + 1) / (3 + 2)
-        self.assertAlmostEqual(p0, 0.8)
         p = [ev.gate_p(h, 3, 3, 3) for h in (0, 1, 2, 3)]
         self.assertAlmostEqual(p[0], 0.008)
         self.assertAlmostEqual(p[1], 0.104)
@@ -230,13 +227,19 @@ class Driver(unittest.TestCase):
             self.assertIn("slice-off-by-one=1/1", out.getvalue())
             self.assertEqual(ev.score(ev.extract_doc("garbled"), case), None)
 
+    def test_cheap_with_no_standards_case_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(ev, "run_cases") as paid:
+            rc = ev.main(["--cheap", "--case", "enum-fix-stale-test", "--yes"])
+        self.assertEqual((rc, paid.called), (2, False))
+        self.assertIn("no case with a standards defect", err.getvalue())
+
     def test_noninteractive_needs_yes(self):
-        if shutil.which("claude") is None:
-            self.skipTest("claude absent: the earlier guard answers first")
-        # stdin of the test runner is not a tty; the guard must stop before any paid call
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            rc = ev.main(["--case", "clean-diff-negative", "--runs", "1"]) if not os.isatty(0) else 2
-        self.assertEqual(rc, 2)
+        with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(ev, "run_cases") as paid, \
+                mock.patch.object(ev.shutil, "which", return_value="/bin/claude"), \
+                mock.patch.object(sys, "stdin", io.StringIO()):
+            rc = ev.main(["--case", "clean-diff-negative", "--runs", "1"])
+        self.assertEqual((rc, paid.called), (2, False))
+        self.assertIn("pass --yes", err.getvalue())
 
 
 class RunClaude(unittest.TestCase):
@@ -246,6 +249,22 @@ class RunClaude(unittest.TestCase):
             ev.run_claude("r", "p", {"prompt": "q"}, False)
         cmd = run.call_args[0][0]
         self.assertIn("Skill", cmd[cmd.index("--allowedTools") + 1:])
+
+    def test_a_failed_call_that_printed_a_result_still_raises(self):
+        done = mock.Mock(stdout=b'{"result": "limit reached"}', stderr=b"", returncode=1)
+        with mock.patch.object(ev.subprocess, "run", return_value=done), self.assertRaisesRegex(RuntimeError, "limit reached"):
+            ev.run_claude("r", "p", {"prompt": "q"}, False)
+
+    def test_a_failed_call_names_its_reason_and_keeps_its_cost(self):
+        usage = {"usage": "u" * 400, "total_cost_usd": 1.5}
+        for obj, said in ((dict(result="usage limit reached", **usage), "usage limit reached"),
+                          (dict(usage, subtype="error_max_turns"), "error_max_turns"),
+                          (dict(usage, result=None, subtype="error_max_turns"), "error_max_turns")):
+            done = mock.Mock(stdout=json.dumps(obj).encode(), stderr=b"", returncode=1)
+            with self.subTest(obj=obj), mock.patch.object(ev.subprocess, "run", return_value=done), \
+                    self.assertRaisesRegex(RuntimeError, said) as got:
+                ev.run_claude("r", "p", {"prompt": "q"}, False)
+            self.assertEqual(got.exception.cost, 1.5)
 
 
 class Paid(unittest.TestCase):
@@ -281,6 +300,19 @@ class Paid(unittest.TestCase):
     def main(self, *args):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return ev.main(["--yes", "--runs", "2"] + list(args))
+
+    def test_a_failed_run_keeps_text_and_cost_and_stays_an_error(self):
+        def run_claude(repo, plugin, case, lean):
+            e = RuntimeError("claude exited 1")
+            e.text, e.cost = json.dumps(doc()), 0.5
+            raise e
+        ev.run_claude = run_claude
+        name, cases = "clean-diff-negative", ev.load_cases()
+        scores, costs = ev.run_cases([name], cases, 1, False, "s")
+        self.assertEqual((scores, costs), ({name: [None]}, {name: 0.5}))
+        with open(os.path.join(ev.OUT, "s", name, "run0.json")) as fh:
+            self.assertEqual(json.load(fh)["text"], json.dumps(doc()))
+        self.assertEqual(ev.rescore(os.path.join(ev.OUT, "s"), [name], cases, None), {name: [None]})
 
     def test_accept_refused_when_every_call_failed(self):
         self.fake(fail_on=(1, 2))

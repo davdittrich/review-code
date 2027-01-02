@@ -140,9 +140,12 @@ class Capture(unittest.TestCase):
         self.assertEqual(self.names(), [])
 
     def test_bad_input_exits_zero_silently_and_a_non_repository_cwd_still_stores(self):
-        for raw in ("", "not json", "[]", "null", '"s"', "\xff\xfe", "{" * 5000):
+        for raw in ("", "not json", "[]", "null", '"s"', b"\xff\xfe", "{" * 5000):
             self.fire(None, raw=raw)
         self.assertEqual(self.names(), [])
+        self.fire(None, raw=json.dumps(stop("a?b")).encode().replace(b"?", b"\xff"))  # one bad byte costs one character, not the reply
+        self.assertEqual(self.stored("stop")["message"], "a\ufffdb")
+        os.remove(os.path.join(self.caps, AID + ".stop.json"))
         outside = os.path.join(self.tmp, "plain")
         os.makedirs(outside)
         self.fire(handback(), cwd=outside)

@@ -922,6 +922,12 @@ class Scope(Base):
 
 
 class ReadOnlyGitRestores(Scope):
+    def test_a_suite_that_leaves_a_read_only_folder_in_its_home_runs_again(self):  # Go's module cache
+        suite = "import os; d = os.environ['HOME'] + '/m'; os.mkdir(d); open(d + '/f', 'w').close(); os.chmod(d, 0o555)"
+        run, _, bg = self.started(words=[sys.executable, "-B", "-c", suite])
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        self.assertEqual(self.finish(run, bg["seal"])[2]["outcome"], "fixed")
+
     def test_a_file_the_tests_changed_is_restored_without_writing_the_git_folder(self):  # review-code-105
         read_only_git(self, self.repo)
         with open(os.path.join(self.repo, ".git", "index"), "rb") as fh:

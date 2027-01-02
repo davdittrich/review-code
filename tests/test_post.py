@@ -318,7 +318,7 @@ class GitHubTracer(Base):
         self.assertIn("== inline 1/1: src/calc.py:20 (RIGHT) ==", out)
         self.assertIn("== not posted ==", out)
         self.assertEqual(post.MARK_RE.findall(payload["body"]), [self.ids[2]])
-        self.assertIn("**Location:** src/calc.py:2 (outside the diff)", payload["body"])
+        self.assertIn("**Location:** src/calc.py:2 (not inline)", payload["body"])
         self.assertIn("Areas inspected: src/calc.py\n", payload["body"])  # CTX-02, shown in the preview with the rest of the body
         self.assertEqual(out.splitlines()[-1], json.dumps(st, sort_keys=True))  # the status line is last
 
@@ -473,10 +473,10 @@ class Safety(Base):
 
     def test_payload_for_another_repository_refuses_even_with_a_recomputed_digest(self):
         self.confirmed()
-        for key, value in (("host", "evil.example"), ("repo", "x/y"), ("number", 8), ("head_sha", "a" * 40)):
+        _, original = self.payload()
+        for key, value in (("forge", "gitlab"), ("host", "evil.example"), ("repo", "x/y"), ("number", 8), ("head_sha", "a" * 40)):
             with self.subTest(key):
-                _, payload = self.payload()
-                payload[key] = value
+                payload = dict(original, **{key: value})
                 data = json.dumps(payload, sort_keys=True, indent=2).encode()
                 with open(self.payload_path(), "wb") as fh:
                     fh.write(data)
@@ -707,6 +707,16 @@ class Safety(Base):
 
         self.refused(self.call("submit", "--run", self.run_dir, "--digest", digest, cli=cli), "post-partial", "published")
         self.assertEqual(self.fake.reviews[100]["state"], "COMMENTED")
+
+    def test_a_cleanup_that_cannot_list_or_delete_a_published_review_reports_it_published(self):
+        for comments in (None, [{"body": "a comment of the user"}]):
+            gh = post.GitHub.__new__(post.GitHub)
+            gh.unknown, gh.pr, gh.i, gh.ids = False, PR, {"host": "github.com", "run": self.run_dir}, set()
+            pages = mock.Mock(side_effect=post.Refuse("gh-failed") if comments is None else None, return_value=comments)
+            with self.subTest(comments=comments), mock.patch.object(post, "_pages", pages), \
+                    mock.patch.object(gh, "_state", return_value="COMMENTED"), self.assertRaises(post.Refuse) as got:
+                gh.cleanup(100)
+            self.assertEqual((got.exception.reason, got.exception.detail), ("post-partial", "published"))
 
     def test_an_event_with_a_lost_answer_and_no_state_is_unknown(self):
         digest = self.confirmed()
@@ -1279,7 +1289,7 @@ class OutsideTree(Base):
         rc, out, st = self.build()
         self.assertEqual((rc, st["status"]), (0, "ok"), out)
         body = self.payload()[1]["body"]
-        self.assertIn("**Location:** src/other.py:2 (outside the diff)", body)
+        self.assertIn("**Location:** src/other.py:2 (not inline)", body)
         self.assertIn("\n2: o2 = 2\n", body)
         self.assertNotIn("quoted without line numbers", body)
 
@@ -1497,6 +1507,7 @@ class InlineCap(Base):
         self.assertEqual((rc, st["inline"], st["in_body"]), (0, post.MAX_INLINE, 1), out)
         self.assertEqual(payload["in_body"], [ids[lines_[-1]]])
         self.assertEqual(len(payload["comments"]), 32)
+        self.assertIn("**Location:** src/calc.py:127 (not inline)", payload["body"])
 
 
 class Nits(Base):
@@ -1999,10 +2010,54 @@ class GitLabSafety(GitLabBase):
         self.assertEqual(self.fake.drafts, [])  # the drafts left of this payload are deleted
         self.assertEqual(len(self.fake.notes), 2)
 
+    def test_a_failed_cleanup_does_not_hide_a_partial_publish(self):
+        digest = self.confirmed()
+        self.publish_one_then_fail()
+        self.fake.fail_map["DELETE " + MR + "/draft_notes/"] = 500
+        rc, out = self.submit(digest)[:2]
+        self.assertIn("post-partial", str(out))
+        self.assertIn("published 1 of 3", str(out))
+        self.assertIn("drafts 101,102", str(out))
+
     def test_a_publish_failure_with_no_note_listing_is_unknown(self):
         digest = self.confirmed()
         self.publish_one_then_fail(also=lambda: self.fake.fail_map.update({"GET " + MR + "/notes": 500}))
         self.refused(self.submit(digest), "post-partial", "published unknown")
+
+    def stop_the_publish(self, published):
+        def stop():
+            raise SystemExit(143)
+
+        if published:
+            self.publish_one_then_fail(also=stop)
+            return
+        real = self.fake.route
+        self.fake.route = lambda m, p, q, b: stop() if p.endswith("/bulk_publish") else real(m, p, q, b)
+
+    def test_a_stop_after_a_partial_publish_reports_what_is_public(self):
+        digest = self.confirmed()
+        self.stop_the_publish(True)
+        self.refused(self.submit(digest), "post-partial", "published 1 of 3")
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_a_stop_after_a_partial_publish_and_a_failed_delete_names_both(self):
+        digest = self.confirmed()
+        self.stop_the_publish(True)
+        self.fake.fail_map["DELETE " + MR + "/draft_notes/"] = 500
+        self.refused(self.submit(digest), "post-partial", "published 1 of 3; drafts 101,102")
+
+    def test_a_stopped_publish_with_nothing_public_is_not_partial(self):
+        digest = self.confirmed()
+        self.stop_the_publish(False)
+        rc, out, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_a_stopped_publish_with_a_failed_delete_names_the_drafts(self):
+        digest = self.confirmed()
+        self.stop_the_publish(False)
+        self.fake.fail_map["DELETE " + MR + "/draft_notes/"] = 500
+        self.refused(self.submit(digest), "cleanup-failed", "drafts 100,101,102")
 
     def test_failed_delete_names_the_drafts_and_the_next_build_refuses(self):
         digest = self.confirmed()

@@ -20,6 +20,9 @@ class Weakened(unittest.TestCase):
     def test_a_removed_assertion_is_weakening(self):
         self.assertIn("assertion", w("tests/test_a.py", "def t():\n    assert f()\n    assert g()\n", "def t():\n    assert f()\n"))
 
+    def test_a_removed_csharp_assertion_is_weakening(self):
+        self.assertIn("assertion", w("A.cs", "Assert.True(a);\nAssert.True(b);\n", "Assert.True(a);\n"))
+
     def test_a_moved_assertion_passes(self):
         self.assertIsNone(w("tests/test_a.py", "assert a()\nx = 1\n", "x = 1\nassert a()\n"))
 
@@ -38,6 +41,7 @@ class Weakened(unittest.TestCase):
                 ("A.java", "@Test void x() { assertTrue(a); }\n", "@Ignore @Test void x() { assertTrue(a); }\n"),
                 ("a_test.go", "func T(t *testing.T) { assert.Equal(t, 1, a) }\n",
                  "func T(t *testing.T) { t.Skip(); assert.Equal(t, 1, a) }\n"),
+                ("A.cs", "[Fact] void X() { Assert.True(a); }\n", "[Fact(Skip = \"x\")] void X() { Assert.True(a); }\n"),
                 ("a_spec.rb", "it 'x' do\n  expect(a).to eq 1\nend\n", "xit 'x' do\n  expect(a).to eq 1\nend\n")):
             with self.subTest(path=path, now=now):
                 self.assertIn("skip", w(path, pre, now))

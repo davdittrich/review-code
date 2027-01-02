@@ -1,6 +1,6 @@
 # Pack: data-migrations
 
-Applies to files under `migrations/`, `alembic/` and similar, and to `*.sql` files that contain DDL. Report a check only with the evidence its category needs.
+Report a check only with the evidence its category needs.
 
 ## Checks
 

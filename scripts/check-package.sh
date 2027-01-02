@@ -47,7 +47,10 @@ else
   root=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)
   mkdir "$scratch/tree"
   # Tracked state: a stash commit when the tree is dirty, else HEAD. The stash ref is not stored.
-  ref=$(git -C "$root" stash create) || ref=""
+  if ! ref=$(git -C "$root" stash create); then  # an unmerged index: HEAD is not the tracked state
+    bad export "git stash create failed"
+    finish
+  fi
   if ! git -C "$root" archive --format=tar -o "$scratch/tree.tar" "${ref:-HEAD}"; then
     bad export "git archive failed"
     finish
@@ -323,10 +326,10 @@ else
 fi
 
 # Tracked files ship to every installer (plugin source is "./"): no tooling, pointer or third-party text.
-banned='^(CLAUDE|AGENTS|GEMINI)\.md$|^\.(wolf|lean-ctx|codex|opencode|cursor|agents|beads)/|^\.claude/(commands|rules|skills)/|^\.claude/CLAUDE\.md$|^\.claude/settings(\.local)?\.json$|^\.planning/|(^|/)\.dolt/|\.db$|(^|/)\.beads-credential-key$|^docs/(ccr|matt|ponytail|caveman|cavecrew-reviewer|gsd-code-reviewer|code-review)\.md$'
+banned='^(CLAUDE|AGENTS|GEMINI)\.md$|^\.(wolf|lean-ctx|codex|opencode|cursor|agents|beads|planning)(/|$)|^\.claude($|/(commands|rules|skills)(/|$)|/CLAUDE\.md$|/settings(\.local)?\.json$)|(^|/)\.dolt(/|$)|\.db$|(^|/)\.beads-credential-key$|^docs/(ccr|matt|ponytail|caveman|cavecrew-reviewer|gsd-code-reviewer|code-review)\.md$'
 # List the tree under test (the export, or the given directory), never the caller's repo.
 # find runs alone: a pipeline's status is its last stage, and POSIX sh has no pipefail.
-if listing=$(cd "$tree" && find . -type f ! -path './.git/*'); then
+if listing=$(cd "$tree" && find . \( -type f -o -type l \) ! -path './.git/*'); then
   tracked=$(printf '%s\n' "$listing" | sed 's|^\./||')
   hits=$(printf '%s\n' "$tracked" | grep -E "$banned" | tr '\n' ' ' || true)
   if [ -z "$hits" ]; then ok hygiene-tracked; else bad hygiene-tracked "tracked: $hits"; fi

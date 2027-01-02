@@ -21,17 +21,15 @@ class Locking(tr.Lanes):
                              stderr=subprocess.PIPE)
         p.stdin.write(text.encode())
         p.stdin.close()
+        p.stdin = None  # communicate() would flush the closed pipe
         return p
 
     def test_two_processes_ingesting_different_lanes_keep_both(self):
         for rnd in range(6):  # the race is a window, so repeat it
             a = self.spawn("defects", tr.lines(tr.mc(2), {"inspected": ["src/calc.py"]}))
             b = self.spawn("standards", tr.lines(tr.mc(4, "lean"), {"inspected": ["src/calc.py"]}))
-            outs = [(p.wait(), p.stdout.read().decode(), p.stderr.read().decode()) for p in (a, b)]
-            for p in (a, b):
-                p.stdout.close()
-                p.stderr.close()
-            self.assertEqual([o[0] for o in outs], [0, 0], (rnd, outs))
+            outs = [p.communicate(timeout=60) for p in (a, b)]
+            self.assertEqual([p.returncode for p in (a, b)], [0, 0], (rnd, outs))
             with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
                 self.assertEqual(sorted(json.load(fh)["lanes"]), ["defects", "standards"], rnd)
             self.assertFalse([n for n in os.listdir(self.run_dir) if ".tmp" in n])
@@ -145,7 +143,7 @@ class Verdicts(BigRun):
 
     def test_the_cumulative_lists_are_named_in_stdout(self):  # gh#21
         out = self.batch(1, *[self.line(i) for i in self.first])
-        self.assertEqual(out["cumulative"], ["confirmed", "refuted", "unverifiable"])
+        self.assertEqual(out["cumulative"], ["confirmed", "refuted", "unverifiable", "base_ids"])
 
     def test_a_serial_reply_names_every_queued_id(self):  # gh#21
         out = self.verdicts(self.line(self.first[0]))

@@ -637,6 +637,7 @@ class TestRunDirPruning(Local):
         for write in (target.write_private, lambda p, t: target.write_atomic(p, t.encode())):
             run = self.mk("review-code.TOUCH1", target.RETENTION_DAYS + 1)
             os.makedirs(os.path.join(run, "post"))
+            os.utime(run, (time.time() - (target.RETENTION_DAYS + 1) * 86400,) * 2)  # the new folder made the run look fresh
             write(os.path.join(run, "post", "result.json"), "{}")
             with gitfix.isolated(self.tmp):  # _prune also sweeps the per-user captures directory
                 target._prune(os.path.dirname(run))
@@ -998,11 +999,24 @@ class TestFilter(Local):
         self.assertEqual((rc, t["included"]), (0, ["bad<BYTES:1>.txt"]))
         self.assertIn({"file": "bad<BYTES:1>.txt", "name": True, "codepoints": ["BYTES:1"]}, t["hidden_chars"])
 
-    def test_forge_key_ignores_web_port(self):
-        self.assertEqual(target._forge_key("ghe.example:8443", "O/R"),
-                         target._repo_key("git@ghe.example:O/R.git"))
-        self.assertEqual(target._forge_key("ghe.example:8443", "O/R"),
-                         target._repo_key("ssh://git@ghe.example:22/O/R"))
+    def test_repo_key_reads_a_port_only_after_a_scheme(self):
+        for url, key in (("git@github.com:1234/tool.git", "github.com/1234/tool"), ("ssh://git@github.com:22/o/r", "github.com/o/r"),
+                         ("https://ghe.example:8443/o/r.git", "ghe.example/o/r")):
+            self.assertEqual(target._repo_key(url), key, url)
+
+    def test_a_remote_matches_a_change_url_unless_both_name_another_port(self):
+        web, ssh = "https://ghe.example%s/O/R.git", "git@ghe.example:O/R.git"
+        for urls, host, want in (
+                ([ssh], "ghe.example:8443", "r0"), (["ssh://git@ghe.example:22/O/R"], "ghe.example:8443", "r0"),
+                ([web % ":8443"], "ghe.example:8443", "r0"), ([web % ":8443"], "ghe.example:9443", None),
+                ([web % ""], "ghe.example:8443", "r0"), ([web % ":8443"], "ghe.example", "r0"),
+                ([web % ":443"], "GHE.example", "r0"), ([web % ":8443", web % ":9443"], "ghe.example:9443", "r1"),
+                ([web % "", web % ":8443"], "ghe.example:8443", "r1"), ([ssh, web % ":8443"], "ghe.example:8443", "r0")):
+            with self.subTest(urls=urls, host=host):
+                rows = [("r%d" % i, u) for i, u in enumerate(urls)]
+                with mock.patch.object(target, "_remote_config", return_value=rows), \
+                        mock.patch.object(target, "_ssh_host", side_effect=lambda h, cwd: h):
+                    self.assertEqual(target._remote_of(target._forge_key(host, "O/R"), self.tmp), want)
 
     def test_run_files_are_private(self):
         self.change({"src/a.py": "a = 1\n"})

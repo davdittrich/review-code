@@ -21,6 +21,7 @@ import urllib.parse
 from typing import List, Optional
 
 import nit
+import plan
 import prior
 import report
 import sanitize
@@ -35,7 +36,7 @@ MARK_RE = re.compile(r"^<!-- review-code:finding (" + ID_RE + r") v1 -->$", re.M
 REVIEW_RE = prior.REVIEW  # also the carried fixed= and outdated= lists, nothing else
 NOT_RUN_LINE = re.compile(r"\*\*Not run:\*\* (?:%s)(?:, (?:%s))*" % ((report.NOT_RUN_ITEM,) * 2))
 BASIS_LINE = re.compile(r"\*\*Pinned:\*\* (?:head|tree) [0-9a-f]{40}(?:[0-9a-f]{24})?, checkout difference [0-9]+ paths?"
-                        r"(?:; lost capability: [a-z]+: [a-z ]+)*")  # report.basis_line plus plan.py's fixed capability text
+                        r"(?:; lost capability: (?:%s))*" % "|".join(re.escape(plan.lost_line(t)) for t in plan.TOOLS))  # report.basis_line plus plan.py's fixed capability text
 CLAIMED = "Coverage claimed, not verified"  # no transcript shows what some lane read
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")  # the breaks a forge renders: a GitLab path holding one could forge a diff header
 # Every reference GitHub or GitLab (docs.gitlab.com/user/markdown, "GitLab-specific references") links or pings. The
@@ -319,19 +320,19 @@ class GitHub:
             return
         if handle is None:
             return self._orphan()
+        why = "cleanup-failed"
         try:
             stored = _pages("gh", self.i["host"], "%s/reviews/%d/comments" % (self.pr, handle), self.i["run"])
-        except Refuse:
-            raise Refuse("cleanup-failed", "pending review %d" % handle)
-        if not all(isinstance(c, dict) and isinstance(c.get("body"), str)
+            if all(isinstance(c, dict) and isinstance(c.get("body"), str)
                    and set(MARK_RE.findall(c["body"].replace("\r\n", "\n"))) & self.ids for c in stored):
-            raise Refuse("review-kept", "pending review %d" % handle)
-        try:
-            self._call("DELETE", "%s/reviews/%d" % (self.pr, handle))
+                self._call("DELETE", "%s/reviews/%d" % (self.pr, handle))
+                return
+            why = "review-kept"
         except Refuse:
-            if self._state(handle) not in (None, "PENDING"):  # the event landed before the failure (an interrupt)
-                raise Refuse("post-partial", "published")
-            raise Refuse("cleanup-failed", "pending review %d" % handle)
+            pass
+        if self._state(handle) not in (None, "PENDING"):  # the event landed before the failure (an interrupt)
+            raise Refuse("post-partial", "published")
+        raise Refuse(why, "pending review %d" % handle)
 
     def _state(self, handle: int) -> Optional[str]:
         """The review's state, or None when it cannot be read."""
@@ -354,8 +355,9 @@ class GitLab:
     def __init__(self, info: dict):
         self.i = info
         self.mr = "projects/%s/merge_requests/%d" % (urllib.parse.quote(info["repo"], safe=""), info["number"])
-        self.created, self.marks = [], (set(), None)  # draft ids this call made; the marker lines that identify them
+        self.created, self.marks = [], (set(), None)  # draft ids this call made; the finding ids and the review head that identify them
         self.uid, self.seen = None, set()  # the user existing() checked; the ids of their notes it saw
+        self.publishing = False  # the publish call was sent
 
     def _call(self, method: str, endpoint: str, body=None):
         return _api("glab", self.i["host"], method, endpoint, body, self.i["run"])
@@ -489,20 +491,21 @@ class GitLab:
 
     def finish(self, handle: int) -> None:
         """Publish every draft in one call that carries no body: no review state, no note."""
+        self.publishing = True
         try:
             self._call("POST", self.mr + "/draft_notes/bulk_publish")
         except Refuse as r:
-            raise self._published(r.detail) if r.reason == "glab-failed" else r
+            raise Refuse("post-failed", r.detail) if r.reason == "glab-failed" else r
 
-    def _published(self, detail: str) -> Refuse:
-        """The refusal for a failed publish call, which may have published some drafts before it failed: the notes of
-        `me` that were not there at existing() and carry a marker line of this payload are public."""
+    def _published(self) -> Optional[str]:
+        """What a failed or stopped publish call left public, None for nothing: the notes of `me` that were not there at
+        existing() and carry a marker line of this payload."""
         try:
             n = sum(1 for x in self._pages("/notes") if isinstance(x, dict) and x.get("id") not in self.seen
                     and (x.get("author") or {}).get("id") == self.uid and self._ours({"id": x.get("id"), "note": x.get("body")}))
         except Refuse:
-            return Refuse("post-partial", "published unknown")
-        return Refuse("post-partial", "published %d of %d" % (n, 1 + len(self.marks[0]))) if n else Refuse("post-failed", detail)
+            return "published unknown"
+        return "published %d of %d" % (n, 1 + len(self.marks[0])) if n else None
 
     def _ours(self, d) -> bool:
         ids, review = self.marks
@@ -512,7 +515,8 @@ class GitLab:
         return _marked(note, review) or any(i in ids for i in MARK_RE.findall(note))
 
     def cleanup(self, handle) -> None:
-        """Delete the drafts that hold a whole-line marker of this payload; the user's other drafts are never touched."""
+        """Delete the drafts that hold a whole-line marker of this payload; the user's other drafts are never touched.
+        After a publish call, refuse `post-partial` when notes are public or their count is unknown."""
         try:
             mine = [d["id"] for d in self._drafts() if self._ours(d)]
         except Refuse:
@@ -523,8 +527,12 @@ class GitLab:
                 self._call("DELETE", "%s/draft_notes/%d" % (self.mr, i))
             except Refuse:
                 left.append(i)
-        if left:
-            raise Refuse("cleanup-failed", "drafts " + ",".join(str(i) for i in left))
+        names = ["drafts " + ",".join(str(i) for i in left)] if left else []
+        public = self._published() if self.publishing else None  # counted after the deletes: the server may still be publishing
+        if public:
+            raise Refuse("post-partial", "; ".join([public] + names))
+        if names:
+            raise Refuse("cleanup-failed", names[0])
 
 
 def _marked(text: str, head: Optional[str]) -> bool:
@@ -684,7 +692,7 @@ def _render(f: dict, rows=None, where: Optional[str] = None, keyed: bool = False
                                       _prose(f["category"]), _prose(raw["title"]))]
     out += ["**State:** " + state] if state else []
     out += ["**Basis:** " + _prose(report._ws(raw["basis"]))] if basis else []
-    out += ["**Location:** %s (outside the diff)" % where] if where else []
+    out += ["**Location:** %s (not inline)" % where] if where else []
     span = "%d" % f["line"] if f["end_line"] == f["line"] else "%d-%d" % (f["line"], f["end_line"])
     out += ["**Lines:** %s (quoted without line numbers)" % span] if at is None else []
     out += ["**Trigger:** " + _prose(raw["trigger"]),
@@ -849,7 +857,7 @@ def submit(run: str, digest: str) -> dict:
         gh.finish(handle)
     except BaseException:  # any failure, an interrupt too, withdraws what create made, whether or not its id arrived
         target.hold_stops()
-        gh.cleanup(handle)  # names what it could not remove
+        gh.cleanup(handle)  # names what it could not remove, or what is public
         raise
     out = {"status": "ok", "posted": len(payload["comments"]), "in_body": len(payload["in_body"]), "review_id": handle}
     try:  # the review is public now: a lost local record must not read as "nothing was posted"

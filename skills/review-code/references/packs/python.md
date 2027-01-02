@@ -1,6 +1,6 @@
 # Pack: python
 
-Applies to `*.py` and `pyproject.toml` changes. Read each check as a place to look. Report one only with the evidence its category needs.
+Read each check as a place to look. Report one only with the evidence its category needs.
 
 ## Checks
 
