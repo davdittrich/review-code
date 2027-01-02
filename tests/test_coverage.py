@@ -357,6 +357,7 @@ class Spec(Base):
                 ("It must log\n## Output\nas CSV", [[1, 1], [2, 2], [3, 3]]),
                 ("It must log.[1]\nIt must close.", [[1, 1], [2, 2]]),
                 ("It must log.[^1]\nIt must close.", [[1, 1], [2, 2]]),
+                ("It must log.[^to-do]\nIt must close.", [[1, 1], [2, 2]]),
                 ("<b>It must log.</b>\nIt must close.", [[1, 1], [2, 2]]),
                 ("It must log.<br>\nIt must close.", [[1, 1], [2, 2]]),
                 ('"It must log."[12]</em><br />\nIt must close.', [[1, 1], [2, 2]])):
@@ -365,7 +366,7 @@ class Spec(Base):
                 self.assertEqual([[a - 1, b - 1] for a, b in coverage.blocks(self.run_dir)], want)
 
     def test_a_long_line_splits_in_linear_time(self):
-        for part in ("_", "*", "a1_", "1-", ". ", ".)", "a", "| ", "1*", ".[", ".<", ".[1]", ".</a", ".<br "):
+        for part in ("_", "*", "a1_", "1-", ". ", ".)", "a", "| ", "1*", ".[", ".<", ".[1]", ".</a", ".<br ", ".[^a", "</a>"):
             self.put("<<<UNTRUSTED-0a0b\n%s\n0a0b>>>\n" % (part * 200000 + "x"))
             start = time.perf_counter()
             coverage.blocks(self.run_dir)
