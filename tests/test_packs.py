@@ -91,6 +91,14 @@ class Structure(unittest.TestCase):
                 self.assertIsNone(BANNED.search(read(path)))
 
 
+class BracePattern(unittest.TestCase):
+    def test_the_format_brace_pattern_stops_at_the_next_brace(self):
+        rx = [p[2] for p in plan.PACKS if p[0] == "security-owasp"][0]
+        self.assertEqual(rx.pattern.count("[^}]"), 0)  # quadratic per start on a line of `select{`
+        for t, hit in (("select {a}", 1), ("update t{ {x}", 1), ("delete from {}", 1), ("select {a", 0), ("select a}", 0)):
+            self.assertEqual(bool(rx.search(t)), bool(hit), t)
+
+
 class ContractCoverage(unittest.TestCase):
     """Every ccr-contract row that routes to a named pack has that pack's file (wording is a reviewer step)."""
     ROUTES = {"python pack": "python", "r pack": "r", "js/ts pack": "js-ts", "sql pack": "sql",
