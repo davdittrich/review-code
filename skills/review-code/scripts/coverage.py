@@ -5,6 +5,7 @@ edited scope file proves nothing. A row is one line, or one of several pieces of
 [[first, last], ...] of row numbers, 1-based, inclusive, counted over the whole scope of the lane. They keep their
 meaning for the life of the run, so the ranges of all replies of a lane add up by joining the lists.
 
+    key(lane, shard, part), parse(key)  the key of one lane call and its three parts
     scope(run, key)                     the rows of a lane key: defects, standards@2, spec. A part suffix (+1) is ignored; sota has none
     returned(run, key, agent, kind, rows, part=None)
                                         the ranges that non-error tool results gave agent id `agent`, or None without proof: no
