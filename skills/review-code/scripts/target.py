@@ -1808,6 +1808,9 @@ def main(argv: List[str], cwd: Optional[str] = None) -> int:
         if runs and not resume:
             raise _stale(old)
         other = None if resume else _unfinished(rec, True)
+        for name in ("difference.json", "difference.txt") if resume else ():  # its lanes read the checkout as it is now
+            with open(os.path.join(rec["run"], name), "rb") as fh:
+                write_atomic(os.path.join(resume["run"], name), fh.read())
     except Refuse as r:
         emit({"status": "skip" if r.reason in SKIP_REASONS else "refuse", "reason": r.reason, "detail": r.detail})
         return 1

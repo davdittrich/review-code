@@ -1724,6 +1724,19 @@ class ResumeCases:
         self.write("a.py", self.base_files["a.py"] + "x = 1\n")
         self.assertNotIn("resume", self.ask("a.py", argv=()))
 
+    def test_a_resumed_run_lists_the_checkout_differences_of_now(self):
+        self.write("out.py", "n = 1\n")
+        gitfix.run(["git", "add", "out.py"], self.repo)
+        gitfix.run(["git", "commit", "-qm", "out"], self.repo)
+        self.write("a.py", self.base_files["a.py"] + "x = 1\n")
+        gitfix.run(["git", "commit", "-qam", "change"], self.repo)
+        old = self.start_on("HEAD^!")
+        self.write("out.py", "n = 2\n")
+        self.assertEqual(self.ask("HEAD^!", argv=())["resume"]["run"], old)
+        for name in ("difference.txt", "difference.json"):
+            with open(os.path.join(old, name), encoding="utf-8") as fh:
+                self.assertIn("out.py", fh.read())
+
     def test_changed_reviewed_files_of_an_in_place_target_are_not_resumed(self):
         for kind in ("--staged", "--unstaged"):
             with self.subTest(kind=kind):
