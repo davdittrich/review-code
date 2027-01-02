@@ -1213,9 +1213,9 @@ class Spec(Base):
         self.base({"README.md": "r\n"})
         self.g("checkout", "-q", "-b", "wip")
         sha = gitfix.commit(self.repo, {"src/a.py": "a = 1\n"}, "feat: a (repo-ab1)")
-        with mock.patch.object(ledger, "_bd_show", return_value="TICKET-TEXT") as bd:
+        with mock.patch.object(ledger, "_bd_show", return_value=("TICKET-TEXT", [])) as bd:
             _, led = self.build(commits=[sha])
-        bd.assert_called_once_with(self.repo, "repo-ab1", [])
+        bd.assert_called_once_with(self.repo, "repo-ab1")
         self.assertEqual(led["spec"], {"status": "found", "sources": [{"kind": "ticket", "ref": "repo-ab1", "fetched": True}]})
         self.assertIn("TICKET-TEXT", self.read("inputs/spec.md"))
 
@@ -1271,6 +1271,12 @@ class Spec(Base):
                          [("commit " + commits[0][:12], 3, 3, "comment", None, "text"), ("pr #7 title", 1, 1, "comment", None, "text"),
                           ("pr #7 body", 3, 3, "comment", True, "text"), ("issue #12 body", 2, 2, "alt-text", None, "text")])
         self.assertNotIn("HIDDENCMT", json.dumps(led))
+
+    def test_a_failed_fetch_leaves_no_hidden_record(self):
+        pr = dict(self.PR, title="t <!-- x -->", body="b", closingIssuesReferences=[1])
+        _, led = self.run_pr(pr=pr, commits=self.pr_repo(msgs=("feat: parser",)))
+        self.assertEqual(led["spec"]["sources"][0], {"kind": "pr", "ref": "#7", "fetched": False})
+        self.assertNotIn("pr #7", json.dumps(led["hidden_text"]))
 
     def test_bd_ticket_lookup_failure_is_not_a_spec(self):
         self.base({"README.md": "r\n"})
@@ -1357,7 +1363,7 @@ class Spec(Base):
         self.base(dict({"README.md": "r\n"}, **files))
         self.g("checkout", "-q", "-b", "wip")
         sha = gitfix.commit(self.repo, {"src/a.py": "a = 1\n"}, "feat: a (repo-ab1)")
-        with mock.patch.object(ledger, "_bd_show", return_value="TICKET-TEXT"):
+        with mock.patch.object(ledger, "_bd_show", return_value=("TICKET-TEXT", [])):
             out, led = self.build(commits=[sha])
         kinds = [s["kind"] for s in led["spec"]["sources"]]
         self.assertEqual((kinds.count("adr"), kinds.count("ticket")), (40, 1))
@@ -2345,8 +2351,8 @@ class GitProcessCount(Base):
         want = [ledger.sanitize.sanitize_prose(target.git_bytes(
             ["log", "-1", "--no-show-signature", "--encoding=UTF-8", "--format=%B", c], self.repo).decode("utf-8", "surrogateescape"))
             for c in shas]
-        self.assertEqual(ledger._commit_messages(self.repo, shas, []), want)
-        self.assertEqual(ledger._commit_messages(self.repo, [], []), [])
+        self.assertEqual(ledger._commit_messages(self.repo, shas), (want, []))
+        self.assertEqual(ledger._commit_messages(self.repo, []), ([], []))
 
 
 if __name__ == "__main__":

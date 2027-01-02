@@ -837,22 +837,22 @@ def _materialize(run: str, repo: str, listing: Optional[dict], included: List[st
     return {"path": tree, "source": source, "skipped": skipped}, hidden, hidden_text
 
 
-def _clean(v: object, label: str, hidden: list) -> str:
-    """Change-author prose without its hidden text; the record of each hidden span joins `hidden` under `label`."""
+def _clean(v: object, label: str) -> Tuple[str, List[dict]]:
+    """(change-author prose without its hidden text, the record of each hidden span under `label`)."""
     text, recs = sanitize.strip_prose(v if isinstance(v, str) else "")
-    hidden += [{"file": label, "source": "text", **h} for h in recs]
-    return text
+    return text, [{"file": label, "source": "text", **h} for h in recs]
 
 
-def _clean_pair(title: object, body: object, label: str, hidden: list) -> str:
-    return _clean(title, label + " title", hidden) + "\n\n" + _clean(body, label + " body", hidden)
+def _clean_pair(title: object, body: object, label: str) -> Tuple[str, List[dict]]:
+    (head, a), (tail, b) = _clean(title, label + " title"), _clean(body, label + " body")
+    return head + "\n\n" + tail, a + b
 
 
 _BODY = {"pr": "body", "mr": "description"}  # the field that holds the text, per forge
 
 
-def _forge(tj: dict, hidden: list) -> Optional[dict]:
-    """PR or MR title, body, head branch and closing issue numbers; None when gh or glab fails."""
+def _forge(tj: dict) -> Tuple[Optional[dict], List[dict]]:
+    """(PR or MR title, body, head branch and closing issue numbers, hidden records); (None, []) when gh or glab fails."""
     ident = tj["url"] or str(tj["number"])
     try:
         if tj["kind"] == "pr":
@@ -863,12 +863,12 @@ def _forge(tj: dict, hidden: list) -> Optional[dict]:
         mr = tj["kind"] == "mr"
         closing = {c["number"] for c in j.get("closingIssuesReferences") or []}  # forge JSON is untrusted shape too
         label = ("mr !%d" if mr else "pr #%d") % tj["number"]
-        return {"title": _clean(j.get("title"), label + " title", hidden),
-                "body": _clean(j.get(_BODY.get(tj["kind"], "body")), label + " body", hidden),
+        (title, a), (body, b) = _clean(j.get("title"), label + " title"), _clean(j.get(_BODY.get(tj["kind"], "body")), label + " body")
+        return {"title": title, "body": body,
                 "branch": str(j.get("source_branch" if mr else "headRefName") or ""),
-                "closing": {n for n in closing if type(n) is int and 0 < n < 10 ** 9}}
+                "closing": {n for n in closing if type(n) is int and 0 < n < 10 ** 9}}, a + b
     except (target.Refuse, AttributeError, KeyError, TypeError):
-        return None
+        return None, []
 
 
 def _own_repo(tj: dict) -> Tuple[str, str]:
@@ -884,25 +884,28 @@ def _host(netloc: str) -> str:
     return netloc.lower().removeprefix("www.")
 
 
-def _issue(tool: str, where: List[str], n, cwd: str, label: str, hidden: list) -> Optional[Tuple[str, List[Tuple[str, str]], int]]:
-    """(title and body of issue `n`, its trusted comments (heading, text) oldest first, comments left out), or None when the forge call fails.
-    `where` is the `-R` argument pair, or empty. Each part is cleaned alone, so no hidden span reaches past its part; its records join `hidden`."""
+def _issue(tool: str, where: List[str], n, cwd: str, label: str) -> Optional[Tuple[str, List[Tuple[str, str]], int, List[dict]]]:
+    """(title and body of issue `n`, its trusted comments (heading, text) oldest first, comments left out, hidden records), or None when
+    the forge call fails. `where` is the `-R` argument pair, or empty. Each part is cleaned alone, so no hidden span reaches past its part."""
     try:
         if tool == "glab":  # notes are only counted: reading them takes more calls
             j = target.glab_json(["issue", "view", str(n), "-F", "json"] + where, cwd)
             notes = j.get("user_notes_count")
-            return _clean_pair(j.get("title"), j.get("description"), label, hidden), [], notes if type(notes) is int and notes > 0 else 0
+            text, recs = _clean_pair(j.get("title"), j.get("description"), label)
+            return text, [], notes if type(notes) is int and notes > 0 else 0, recs
         j = target.gh_json(["issue", "view", str(n), "--json", "title,body,url,comments"] + where, cwd)
-        text, parts, out = _clean_pair(j.get("title"), j.get("body"), label, hidden), [], 0
+        (text, recs), parts, out = _clean_pair(j.get("title"), j.get("body"), label), [], 0
         comments = j.get("comments")
         # a pull request's number: its conversation is no spec
         for i, c in enumerate(comments if isinstance(comments, list) and not re.search(r"/pull/\d+\Z", str(j.get("url"))) else (), 1):
             if isinstance(c, dict) and c.get("authorAssociation") in _ROLES and not c.get("isMinimized"):
                 at = "%s comment %d" % (label, i)
-                parts.append((", comment by %s, %s" % (c["authorAssociation"], _clean(c.get("createdAt"), at, hidden)[:10]), _clean(c.get("body"), at, hidden)))
+                (when, a), (said, b) = _clean(c.get("createdAt"), at), _clean(c.get("body"), at)
+                parts.append((", comment by %s, %s" % (c["authorAssociation"], when[:10]), said))
+                recs += a + b
             else:
                 out += 1
-        return text, parts, out
+        return text, parts, out, recs
     except (target.Refuse, AttributeError):
         return None
 
@@ -933,16 +936,16 @@ def _tokens(text: str) -> set:
     return {t for t in re.split(r"[/_.-]", text.lower()) if len(t) >= 3 and t not in _BRANCH_SKIP}
 
 
-def _bd_show(repo: str, ref: str, hidden: list) -> Optional[str]:
-    """Title, description and acceptance criteria of the bd ticket `ref`; None when the repo has no .beads, bd is missing or the lookup fails."""
+def _bd_show(repo: str, ref: str) -> Optional[Tuple[str, List[dict]]]:
+    """(title, description and acceptance criteria of the bd ticket `ref`, hidden records); None when the repo has no .beads, bd is missing or the lookup fails."""
     if not os.path.isdir(os.path.join(repo, ".beads")):
         return None
     try:
         j = target.bd_json(["show", ref, "--json"], repo)
         o = j[0] if isinstance(j, list) else j
-        text = _clean_pair(o.get("title"), o.get("description"), "ticket " + ref, hidden)
-        criteria = _clean(o.get("acceptance_criteria"), "ticket %s acceptance criteria" % ref, hidden)
-        return text + "\n\nAcceptance criteria:\n" + criteria if criteria.strip() else text
+        text, a = _clean_pair(o.get("title"), o.get("description"), "ticket " + ref)
+        criteria, b = _clean(o.get("acceptance_criteria"), "ticket %s acceptance criteria" % ref)
+        return text + "\n\nAcceptance criteria:\n" + criteria if criteria.strip() else text, a + b
     except (target.Refuse, AttributeError, IndexError, KeyError, TypeError):
         return None
 
@@ -987,13 +990,13 @@ def _record_row(p: str, facts: _Facts, hay: str, toks) -> tuple:
     return size, title if is_text else "(not text: a NUL byte or over %d bytes)" % target.MAX_FILE, why
 
 
-def _adr_files(repo: str, head_ls: dict, named, taken, skip, hay: str = "", changed=(), toks=(), hidden=None) -> dict:
-    """path -> (size in bytes, title, why) of the decision records: prose files under an adr, adrs, decisions or
-    architecture-decisions directory at any depth, and under a directory the spec finder named. Every record is listed and
-    none is read into spec.md. Records the change names come first: `hay` (change text) holds the record's path or
-    number, or the record's text names a changed file, its directory or an issue (`#N`) the change text names, or its file name
-    holds a token of the branch; the rest follow in path order. A record that is not text (a NUL byte, or over MAX_FILE) is listed
-    with no title. The records of hidden spans on a title's line join `hidden`."""
+def _adr_files(repo: str, head_ls: dict, named, taken, skip, hay: str = "", changed=(), toks=()) -> Tuple[dict, List[dict]]:
+    """(path -> (size in bytes, title, why) of the decision records, the records of the hidden spans on their title lines).
+    A decision record is a prose file under an adr, adrs, decisions or architecture-decisions directory at any depth, or under
+    a directory the spec finder named. Every record is listed and none is read into spec.md. Records the change names come
+    first: `hay` (change text) holds the record's path or number, or the record's text names a changed file, its directory or
+    an issue (`#N`) the change text names, or its file name holds a token of the branch; the rest follow in path order. A
+    record that is not text (a NUL byte, or over MAX_FILE) is listed with no title."""
     reg = {p: oid for p, (mode, oid) in head_ls.items() if mode in target.REGULAR}
     dirs = {posixpath.normpath(str(p).replace(os.sep, "/")) for p in named}
     cand = sorted(p for p in reg if p not in taken and p not in skip and (_is_record(p) or (
@@ -1005,16 +1008,15 @@ def _adr_files(repo: str, head_ls: dict, named, taken, skip, hay: str = "", chan
     got = {}  # blob id -> _Facts: one record's bytes held at a time (n4lk.2)
     for oid, size, data in _blob_stream(repo, oids):
         got[oid] = _record_facts(size, data, spots, issues)
-    info = {}
+    info, hidden = {}, []
     for p in cand:
         info[p] = _record_row(p, got.get(reg[p], _Facts()), hay, toks)
-        if hidden is not None:
-            hidden += _spec_records(p, got.get(reg[p], _Facts()).hidden)
+        hidden += _spec_records(p, got.get(reg[p], _Facts()).hidden)
     out = {}
     for p in sorted(cand, key=lambda p: (-len(info[p][2]), p)):
         size, title, why = info[p]
         out[p] = (size, title, ", ".join(why + ["record directory" if _is_record(p) else "named directory"]))
-    return out
+    return out, hidden
 
 
 def _spec_files(repo: str, head_ls: dict, spec: Optional[str], toks: set, every: bool = False, skip=(), found=()) -> Dict[str, str]:
@@ -1070,13 +1072,14 @@ def _spec_files(repo: str, head_ls: dict, spec: Optional[str], toks: set, every:
     return out
 
 
-def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[str], found, hidden: list) -> tuple:
-    """(sources, capped_issues, sections, found, adr_only). sources hold kinds, ids, flags and counts only; every text is in sections, and
-    the record of each hidden span in it joins `hidden`."""
+def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[str], found) -> tuple:
+    """(sources, capped_issues, sections, found, adr_only, hidden). sources hold kinds, ids, flags and counts only; every text is in
+    sections, and hidden holds the record of each hidden span in it."""
     kind, sources, pr_blocks = tj["kind"], [], []
-    forge = None
+    forge, hidden = None, []
     if kind in ("pr", "mr"):
-        forge = _forge(tj, hidden)
+        forge, recs = _forge(tj)
+        hidden += recs
         mark = ("#%d" if kind == "pr" else "!%d") % tj["number"]
         sources.append({"kind": kind, "ref": mark, "fetched": forge is not None})
         title, body = (forge["title"], forge["body"]) if forge else ("", "")
@@ -1109,9 +1112,10 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     got = {}  # one dict for both groups: an own label starts with "#", a cross-repository one never does
     for refs, _ in groups:
         for label, ref_tool, repo_args, n in refs[:CAP_ISSUES]:
-            found_issue = _issue(ref_tool, repo_args, n, tj["repo"], "issue " + label, hidden)
+            found_issue = _issue(ref_tool, repo_args, n, tj["repo"], "issue " + label)
             if found_issue is not None:
                 got[label] = found_issue
+                hidden += found_issue[3]
     # the comments of all issues share one cap; the longest thread loses its oldest first, as a later ruling replaces it
     size = {k: sum(len("".join(c).encode("utf-8", "replace")) for c in v[1]) for k, v in got.items()}
     cut = dict.fromkeys(got, 0)
@@ -1124,7 +1128,7 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
             left_out = got[label][2] + cut[label] if label in got else 0
             sources.append(dict({"kind": "issue", "ref": label, "fetched": label in got}, **({"comments_left_out": left_out} if left_out else {})))
         for label in order([r[0] for r in refs if r[0] in got]):
-            text, comments, _ = got[label]
+            text, comments = got[label][:2]
             note = " (older trusted comments left out by the 64 KB cap: %d)" % cut[label] if cut[label] else ""
             issues.append(("issue " + label + note, text))
             issues += [("issue " + label + by, c) for by, c in comments]  # the role stands outside the block: a body cannot forge it
@@ -1133,7 +1137,9 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     recent = target.git(["log", "-30", "--format=%B"], tj["repo"], check=False) if kind in WHOLE else ""
     pre = re.escape(os.path.basename(tj["repo"]).lower())
     refs = sorted({m for t in prose + [recent] for m in re.findall(r"\b(%s-[a-z0-9]{2,5})\b" % pre, t.lower())})[:CAP_ISSUES]
-    tickets = {r: t for r in refs for t in [_bd_show(tj["repo"], r, hidden)] if t is not None}
+    fetched = {r: t for r in refs for t in [_bd_show(tj["repo"], r)] if t is not None}
+    tickets = {r: text for r, (text, _) in fetched.items()}
+    hidden += [h for _, recs in fetched.values() for h in recs]
     sources += [{"kind": "ticket", "ref": r, "fetched": r in tickets} for r in refs]
 
     files = _spec_files(tj["repo"], head_ls, spec, toks, every=kind == "repo", skip=set(tj["included"]) if kind == "path" else (), found=found)
@@ -1141,8 +1147,9 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     # an in-place run reviews the working copy, so its records are listed from the pinned tree: a record renamed there is listed
     # under its new name and read by the copy guard, and none is listed that the reviewed tree lacks (review-code-bbch)
     adr_ls = target.tree_listing(tj["pinned_tree"], tj["repo"]) if kind in target.INPLACE and tj.get("pinned_tree") else head_ls
-    adrs = _adr_files(tj["repo"], adr_ls, found, set(files), set(tj["included"]) if kind == "path" else (),
-                      "\n".join(prose + tj["included"]), tj["included"], toks, hidden)
+    adrs, recs = _adr_files(tj["repo"], adr_ls, found, set(files), set(tj["included"]) if kind == "path" else (),
+                      "\n".join(prose + tj["included"]), tj["included"], toks)
+    hidden += recs
     sources += [{"kind": "adr", "ref": sanitize.escape_for_code(p)[0]} for p in sorted(adrs)]
     texts_of = {}
     for p in sorted(files):
@@ -1152,7 +1159,7 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
                 "pr": pr_blocks, "issues": issues + [("ticket " + r, tickets[r]) for r in sorted(tickets)],
                 "files": [(json.dumps(sanitize.escape_for_code(p)[0]), t) for p, t in texts_of.items()]}
     other = bool(body.strip() or any(x.get("fetched", True) for x in sources if x["kind"] in ("issue", "gitlab-ref", "ticket", "file")))
-    return sources, len(ids) > CAP_ISSUES or len(xrefs) > CAP_ISSUES, sections, other or bool(adrs), bool(adrs) and not other
+    return sources, len(ids) > CAP_ISSUES or len(xrefs) > CAP_ISSUES, sections, other or bool(adrs), bool(adrs) and not other, hidden
 
 
 def block(text: str, nonce: str) -> str:
@@ -1178,17 +1185,18 @@ def _section(head: str, items: List[tuple], nonce: str) -> str:
                              or "none")
 
 
-def _commit_messages(repo: str, commits: List[str], hidden: list) -> List[str]:
-    """The sanitised message of each commit, in the given order, from one git process (revs on stdin: no argv limit). The record
-    of each hidden span joins `hidden`."""
+def _commit_messages(repo: str, commits: List[str]) -> Tuple[List[str], List[dict]]:
+    """(the sanitised message of each commit, in the given order, from one git process (revs on stdin: no argv limit), the record
+    of each hidden span)."""
     if not commits:  # a bare `git log` would read HEAD
-        return []
+        return [], []
     raw = target.git_bytes(["log", "--no-walk=unsorted", "--stdin", "-z", "--no-show-signature", "--encoding=UTF-8",
                             "--format=%B"], repo, "".join(c + "\n" for c in commits).encode())
     parts = raw.split(b"\0")[:-1]  # -z ends every message with NUL
     if len(parts) != len(commits):
         raise target.Refuse("internal-error", "git log returned an unexpected number of messages")
-    return [_clean(p.decode("utf-8", "surrogateescape") + "\n", "commit " + c[:12], hidden) for c, p in zip(commits, parts)]  # +LF: the old per-commit tail
+    got = [_clean(p.decode("utf-8", "surrogateescape") + "\n", "commit " + c[:12]) for c, p in zip(commits, parts)]  # +LF: the old per-commit tail
+    return [text for text, _ in got], [h for _, recs in got for h in recs]
 
 
 def listed(paths):
@@ -1235,11 +1243,11 @@ def build(run: str, spec: Optional[str] = None, spec_paths=(), nit: bool = False
     rubric_entries = _rubrics(run, rubrics, repo) if rubrics else _recorded_rubrics(run)
     conventions = conventions + rubric_entries
 
-    spec_hidden = []
-    messages = _commit_messages(repo, tj["commits"], spec_hidden) if spec_text else []
+    messages, spec_hidden = _commit_messages(repo, tj["commits"]) if spec_text else ([], [])
     tree_ls = head_ls if head_ls is not None else target.tree_listing(head, repo)
     if spec_text:
-        sources, capped["issues"], sections, found_spec, adr_only = _gather_spec(tj, spec, tree_ls, messages, spec_paths, spec_hidden)
+        sources, capped["issues"], sections, found_spec, adr_only, more = _gather_spec(tj, spec, tree_ls, messages, spec_paths)
+        spec_hidden += more
     else:  # a shard: no lane reads its spec.md, and every shard would repeat each forge call
         sources, capped["issues"], found_spec, adr_only = [], False, False, False
         sections = {"pr": [], "issues": [], "files": [], "adrs": []}
