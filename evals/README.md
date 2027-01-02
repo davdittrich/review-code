@@ -12,7 +12,7 @@ python3 evals/run.py --rescore evals/.out/<stamp> # score saved documents again,
 python3 evals/run.py --accept                     # write this run to evals/baseline.json
 ```
 
-Raw documents go to `evals/.out/` (gitignored). A run without a review document is an error: excluded from n and flagged. Gate per case against `baseline.json`: exact one-sided binomial p; GREEN p >= 0.25, AMBER < 0.25, RED < 0.10; any RED exits 1. A no-defect case is RED on any counted finding. The plugin copy under test is the working tree's tracked files without `evals/` and `tests/`.
+Raw documents go to `evals/.out/` (gitignored). A run whose call failed or that has no review document is an error: excluded from n and flagged. Gate per case against `baseline.json`: exact one-sided binomial p; GREEN p >= 0.25, AMBER < 0.25, RED < 0.10; any RED exits 1. A no-defect case is RED on any counted finding. The plugin copy under test is the working tree's tracked files without `evals/` and `tests/`.
 
 ## Add a case in two minutes
 

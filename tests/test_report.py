@@ -230,7 +230,7 @@ class Derivation(Base):
         self.ingest(cand(Q_ADD, 8, category="test", trigger="Passes on the merge base without the fix"), cand(Q_MUL, 11),
                     cand(Q_NEG, 14, category="test"), cand(Q_INC, 20, category="test", trigger="no test covers this; passes on the merge base too"),
                     {"inspected": ["src/calc.py"]})
-        t = fid("src/calc.py", "test", Q_ADD)
+        t = fid("src/calc.py", "test", Q_ADD, "base")
         out = self.verdicts(dict(verdict((Q_ADD, 8), "unverifiable"), id=t), verdict((Q_MUL, 11), "unverifiable"),
                             dict(verdict((Q_NEG, 14), "unverifiable", evidence=[]), id=fid("src/calc.py", "test", Q_NEG)),
                             dict(verdict((Q_INC, 20), "unverifiable"), id=fid("src/calc.py", "test", Q_INC)))
@@ -252,7 +252,7 @@ class Derivation(Base):
 
     def _test_category_unverifiable(self, record):
         self.ingest(cand(Q_NEG, 14, category="test", trigger="passes on the merge base without the fix"))
-        n = fid("src/calc.py", "test", Q_NEG)
+        n = fid("src/calc.py", "test", Q_NEG, "base")
         self.verdicts(dict(verdict((Q_NEG, 14), "unverifiable"), id=n))
         os.makedirs(os.path.join(self.run_dir, "repro"))
         with open(os.path.join(self.run_dir, "repro", n + ".json"), "w") as fh:
@@ -754,8 +754,11 @@ class MultiLane(Lanes):
         self.assertEqual(([c["id"] for c in got], merged), (["F-b2", "F-gtest5"], 1))
         ver = {c["id"]: {"verdict": "unverifiable", "cites": [1]} for c in got}
         self.assertEqual(report._base_ids({"candidates": got}, ver), ["F-b2"])
-        (one,), _ = report._dedupe([dict(gap, severity="suggestion", id=base["id"]), base])  # one id: the claim stays in front
-        self.assertEqual((one["trigger"], len(one["merged_from"])), (base["trigger"], 1))
+
+    def test_a_more_severe_gap_on_the_same_quote_does_not_hide_a_merge_base_claim(self):
+        out = self.lane("defects", mc(4, "test", severity="suggestion", trigger="Passes on the merge base without the fix"),
+                        mc(4, "test", severity="required", trigger="no test covers the zero case"))
+        self.assertEqual((len(set(out["ids"])), out["merged"]), (2, 0))
 
     INS = {"inspected": ["src/calc.py"]}
 

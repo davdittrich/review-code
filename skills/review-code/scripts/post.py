@@ -320,19 +320,19 @@ class GitHub:
             return
         if handle is None:
             return self._orphan()
+        why = "cleanup-failed"
         try:
             stored = _pages("gh", self.i["host"], "%s/reviews/%d/comments" % (self.pr, handle), self.i["run"])
-        except Refuse:
-            raise Refuse("cleanup-failed", "pending review %d" % handle)
-        if not all(isinstance(c, dict) and isinstance(c.get("body"), str)
+            if all(isinstance(c, dict) and isinstance(c.get("body"), str)
                    and set(MARK_RE.findall(c["body"].replace("\r\n", "\n"))) & self.ids for c in stored):
-            raise Refuse("review-kept", "pending review %d" % handle)
-        try:
-            self._call("DELETE", "%s/reviews/%d" % (self.pr, handle))
+                self._call("DELETE", "%s/reviews/%d" % (self.pr, handle))
+                return
+            why = "review-kept"
         except Refuse:
-            if self._state(handle) not in (None, "PENDING"):  # the event landed before the failure (an interrupt)
-                raise Refuse("post-partial", "published")
-            raise Refuse("cleanup-failed", "pending review %d" % handle)
+            pass
+        if self._state(handle) not in (None, "PENDING"):  # the event landed before the failure (an interrupt)
+            raise Refuse("post-partial", "published")
+        raise Refuse(why, "pending review %d" % handle)
 
     def _state(self, handle: int) -> Optional[str]:
         """The review's state, or None when it cannot be read."""

@@ -1560,7 +1560,12 @@ class Spec(Base):
         self.assertEqual([s["ref"] for s in led["spec"]["sources"]], ["notes/other.md"])
 
     def test_a_reference_with_a_port_or_a_subgroup_is_found(self):  # GitHub #124
+        files = ("src/app.py", "R/a.R", "doc/b.txt", "pkg/lib/util.py")
         for tool, text, want in (
+                ("gh", "see vercel/next.js#123", "vercel/next.js"), ("gh", "lib/util.py#3", None),
+                ("glab", "see gitlab.com/g/p#5 other.example:8443/g/p#6 localhost:3000/page#2", None),
+                ("glab", "git.example.com:8443/g/p#5", "git.example.com:8443/g/p"),
+                ("glab", "git.example.com:443/g/p#5", "git.example.com/g/p"),
                 ("glab", "https://git.example.com:8443/g/p/-/issues/3", "git.example.com:8443/g/p"),
                 ("gh", "https://ghe.example.com:8443/o/r/issues/3", "ghe.example.com:8443/o/r"),
                 ("glab", "see g/sub/p#5", "git.example.com/g/sub/p"), ("gh", "see g/sub/p#5", None),
@@ -1573,7 +1578,7 @@ class Spec(Base):
                 ("glab", "git.example.com/socketio/socket.io#1", "git.example.com/socketio/socket.io"),
                 ("glab", "git.example.com/src/main/Foo.vue#1", None)):
             with self.subTest(text=text, tool=tool):
-                self.assertEqual([r[1] for r in ledger._xrefs([text], tool, "git.example.com" if tool == "glab" else "github.com")],
+                self.assertEqual([r[1] for r in ledger._xrefs([text], tool, "git.example.com" if tool == "glab" else "github.com", files)],
                                  [want] if want else [])
 
     def test_the_symbols_of_a_file_name_with_a_space_keep_the_name(self):
@@ -1581,7 +1586,7 @@ class Spec(Base):
         self.assertEqual({s[1] for s in ledger._diff_symbols(diff.split("\n"))}, {"my file.py"})
 
     def test_file_fragments_are_not_cross_repo_refs(self):
-        refs = ledger._xrefs(["see src/app.py#12, docs/guide.md#3 and Makefile#4 but acme/widgets#7"], "gh", "")
+        refs = ledger._xrefs(["see src/app.py#12, docs/guide.md#3 and Makefile#4 but acme/widgets#7"], "gh", "", ("src/app.py",))
         self.assertEqual([r[3] for r in refs], ["acme/widgets#7"])
 
     def test_found_paths_are_capped(self):
@@ -1728,6 +1733,7 @@ class Spec(Base):
 
     def test_a_bare_reference_names_the_own_host_with_or_without_its_port(self):
         for tool, host, text, want in (("glab", "git.example.com:8443", "Git.Example.com/g/p#5", "git.example.com:8443/g/p"),
+                                       ("glab", "git.example.com:8443", "git.example.com:8443/g/p#5", "git.example.com:8443/g/p"),
                                        ("gh", "ghe", "ghe/tool#5", "ghe/ghe/tool")):
             with self.subTest(text=text):
                 self.assertEqual([r[1] for r in ledger._xrefs([text], tool, host)], [want])
@@ -1819,6 +1825,21 @@ class Spec(Base):
                         self.g("config", "--remove-section", section)
                     if ci:
                         os.remove(os.path.join(self.repo, ".gitlab-ci.yml"))
+
+    def test_an_ssh_remote_names_no_web_port_so_any_port_of_its_host_is_the_own_server(self):
+        self.base({"README.md": "r\n"})
+        self.g("checkout", "-q", "-b", "wip")
+        sha = gitfix.commit(self.repo, {"a.txt": "a\n"}, "see https://gitlab.example.com:8443/g/p/-/issues/12")
+        self.g("config", "remote.origin.url", "git@gitlab.example.com:g/p.git")
+        calls = []
+
+        def view(args, cwd):
+            calls.append(args[args.index("-R") + 1])
+            return {"title": "t", "description": "b"}
+        with mock.patch.object(target, "glab_json", side_effect=view), \
+                mock.patch.object(target, "cli_run", return_value=(0, b"hostname gitlab.example.com\n", b"")):
+            _, led = self.build(commits=[sha])
+        self.assertEqual((calls, [s["ref"] for s in led["spec"]["sources"]]), (["gitlab.example.com/g/p"], ["#12"]))
 
     def test_every_written_form_of_a_reference_names_one_repository_on_one_host(self):  # review-code-cqjb
         self.base({"README.md": "r\n"})

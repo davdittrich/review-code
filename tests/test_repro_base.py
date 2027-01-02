@@ -117,7 +117,7 @@ class GateBase(Base):
         cand = {"path": TEST, "line": 4, "severity": "suggestion", "category": category, "title": "test passes on base",
                 "trigger": trigger, "quote": self.Qt, "fix": "assert the fixed value"}
         ev = [{"path": TEST, "line": 4, "quote": self.Qt}]
-        i = fid(TEST, category, self.Qt)
+        i = fid(TEST, category, self.Qt, *(["base"] if category == "test" and trigger.startswith("passes on") else []))
         for sub, objs in (("ingest", [cand]), ("verdicts", [{"id": i, "verdict": "unverifiable", "reason": "r", "evidence": ev}])):
             rc, out, _ = cli("report.py", gitfix.reads(self.tmp, [sub, "--run", run]), self.repo, self.tmp, lines(*objs))
             self.assertEqual(rc, 0, out)

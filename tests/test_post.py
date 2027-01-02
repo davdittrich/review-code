@@ -708,6 +708,16 @@ class Safety(Base):
         self.refused(self.call("submit", "--run", self.run_dir, "--digest", digest, cli=cli), "post-partial", "published")
         self.assertEqual(self.fake.reviews[100]["state"], "COMMENTED")
 
+    def test_a_cleanup_that_cannot_list_or_delete_a_published_review_reports_it_published(self):
+        for comments in (None, [{"body": "a comment of the user"}]):
+            gh = post.GitHub.__new__(post.GitHub)
+            gh.unknown, gh.pr, gh.i, gh.ids = False, PR, {"host": "github.com", "run": self.run_dir}, set()
+            pages = mock.Mock(side_effect=post.Refuse("gh-failed") if comments is None else None, return_value=comments)
+            with self.subTest(comments=comments), mock.patch.object(post, "_pages", pages), \
+                    mock.patch.object(gh, "_state", return_value="COMMENTED"), self.assertRaises(post.Refuse) as got:
+                gh.cleanup(100)
+            self.assertEqual((got.exception.reason, got.exception.detail), ("post-partial", "published"))
+
     def test_an_event_with_a_lost_answer_and_no_state_is_unknown(self):
         digest = self.confirmed()
         self.event_lands_then(self.fake.fail(502), also=lambda: self.fake.fail_map.update({"GET " + PR + "/reviews/100": 500}))

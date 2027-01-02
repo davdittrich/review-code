@@ -536,6 +536,17 @@ class Symlinks(tt.Base):
         self.assertEqual(raw(self.repo, "ls-tree", tree, "ln").split(b" ")[0], b"120000")
         self.assertEqual(raw(self.repo, "cat-file", "blob", tree + ":ln"), b"b.py")
 
+    def test_a_tracked_link_to_the_top_folder_stays_inside(self):
+        self.repo = gitfix.make_repo(os.path.join(self.tmp, "repo"))
+        gitfix.commit(self.repo, {"a.py": "a = 1\n", "plugins/b.py": "b = 1\n"}, "base")
+        os.symlink("..", os.path.join(self.repo, "plugins", "self"))
+        self.git("add", "plugins/self")
+        self.git("commit", "-q", "-m", "link")
+        write(self.repo, "a.py", "a = 2\n")
+        rc, out = tt.call(["--unstaged"], self.repo, self.tmp)
+        self.assertEqual((rc, out["status"]), (0, "ok"), out)
+        self.assertEqual(difference(out["run"]), {})
+
     def test_a_tracked_folder_replaced_by_a_link_gives_no_outside_text(self):  # each reader of the checkout: pin, symbols, git grep
         self.repo = gitfix.make_repo(os.path.join(self.tmp, "repo"))
         gitfix.commit(self.repo, {"a.py": "def marker_symbol():\n    return 1\n", "dir/file.py": "def inner():\n    pass\n",

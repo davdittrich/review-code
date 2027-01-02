@@ -1444,7 +1444,7 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
     root, outside, swapped = os.path.join(os.path.realpath(top), ""), {}, {}
     for m, p in ent:
         link = p in real_dir and os.path.islink(os.path.join(top, p))
-        if p not in real_dir or link and not os.path.realpath(os.path.join(top, p)).startswith(root):
+        if p not in real_dir or link and not os.path.join(os.path.realpath(os.path.join(top, p)), "").startswith(root):
             outside[p] = "modified"
         elif link and m != "120000":
             swapped[p] = "modified"  # a link in the place of a file: equal to the pinned tree once that link is pinned
@@ -1465,7 +1465,8 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
                     p + "\0" for p in dict.fromkeys(p for _, p in ent)).encode("utf-8", "surrogateescape")))
                 paths.update((p, "modified") for p, v in zip(attrs[0::3], attrs[2::3])
                              if v not in ("unspecified", "unset") and p not in paths)  # so it is hashed as on disk
-            # staged pins the index as it is; every other in-place kind pins the whole checkout, so its difference is empty
+            # staged pins the index as it is; every other in-place kind pins the whole checkout, so its difference
+            # holds only the paths in `outside` and those whose content is not pinned below (a folder, a FIFO, an oversized file)
             take = [] if kind == "staged" else sorted(paths)
             zero, srcs = "0" * len(plan["head"]), []
             # core.fileMode=false: the exec bit on disk means nothing, so a tracked file keeps its index mode, a new one 100644

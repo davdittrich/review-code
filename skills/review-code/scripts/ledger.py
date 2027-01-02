@@ -56,9 +56,7 @@ _MR_REF = re.compile(r"(?<![\w/&])!([0-9]{1,9})\b")
 _HOST = r"[A-Za-z0-9][\w.-]*(?::[0-9]+)?"
 _REF_START = r"(?<![\w/.-])(?!(?<=:)[0-9]+/)"  # no part of a longer path; the `3000/` of `localhost:3000/` is a port
 _XREF = re.compile(_REF_START + r"([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
-_GL_XREF = re.compile(_REF_START + r"([A-Za-z0-9][\w.-]*(?:/[\w.-]+)+)#([0-9]{1,9})\b")  # the same on GitLab: a group may hold subgroups
-_FILE_EXT = re.compile(r"\.(?:py|[cm]?js|ts|tsx|jsx|go|rs|java|kts?|scala|c|h|cc|cpp|hpp|cs|rb|php|r|sql|json|ya?ml|toml|sh|cfg|ini|css|adoc)\Z",
-                       re.I)  # with sanitize.is_prose_file
+_GL_XREF = re.compile(_REF_START + r"([A-Za-z0-9][\w.-]*(?::[0-9]+(?=/))?(?:/[\w.-]+)+)#([0-9]{1,9})\b")  # on GitLab: subgroups, or a host in front
 _ANY_EXT = re.compile(r"\.[A-Za-z]\w*\Z")  # shortcut: below two folders any extension is a file, so g/sub/my.app#1 is too; its issue URL is not
 _GH_URL = re.compile(r"https?://(%s)/([\w.-]+/[\w.-]+)/issues/([0-9]{1,9})\b" % _HOST)
 _GL_URL = re.compile(r"https?://(%s)/([\w.-]+(?:/[\w.-]+)+?)/-/issues/([0-9]{1,9})\b" % _HOST)
@@ -138,7 +136,7 @@ def _grep(repo: str, rev: Optional[str], patterns: List[str], names_only: bool =
                            check=False, env={"LC_ALL": "C"})  # bytes: [^..] misses an invalid UTF-8 byte
     pre = len(rev) + 1 if rev and rev != INDEX else 0  # `--cached` prints bare paths, a rev prefixes "rev:"
     if names_only:
-        return _held(repo, rev, [(_dec(r[pre:]), 0) for r in raw.split(b"\0") if r])
+        return _drop_linked(repo, rev, [(_dec(r[pre:]), 0) for r in raw.split(b"\0") if r])
     hits, i, n = [], 0, len(raw)
     while i < n:  # path NUL line NUL text NL: scan NULs first so a newline in a path cannot split a record
         a = raw.find(b"\0", i)
@@ -148,10 +146,10 @@ def _grep(repo: str, rev: Optional[str], patterns: List[str], names_only: bool =
         c = raw.find(b"\n", b + 1)
         hits.append((_dec(raw[i + pre:a]), int(raw[a + 1:b]), _dec(raw[b + 1:] if c < 0 else raw[b + 1:c])))
         i = n if c < 0 else c + 1
-    return _held(repo, rev, hits)
+    return _drop_linked(repo, rev, hits)
 
 
-def _held(repo: str, rev: Optional[str], hits: List[tuple]) -> List[tuple]:
+def _drop_linked(repo: str, rev: Optional[str], hits: List[tuple]) -> List[tuple]:
     """`hits` without those of a path behind a linked folder: git grep of the working tree (no rev) reads through the link."""
     if rev:
         return hits
@@ -944,18 +942,33 @@ def _issue(tool: str, where: List[str], n, cwd: str, label: str) -> Optional[Tup
         return None
 
 
+def _named(full: str, host: str) -> Optional[Tuple[str, str]]:
+    """(`-R` value, repository path) of a written `[host/]owner/repo`, or None for a host other than `host`: that one needs the issue URL."""
+    at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
+    head, _, rest = full.partition("/")
+    if "/" in rest:
+        h = _host(head)
+        if h.partition(":")[0] == host.partition(":")[0]:
+            return (h + "/" if ":" in head else at) + rest, rest  # a written port stays: _is_own decides if it is the own server
+        if "." in head:  # shortcut: a top group with a dot that holds a subgroup reads as a host; its issue URL does not
+            return None
+    return None if ":" in head else (at + full, full)
+
+
 def _xrefs(prose: List[str], tool: str, host: str, files=()) -> List[tuple]:
     """Issues named with their repository, in text order: (tool, `-R` value, number, label) for
     owner/repo#N (the target's `tool` and `host`), GitHub issue URLs (gh) and GitLab issue URLs (glab).
     Other trackers cannot be fetched. `files` holds the paths of the review: src/app.py#12 is a file and a line, no repository."""
-    at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
-    named = re.compile(r"\A%s/(?=[^/]+/)" % re.escape(host.partition(":")[0]), re.I)  # the own host, written out
+    tops = {f.partition("/")[0] for f in files if "/" in f}
+    ends = {"/".join(f.rsplit("/", 2)[-2:]) for f in files}  # a text may name a path from a subfolder
     seen, out = set(), []
     for t in prose:
-        hits = [(m.start(), tool, at + r, m.group(2))
-                for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t) for full in [m.group(1)] for r in [named.sub("", full)]
-                if full not in files and not _FILE_EXT.search(r) and not sanitize.is_prose_file(r)
-                and not (r.count("/") > 1 and _ANY_EXT.search(r))]
+        hits = []
+        for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t):
+            repo, r = _named(m.group(1), host) or (None, "")
+            if repo and not (m.group(1) in files or r in ends or sanitize.is_prose_file(r)
+                             or _ANY_EXT.search(r) and (r.count("/") > 1 or r.partition("/")[0] in tops)):
+                hits.append((m.start(), tool, repo, m.group(2)))
         for m in _GH_URL.finditer(t):
             h = _host(m.group(1))
             hits.append((m.start(), "gh", m.group(2) if h == "github.com" else h + "/" + m.group(2), m.group(3)))

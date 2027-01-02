@@ -1214,12 +1214,13 @@ def _candidate(o, pin, lane, base, ctx=None, nit_mode=False):
     if _int(o.get("spec_line")) and "spec_line" in LANE_OPTIONAL[lane]:
         c["spec_line"] = o["spec_line"]
     c["axis"], c["source_lane"] = LANE_AXIS[lane], lane
-    c["id"] = _fid(c["axis"], c["path"], c["category"], c["quote"], c["severity"])
+    c["id"] = _fid(c["axis"], c["path"], c["category"], c["quote"], c["severity"], _says_base(c))
     return c, None
 
 
-def _fid(axis, path, category, quote, severity=None):
+def _fid(axis, path, category, quote, severity=None, base=False):
     key = (os.path.normpath(path), category, _ws(quote)) + (("nit",) if severity == "nit" else ())  # a nit never shares a stronger finding's id
+    key += ("base",) if base else ()  # nor a merge-base claim a test gap's; _lost_id leaves it out: a lost line may lack the trigger
     # Defects keeps the Phase 3 input; other axes salt it
     return "F-" + hashlib.sha256("\0".join(key if axis == "defects" else (axis,) + key).encode(
         "utf-8", "surrogatepass")).hexdigest()[:10]
@@ -1575,11 +1576,10 @@ def _dedupe(cands, doomed=lambda c: False):
     """(survivors, merged count). Per axis, candidates on one path and category whose ranges lie within 2 lines merge;
     one that `doomed` does not drop survives, then the more severe, then the longer trigger, then the smaller id. A wrong merge hides a finding and a missed
     one shows two, so categories and axes never merge, nor a merge-base claim and another finding: a base run settles only the claim. One id (shards whose trees share a referenced file) always
-    merges first, wherever its lines are: not doomed, the more severe, then the merge-base claim, then the longer trigger, then the lower line and shard; one
+    merges first, wherever its lines are: not doomed, the more severe, then the longer trigger, then the lower line and shard; one
     whose trigger or line differs from the survivor's is listed in merged_from under that same id."""
     best, folded, merged = {}, {}, 0
-    for c in sorted(cands, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), not _says_base(c), -len(c["trigger"]), c["line"],
-                                          c.get("shard") or 0)):
+    for c in sorted(cands, key=lambda c: (doomed(c), SEVERITIES.index(c["severity"]), -len(c["trigger"]), c["line"], c.get("shard") or 0)):
         k = (c["axis"], c["path"], c["category"], c["id"])  # the id is a 40-bit hash: never merge across its inputs
         merged += k in best
         first = best.setdefault(k, c)

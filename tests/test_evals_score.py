@@ -255,6 +255,17 @@ class RunClaude(unittest.TestCase):
         with mock.patch.object(ev.subprocess, "run", return_value=done), self.assertRaisesRegex(RuntimeError, "limit reached"):
             ev.run_claude("r", "p", {"prompt": "q"}, False)
 
+    def test_a_failed_call_names_its_reason_and_keeps_its_cost(self):
+        usage = {"usage": "u" * 400, "total_cost_usd": 1.5}
+        for obj, said in ((dict(result="usage limit reached", **usage), "usage limit reached"),
+                          (dict(usage, subtype="error_max_turns"), "error_max_turns"),
+                          (dict(usage, result=None, subtype="error_max_turns"), "error_max_turns")):
+            done = mock.Mock(stdout=json.dumps(obj).encode(), stderr=b"", returncode=1)
+            with self.subTest(obj=obj), mock.patch.object(ev.subprocess, "run", return_value=done), \
+                    self.assertRaisesRegex(RuntimeError, said) as got:
+                ev.run_claude("r", "p", {"prompt": "q"}, False)
+            self.assertEqual(got.exception.cost, 1.5)
+
 
 class Paid(unittest.TestCase):
     """main() with the paid call faked: baseline writing, neutral repo names, per-case meta."""
@@ -289,6 +300,19 @@ class Paid(unittest.TestCase):
     def main(self, *args):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return ev.main(["--yes", "--runs", "2"] + list(args))
+
+    def test_a_failed_run_keeps_text_and_cost_and_stays_an_error(self):
+        def run_claude(repo, plugin, case, lean):
+            e = RuntimeError("claude exited 1")
+            e.text, e.cost = json.dumps(doc()), 0.5
+            raise e
+        ev.run_claude = run_claude
+        name, cases = "clean-diff-negative", ev.load_cases()
+        scores, costs = ev.run_cases([name], cases, 1, False, "s")
+        self.assertEqual((scores, costs), ({name: [None]}, {name: 0.5}))
+        with open(os.path.join(ev.OUT, "s", name, "run0.json")) as fh:
+            self.assertEqual(json.load(fh)["text"], json.dumps(doc()))
+        self.assertEqual(ev.rescore(os.path.join(ev.OUT, "s"), [name], cases, None), {name: [None]})
 
     def test_accept_refused_when_every_call_failed(self):
         self.fake(fail_on=(1, 2))
