@@ -28,6 +28,15 @@ class RunBase(Base):
         return rc, json.loads(out)
 
 
+class SparseBase(RunBase):
+    base_files = {"src/calc.py": "V = 1\n", "d/b.py": "b = 1\n"}
+    feat_files = {"src/calc.py": "V = 2\n", TEST: "open('d/b.py')\n"}
+
+    def test_the_merge_base_holds_every_file_of_a_sparse_checkout(self):
+        self.git("sparse-checkout", "set", "src", "tests")
+        self.assertEqual(self.base(self.start())[1]["outcome"], "reproduced")
+
+
 class BaseCheck(RunBase):
     feat_files = {"src/calc.py": "V = 2\n", TEST: SRC}
 
@@ -103,10 +112,10 @@ class GateBase(Base):
     feat_files = {"src/calc.py": "V = 2\n", TEST: SRC}
     Qt = Q
 
-    def gate(self, category="test"):
+    def gate(self, category="test", trigger="passes on the merge base without the fix"):
         run = self.start()
         cand = {"path": TEST, "line": 4, "severity": "suggestion", "category": category, "title": "test passes on base",
-                "trigger": "passes on the merge base without the fix", "quote": self.Qt, "fix": "assert the fixed value"}
+                "trigger": trigger, "quote": self.Qt, "fix": "assert the fixed value"}
         ev = [{"path": TEST, "line": 4, "quote": self.Qt}]
         i = fid(TEST, category, self.Qt)
         for sub, objs in (("ingest", [cand]), ("verdicts", [{"id": i, "verdict": "unverifiable", "reason": "r", "evidence": ev}])):
@@ -132,6 +141,10 @@ class Gated(GateBase):
 
     def test_other_category_stays_unverifiable(self):
         i, f, u = self.gate(category="bug")
+        self.assertEqual((i in f, u[i]["evidence_class"]), (False, "inferred"))
+
+    def test_a_test_gap_stays_unverifiable_after_a_passing_base_run(self):
+        i, f, u = self.gate(trigger="no test covers the zero case")
         self.assertEqual((i in f, u[i]["evidence_class"]), (False, "inferred"))
 
 

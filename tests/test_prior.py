@@ -30,7 +30,7 @@ def mark(head=SHA, fixed=(), outdated=()):
 
 class Read(unittest.TestCase):
     def test_markers_paths_and_states(self):
-        body = "\n".join(["**Verdict:** x (advisory)", "", "**Required** (defects, bug) - t", "**Location:** src/a.py:2 (outside the diff)",
+        body = "\n".join(["**Verdict:** x (advisory)", "", "**Required** (defects, bug) - t", "**Location:** src/a.py:2 (not inline)",
                           "```text", "| " + prior.FINDING.pattern, "```", "<!-- review-code:finding %s v1 -->" % A, "",
                           "---", "", "<!-- review-code:finding %s v1 -->" % B, "", mark(SHA, [A], [B])])
         inline = {"user": {"login": "me"}, "path": "src/b.py", "commit_id": SHA2, "body": "x\n<!-- review-code:finding %s v1 -->" % C}

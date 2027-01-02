@@ -1184,8 +1184,8 @@ def filter_files(kind: str, plan: dict, names: List[str], top: str) -> tuple:
 
     working = kind in ("unstaged", "worktree", "path", "repo")
     # git's combined diff of an unmerged path reads its file through a linked folder
-    far = set(names) - unlinked(top, names) if working else set()
-    far &= {e.partition("\t")[2] for e in _split(git_bytes(["ls-files", "-u", "-z"], top))} if far else far
+    behind_link = set(names) - unlinked(top, names) if working else set()
+    behind_link &= {e.partition("\t")[2] for e in _split(git_bytes(["ls-files", "-u", "-z"], top))} if behind_link else behind_link
     memo = {}
 
     def lists():  # review-code-mosd: the two tree passes are built on first need, not for a lockfile-only change
@@ -1206,7 +1206,7 @@ def filter_files(kind: str, plan: dict, names: List[str], top: str) -> tuple:
             drop(n, "lockfile", "basename")  # a lockfile name that is a gitlink is dropped as a lockfile: never read either way
         elif n in lists()["links"]:
             drop(n, "submodule", "a tracked gitlink (submodule), never read")
-        elif n in far:
+        elif n in behind_link:
             drop(n, "symlink", "an unmerged path behind a linked folder, never read")
         elif n in nested:
             drop(n, "nested-repository", "an untracked nested repository or worktree, never read")
@@ -1410,8 +1410,8 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
     index and its refs are only read. The difference tags each path where the checkout differs from the pinned tree:
     `modified`, `untracked` (in the checkout, not ignored, not in the tree) or `absent-in-checkout`; in place it holds
     only the worktree edits of `staged` (its tree is the index) and files the tree could not take, and for every kind a tracked path whose
-    file lies behind a link that leads elsewhere. Its cost follows the
-    change and the drift: one raw diff, one untracked listing, one config read in place, at most one hash-object and one
+    file lies behind a link that leads elsewhere. Each call lists the whole index and checks every tracked path for a link;
+    the rest follows the change: one raw diff, one untracked listing, one config read in place, at most one hash-object and one
     update-index; with a filter driver configured, one ls-files and one check-attr more, and every filtered file read."""
     idx = os.path.join(run, "index.tmp")
     real = os.path.join(top, _rev_path("--git-path", top, "index"))
@@ -1430,19 +1430,19 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
     # reads a path that no list names at the root
     index, root = _split(git_bytes(["ls-files", "-z"], top, env=env)), os.path.join(os.path.realpath(top), "")
     plain = unlinked(top, index)
-    far = {p: "modified" for p in index if p not in plain or os.path.islink(os.path.join(top, p))
-           and not os.path.realpath(os.path.join(top, p)).startswith(root)}
+    outside = {p: "modified" for p in index if p not in plain or os.path.islink(os.path.join(top, p))
+               and not os.path.realpath(os.path.join(top, p)).startswith(root)}
     tmp, blobs, idxmode = [], {}, {}
     try:
         if not inplace:
             paths = {p: "absent-in-checkout" if s == "D" else "untracked" if s == "A" else "modified" for s, p in edits}
             # shortcut: an untracked file at a pinned path is tagged modified unread; compare blobs if a tag must be exact
             paths.update((p, "modified" if p in paths else "untracked") for p in other)
-            paths = {**far, **paths}
+            paths = {**outside, **paths}
         else:
             paths = {p: "absent-in-checkout" if s == "D" else "modified" for s, p in edits}
             paths.update((p, "untracked") for p in other)
-            paths = {**far, **paths}
+            paths = {**outside, **paths}
             if kind != "staged" and _NO_FILTERS.get(top):  # a filter is configured: an unedited file's blob is filtered
                 # "<mode> <oid> <stage>\t<path>" per entry (an unmerged path repeats); the raw diff lists only edits, so an
                 # unedited file's index mode comes from here, which core.fileMode=false makes the only mode that counts
@@ -1459,7 +1459,7 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
             zero, srcs = "0" * len(plan["head"]), []
             # core.fileMode=false: the exec bit on disk means nothing, so a tracked file keeps its index mode, a new one 100644
             trust = git(["config", "--type=bool", "--get", "core.fileMode"], top, check=False).strip() != "false"
-            # an unmerged path has no stage-0 entry to pin: unless its file is hashed below, the tree leaves it out and it stays in the difference
+            # an unmerged path has no stage-0 entry to pin: unless its file is hashed below or gone, the tree leaves it out and it stays in the difference
             unmerged = {p: "0 " + zero for s, p in edits if s == "U"}
             recs = dict(unmerged)
             held = unlinked(top, paths)
@@ -1473,6 +1473,7 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
                 except OSError:
                     if paths[p] != "untracked":
                         recs[p] = "0 " + zero  # gone from the working tree: gone from the pinned tree
+                        unmerged.pop(p, None)
                     continue
                 src, link = os.path.join(top, p), stat.S_ISLNK(st.st_mode)
                 if not link and (not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE):
@@ -1493,7 +1494,7 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
                 recs.update(blobs)
             tree = _write_index_tree(top, env, b"".join(
                 ("%s\t" % recs[p]).encode() + p.encode("utf-8", "surrogateescape") + b"\0" for p in sorted(recs)))
-            paths = {p: t for p, t in paths.items() if p not in recs or p in far or p in unmerged and p not in blobs}
+            paths = {p: t for p, t in paths.items() if p not in recs or p in outside or p in unmerged and p not in blobs}
     finally:
         for t in tmp + [idx]:
             if os.path.exists(t):

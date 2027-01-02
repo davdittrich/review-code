@@ -41,7 +41,7 @@ unplanned paths, never a finding by itself.
   that no test fails on when broken: a `suggestion` in category `test`; cite in `trigger` the logic as
   `path:line` and the test file you searched. Ask for one good test, never a coverage figure; skip trivial changes.
   When the diff shows a fix (a condition or guard change plus an added or changed test), you may propose a `test`
-  finding for that test: quote its assertion line, trigger "passes on the merge base without the fix". A base run
+  finding for that test: quote its assertion line, start the trigger with "passes on the merge base without the fix". A base run
   decides whether it stands.
 - Cross-file and documentation integrity: construction sites of related types that set different
   defaults (search them all); docs, docstrings and comments that contradict the function body, its

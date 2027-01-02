@@ -1565,6 +1565,9 @@ class Spec(Base):
                 ("gh", "https://ghe.example.com:8443/o/r/issues/3", "ghe.example.com:8443/o/r"),
                 ("glab", "see g/sub/p#5", "git.example.com/g/sub/p"), ("gh", "see g/sub/p#5", None),
                 ("glab", "src/app.py#12 docs/a/b.md#3 src/main/Foo.kt#1 docs/a/readme.markdown#3 http://localhost:3000/docs/page#2", None),
+                ("glab", "docs/readme.markdown#3 src/Foo.kt#1 R/utils.R#12 doc/a.adoc#1 http://localhost:3000/page#2", None),
+                ("gh", "docs/readme.markdown#3 src/Foo.kt#1 R/utils.R#12 doc/a.adoc#1 http://localhost:3000/page#2", None),
+                ("gh", "see socketio/socket.io#1", "socketio/socket.io"),
                 ("glab", "Git.Example.Com/g/sub/p#5", "git.example.com/g/sub/p"), ("glab", "Fixes:g/p#3", "git.example.com/g/p"),
                 ("glab", "see git.example.com/g/sub/p#5", "git.example.com/g/sub/p")):
             with self.subTest(text=text, tool=tool):
@@ -1699,6 +1702,19 @@ class Spec(Base):
                 self.build(kind=kind, commits=[], number=7, url=url)
             issue = [c for c in calls if c[:2] == ["issue", "view"]][0]
             self.assertEqual(issue[-2:], ["-R", want], kind)
+
+    def test_another_web_port_is_another_repository(self):  # no port at all (an ssh remote) still is the own one
+        self.base({"README.md": "r\n"})
+        self.branch({"a.txt": "a\n"})
+        calls, url = [], "https://gitlab.example%s/g/p/-/issues/%d"
+
+        def fake(args, cwd):
+            calls.append(list(args))
+            return {"title": "t", "description": " ".join((url % (":9443", 3), url % ("", 4), url % (":8443", 5))), "source_branch": "wip"}
+        with mock.patch.object(target, "glab_json", side_effect=fake):
+            self.build(kind="mr", commits=[], number=7, url="https://gitlab.example:8443/g/p/-/merge_requests/7")
+        self.assertEqual({c[2]: c[-1] for c in calls if c[:2] == ["issue", "view"]},
+                         {"3": "gitlab.example:9443/g/p", "4": "gitlab.example:8443/g/p", "5": "gitlab.example:8443/g/p"})
 
     def test_a_reference_to_the_own_repository_is_one_own_issue(self):
         calls = []

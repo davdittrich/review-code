@@ -357,6 +357,7 @@ class GitLab:
         self.mr = "projects/%s/merge_requests/%d" % (urllib.parse.quote(info["repo"], safe=""), info["number"])
         self.created, self.marks = [], (set(), None)  # draft ids this call made; the finding ids and the review head that identify them
         self.uid, self.seen = None, set()  # the user existing() checked; the ids of their notes it saw
+        self.publishing = False  # the publish call was sent
 
     def _call(self, method: str, endpoint: str, body=None):
         return _api("glab", self.i["host"], method, endpoint, body, self.i["run"])
@@ -490,20 +491,21 @@ class GitLab:
 
     def finish(self, handle: int) -> None:
         """Publish every draft in one call that carries no body: no review state, no note."""
+        self.publishing = True
         try:
             self._call("POST", self.mr + "/draft_notes/bulk_publish")
         except Refuse as r:
-            raise self._published(r.detail) if r.reason == "glab-failed" else r
+            raise Refuse("post-failed", r.detail) if r.reason == "glab-failed" else r
 
-    def _published(self, detail: str) -> Refuse:
-        """The refusal for a failed publish call, which may have published some drafts before it failed: the notes of
-        `me` that were not there at existing() and carry a marker line of this payload are public."""
+    def _published(self) -> Optional[str]:
+        """What a failed or stopped publish call left public, None for nothing: the notes of `me` that were not there at
+        existing() and carry a marker line of this payload."""
         try:
             n = sum(1 for x in self._pages("/notes") if isinstance(x, dict) and x.get("id") not in self.seen
                     and (x.get("author") or {}).get("id") == self.uid and self._ours({"id": x.get("id"), "note": x.get("body")}))
         except Refuse:
-            return Refuse("post-partial", "published unknown")
-        return Refuse("post-partial", "published %d of %d" % (n, 1 + len(self.marks[0]))) if n else Refuse("post-failed", detail)
+            return "published unknown"
+        return "published %d of %d" % (n, 1 + len(self.marks[0])) if n else None
 
     def _ours(self, d) -> bool:
         ids, review = self.marks
@@ -524,8 +526,12 @@ class GitLab:
                 self._call("DELETE", "%s/draft_notes/%d" % (self.mr, i))
             except Refuse:
                 left.append(i)
-        if left:
-            raise Refuse("cleanup-failed", "drafts " + ",".join(str(i) for i in left))
+        names = ["drafts " + ",".join(str(i) for i in left)] if left else []
+        public = self._published() if self.publishing else None  # counted after the deletes: the server may still be publishing
+        if public:
+            raise Refuse("post-partial", "; ".join([public] + names))
+        if names:
+            raise Refuse("cleanup-failed", names[0])
 
 
 def _marked(text: str, head: Optional[str]) -> bool:
@@ -848,14 +854,9 @@ def submit(run: str, digest: str) -> dict:
         _live(gh, info["head_sha"], payload.get("diff_refs"))  # check (d): before the event
         gh.recount(payload, handle)  # the last read: nothing joined the review since verify
         gh.finish(handle)
-    except BaseException as e:  # any failure, an interrupt too, withdraws what create made, whether or not its id arrived
+    except BaseException:  # any failure, an interrupt too, withdraws what create made, whether or not its id arrived
         target.hold_stops()
-        try:
-            gh.cleanup(handle)  # names what it could not remove
-        except Refuse as left:
-            if isinstance(e, Refuse) and e.reason == "post-partial":  # what is public matters more than what is left over
-                raise Refuse("post-partial", "%s; %s" % (e.detail, left.detail))
-            raise
+        gh.cleanup(handle)  # names what it could not remove, or what is public
         raise
     out = {"status": "ok", "posted": len(payload["comments"]), "in_body": len(payload["in_body"]), "review_id": handle}
     try:  # the review is public now: a lost local record must not read as "nothing was posted"

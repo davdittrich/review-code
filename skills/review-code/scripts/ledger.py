@@ -54,9 +54,11 @@ _ROLES = ("OWNER", "MEMBER", "COLLABORATOR")  # a comment by any other role is n
 _ISSUE = re.compile(r"(?<![\w/&])#([0-9]{1,9})\b")  # nine digits at most: int() of a longer run is attacker-sized
 _MR_REF = re.compile(r"(?<![\w/&])!([0-9]{1,9})\b")
 _HOST = r"[A-Za-z0-9][\w.-]*(?::[0-9]+)?"
-_XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
-_GL_XREF = re.compile(r"(?<![\w/.-])(?!(?<=:)[0-9]+/)([A-Za-z0-9][\w.-]*(?:/[\w.-]+)+)#([0-9]{1,9})\b")  # the same on GitLab: a group may hold subgroups; `:3000/` is a port
-_FILE_EXT = re.compile(r"\.(?:py|js|ts|tsx|jsx|md|rst|txt|go|rs|java|c|h|cpp|rb|php|json|ya?ml|toml|sh|cfg|ini|html|css)\Z", re.I)
+_REF_START = r"(?<![\w/.-])(?!(?<=:)[0-9]+/)"  # no part of a longer path; the `3000/` of `localhost:3000/` is a port
+_XREF = re.compile(_REF_START + r"([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
+_GL_XREF = re.compile(_REF_START + r"([A-Za-z0-9][\w.-]*(?:/[\w.-]+)+)#([0-9]{1,9})\b")  # the same on GitLab: a group may hold subgroups
+_FILE_EXT = re.compile(r"\.(?:py|[cm]?js|ts|tsx|jsx|go|rs|java|kts?|scala|c|h|cc|cpp|hpp|cs|rb|php|r|sql|json|ya?ml|toml|sh|cfg|ini|css|adoc)\Z",
+                       re.I)  # with sanitize.is_prose_file
 _ANY_EXT = re.compile(r"/.*/.*\.[A-Za-z]\w*\Z")  # shortcut: g/sub/my.app#1 is taken for a file too, its issue URL is not
 _GH_URL = re.compile(r"https?://(%s)/([\w.-]+/[\w.-]+)/issues/([0-9]{1,9})\b" % _HOST)
 _GL_URL = re.compile(r"https?://(%s)/([\w.-]+(?:/[\w.-]+)+?)/-/issues/([0-9]{1,9})\b" % _HOST)
@@ -151,8 +153,10 @@ def _grep(repo: str, rev: Optional[str], patterns: List[str], names_only: bool =
 
 def _held(repo: str, rev: Optional[str], hits: List[tuple]) -> List[tuple]:
     """`hits` without those of a path behind a linked folder: git grep of the working tree (no rev) reads through the link."""
-    keep = None if rev else target.unlinked(repo, {h[0] for h in hits})
-    return hits if rev else [h for h in hits if h[0] in keep]
+    if rev:
+        return hits
+    keep = target.unlinked(repo, {h[0] for h in hits})
+    return [h for h in hits if h[0] in keep]
 
 
 def defined_name(text: str) -> str:
@@ -833,7 +837,7 @@ def _materialize(run: str, repo: str, listing: Optional[dict], included: List[st
         mode, oid = ls.get(p, (None, None))
         if mode is None and p in copy and _ESCAPED.search(p):  # an escaped difference name: the raw one holds hidden characters
             skipped.append({"path": p, "reason": "hidden-name"})
-        elif mode == "120000" or mode is None and p in inc and not target.unlinked(repo, [p]):
+        elif mode == "120000" or mode is None and p in inc and not target.unlinked(target.root_of(tj), [p]):
             skipped.append({"path": p, "reason": "symlink"})
         elif mode == "160000":
             skipped.append({"path": p, "reason": "submodule"})
@@ -908,8 +912,14 @@ def _host(netloc: str) -> str:
 
 
 def _repo_id(repo: str) -> str:
-    """A `-R` value as compared with another: lowercase, without a port (an ssh remote names none) and the default host."""
-    return re.sub(r"\A([^/]+):[0-9]+/", r"\1/", repo.lower()).removeprefix("github.com/")
+    """A `-R` value in the form a remote has: lowercase, without the web port and the default host."""
+    return target._forge_key(*repo.partition("/")[::2]).removeprefix("github.com/")
+
+
+def _same_repo(a: str, b: str) -> bool:
+    """Whether two `-R` values name one repository. Two web ports are two servers; a value without one (an ssh remote) fits any."""
+    ports = {m.group(1) for m in (re.match(r"[^/]+:([0-9]+)/", r) for r in (a, b)) if m}
+    return _repo_id(a) == _repo_id(b) and len(ports) < 2
 
 
 def _issue(tool: str, where: List[str], n, cwd: str, label: str) -> Optional[Tuple[str, List[Tuple[str, str]], int, List[dict]]]:
@@ -947,7 +957,7 @@ def _xrefs(prose: List[str], tool: str, host: str) -> List[tuple]:
     for t in prose:
         hits = [(m.start(), tool, at + (r[len(at):] if at and r.lower().startswith(at) else r), m.group(2))
                 for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t) for r in [m.group(1)]
-                if not _FILE_EXT.search(r) and not _ANY_EXT.search(r)]  # src/app.py#12 is a file and a line, not a repository
+                if not _FILE_EXT.search(r) and not sanitize.is_prose_file(r) and not _ANY_EXT.search(r)]  # src/app.py#12 is a file and a line, not a repository
         for m in _GH_URL.finditer(t):
             h = _host(m.group(1))
             hits.append((m.start(), "gh", m.group(2) if h == "github.com" else h + "/" + m.group(2), m.group(3)))
@@ -1125,10 +1135,10 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     ids = {int(n) for t in prose for n in _ISSUE.findall(t)} | (forge["closing"] if forge else set())
     # a reference that names the target's own repository is an own issue: one fetch, one section
     tool, own = _own_repo(tj)
-    where, here = ["-R", own] if own else [], _repo_id(own)
+    where = ["-R", own] if own else []
     xrefs = _xrefs(prose, tool, own.split("/")[0])
-    ids |= {int(x[2]) for x in xrefs if _repo_id(x[1]) == here}
-    xrefs = [x for x in xrefs if _repo_id(x[1]) != here]
+    ids |= {int(x[2]) for x in xrefs if _same_repo(x[1], own)}
+    xrefs = [x for x in xrefs if not _same_repo(x[1], own)]
     if kind == "pr":
         ids.discard(tj["number"])
     if kind == "mr":

@@ -227,11 +227,14 @@ class Derivation(Base):
         self.assertEqual(u[fid("src/calc.py", "bug", Q_MUL)]["severity"], "noted")
 
     def test_verdicts_and_status_list_the_claims_to_run_on_the_merge_base(self):
-        self.ingest(cand(Q_ADD, 8, category="test"), cand(Q_MUL, 11), cand(Q_NEG, 14, category="test"), {"inspected": ["src/calc.py"]})
+        self.ingest(cand(Q_ADD, 8, category="test", trigger="Passes on the merge base without the fix"), cand(Q_MUL, 11),
+                    cand(Q_NEG, 14, category="test"), cand(Q_INC, 20, category="test", trigger="no test covers this; passes on the merge base too"),
+                    {"inspected": ["src/calc.py"]})
         t = fid("src/calc.py", "test", Q_ADD)
         out = self.verdicts(dict(verdict((Q_ADD, 8), "unverifiable"), id=t), verdict((Q_MUL, 11), "unverifiable"),
-                            dict(verdict((Q_NEG, 14), "unverifiable", evidence=[]), id=fid("src/calc.py", "test", Q_NEG)))
-        self.assertEqual(out["base_ids"], [t])  # not the bug, not the claim without a cite
+                            dict(verdict((Q_NEG, 14), "unverifiable", evidence=[]), id=fid("src/calc.py", "test", Q_NEG)),
+                            dict(verdict((Q_INC, 20), "unverifiable"), id=fid("src/calc.py", "test", Q_INC)))
+        self.assertEqual(out["base_ids"], [t])  # not the bug, not the claim without a cite, not the test gap
         self.assertEqual(json.loads(self.rep("status")[1])["base_ids"], [t])
 
     def test_repro_record_upgrades_class_only_when_reproduced(self):
@@ -248,7 +251,7 @@ class Derivation(Base):
         self.assertEqual(self.items("unverifiable")[n]["evidence_class"], "inferred")
 
     def _test_category_unverifiable(self, record):
-        self.ingest(cand(Q_NEG, 14, category="test"))
+        self.ingest(cand(Q_NEG, 14, category="test", trigger="passes on the merge base without the fix"))
         n = fid("src/calc.py", "test", Q_NEG)
         self.verdicts(dict(verdict((Q_NEG, 14), "unverifiable"), id=n))
         os.makedirs(os.path.join(self.run_dir, "repro"))
@@ -4034,11 +4037,11 @@ class Dispositions(Lanes):
             os.makedirs(os.path.join(run, "conventions"))
             with open(os.path.join(run, "conventions", "c.md"), "w", encoding="utf-8") as fh:
                 fh.write("always name every module in lower case\n")
-            pin = types.SimpleNamespace(files={"a.py", "b.py"}, rows={"a.py": ["x = 1", "y = 2"]}, top=run, under=lambda p: None)
+            pin = types.SimpleNamespace(files={"a.py", "b.py"}, rows={"a.py": ["x = 1", "y = 2"]}, top=run, root=run, under=lambda p: None)
             good = dict(CAND, path="a.py", line=1, quote="x = 1")
 
             def normed(size, blob, **kw):  # a pin whose one 'a.py' counts for nit.norm; a valid cite, so norm is reached
-                p = types.SimpleNamespace(files=pin.files, rows=pin.rows, top=run, under=pin.under, every=lambda: [("a.py", size, "k")],
+                p = types.SimpleNamespace(files=pin.files, rows=pin.rows, top=run, root=run, under=pin.under, every=lambda: [("a.py", size, "k")],
                                           blobs=lambda keys: {"k": blob})
                 c = dict(good, severity="nit", category="norm", **dict(dict(norm_for="FOO", norm_against="x = 1", norm_glob="*.py"), **kw))
                 return report._candidate(c, p, "standards", run, nit_mode=True)
@@ -4066,7 +4069,7 @@ class Dispositions(Lanes):
                                                        nit_mode=True),
                 "nit-only": lambda: report._candidate(good, pin, "defects", run, nit_mode="only"),
                 "cand-hidden": lambda: report._candidate(dict(good, quote="secret"), types.SimpleNamespace(
-                    files=pin.files, rows=pin.rows, top=run, under=lambda p: (["x = 1 secret", "y = 2"], {0: [(6, 12, 0)]}, [set()])), "defects", run),
+                    files=pin.files, rows=pin.rows, top=run, root=run, under=lambda p: (["x = 1 secret", "y = 2"], {0: [(6, 12, 0)]}, [set()])), "defects", run),
                 "norm-malformed": lambda: normed(10, b"", norm_for=""),
                 "norm-quote-mismatch": lambda: normed(10, b"", norm_against="zzz"),
                 "norm-too-large": lambda: normed(9 << 20, b""),

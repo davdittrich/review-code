@@ -165,6 +165,14 @@ class Conflict(tt.Base):
         write(self.repo, "s.py", "s = 1\n")
         self.git("add", "s.py")
 
+    def test_a_conflicted_file_that_is_gone_from_disk_is_no_difference(self):  # the pinned tree lacks it too
+        os.remove(os.path.join(self.repo, "m.py"))
+        for args, want in (([], {}), (["--unstaged"], {}), (["--staged"], {"m.py": "absent-in-checkout"})):
+            with self.subTest(args=args):
+                rc, out = tt.call(args, self.repo, self.tmp)
+                self.assertEqual((rc, out["status"]), (0, "ok"), out)
+                self.assertEqual(difference(out["run"]), want)
+
     def test_an_unmerged_path_stays_out_of_a_staged_pin_and_in_the_difference(self):
         rc, out = tt.call(["--staged"], self.repo, self.tmp)
         self.assertEqual((rc, out["status"]), (0, "ok"), out)
@@ -208,6 +216,27 @@ class RangeDifference(tt.Base):
         rc, out = tt.call(["main..feat"], self.repo, self.tmp)
         self.assertEqual((rc, out["status"]), (0, "ok"), out)
         self.assertEqual(difference(out["run"]), {"a.py": "modified", "b.py": "modified"})
+
+
+    def test_a_path_behind_a_link_of_the_worktree_that_lanes_read_is_skipped(self):  # the head is in a second worktree
+        self.repo = gitfix.make_repo(os.path.join(self.tmp, "repo"))
+        gitfix.commit(self.repo, {"a.py": "a = 1\n", "dir/file.py": "x = 1\n"}, "base")
+        self.git("remote", "add", "origin", self.repo)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        wt, out_dir = os.path.join(self.tmp, "wt"), os.path.join(self.tmp, "out")
+        self.git("worktree", "add", "-q", "-b", "feat", wt)
+        write(out_dir, "file.py", "OUTSIDE = 1\n")
+        shutil.rmtree(os.path.join(wt, "dir"))
+        os.symlink(out_dir, os.path.join(wt, "dir"))
+        gitfix.commit(wt, {"a.py": "a = 2\n"}, "edit")
+        gitfix.run(["git", "add", "-A"], wt)
+        gitfix.run(["git", "commit", "-q", "-m", "link"], wt)
+        rc, out = tt.call(["main..feat"], self.repo, self.tmp)
+        self.assertEqual((rc, out["status"]), (0, "ok"), out)
+        self.assertEqual(load(out["run"])["root"], wt)
+        self.assertEqual(cli("ledger.py", ["build", "--run", out["run"]], self.repo, self.tmp)[0], 0)
+        with open(os.path.join(out["run"], "ledger.json"), encoding="utf-8") as fh:
+            self.assertIn({"path": "dir/file.py", "reason": "symlink"}, json.load(fh)["tree"]["skipped"])
 
 
 class Filters(tt.Base):

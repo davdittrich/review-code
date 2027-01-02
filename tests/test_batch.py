@@ -143,7 +143,7 @@ class Verdicts(BigRun):
 
     def test_the_cumulative_lists_are_named_in_stdout(self):  # gh#21
         out = self.batch(1, *[self.line(i) for i in self.first])
-        self.assertEqual(out["cumulative"], ["confirmed", "refuted", "unverifiable"])
+        self.assertEqual(out["cumulative"], ["confirmed", "refuted", "unverifiable", "base_ids"])
 
     def test_a_serial_reply_names_every_queued_id(self):  # gh#21
         out = self.verdicts(self.line(self.first[0]))

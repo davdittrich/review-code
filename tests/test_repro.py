@@ -312,6 +312,16 @@ class Rules(Base):
                 for d in dirs:
                     os.chmod(os.path.join(root, d), 0o700)
 
+    def test_a_read_only_folder_anywhere_does_not_break_the_next_run_of_the_id(self):
+        run = self.start()
+        for top in ("os.environ['HOME']", "os.environ['TMPDIR']", "'.'"):
+            src = "import os\nd = os.path.join(%s, 'm')\nos.mkdir(d)\nopen(os.path.join(d, 'f'), 'w').close()\n" \
+                  "os.chmod(d, 0o555)\nos.chmod(%s, 0o555)\n" % (top, top)
+            for no in (1, 2):
+                with self.subTest(top=top, no=no):
+                    self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], src)[1]["exit"], 0)
+                    self.assert_clean(run)
+
     def test_a_test_that_removes_its_git_file_leaves_no_worktree(self):
         run = self.start()
         self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], "import os\nos.remove('.git')\n")[1]["exit"], 0)

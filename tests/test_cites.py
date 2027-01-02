@@ -49,6 +49,16 @@ class Outside(tr.Base):
         self.assertEqual(reasons(out), [("rejected", "quote-from-checkout"), ("rejected", "quote-from-checkout"),
                                         ("accepted", None)])
 
+    def test_a_quote_only_the_worktree_that_lanes_read_holds_is_a_checkout_quote(self):
+        wt, pin = os.path.join(self.tmp, "wt"), os.path.join(self.run_dir, "target.json")
+        self.git("worktree", "add", "-q", "--detach", wt)
+        with open(pin, encoding="utf-8") as fh:
+            tj = json.load(fh)
+        with open(pin, "w", encoding="utf-8") as fh:
+            json.dump(dict(tj, root=wt), fh)
+        tp.write(wt, "src/calc.py", tr.FEAT.replace("a - b", "a + b"))
+        self.assertEqual(reasons(self.ingest(tr.cand("return a + b", 5))), [("rejected", "quote-from-checkout")])
+
     def test_a_refuted_verdict_citing_a_file_outside_the_copy_is_stored_refuted(self):
         with open(os.path.join(self.run_dir, "plan.json"), "w") as fh:
             json.dump({}, fh)

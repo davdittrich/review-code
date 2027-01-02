@@ -299,8 +299,9 @@ def run_claude(repo, plugin, case, lean):
         text, cost = obj.get("result", ""), obj.get("total_cost_usd")
     except ValueError:
         text, cost = out, None
-    if p.returncode != 0 and not text:
-        raise RuntimeError("claude exited %d: %s" % (p.returncode, p.stderr.decode("utf-8", "replace")[-300:]))
+    if p.returncode != 0:  # a failed call can still print a review document
+        said = p.stderr.decode("utf-8", "replace").strip() or out
+        raise RuntimeError("claude exited %d: %s" % (p.returncode, said[-300:]))
     return text if isinstance(text, str) else json.dumps(text), cost if isinstance(cost, (int, float)) else None
 
 

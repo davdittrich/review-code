@@ -487,7 +487,7 @@ class SharedPhrases(unittest.TestCase):
     READERS = NAV_LANES + ("spec-finder",)
     # The cap is the real total of the six reader prompts: slack would let a clause in unpaid. Raised as the evidence clause and
     # inspected-line text grew; the owner allows net added text (review-code-wcmq).
-    READER_BYTES = 39007
+    READER_BYTES = 39022
 
     def text(self, name):
         return "\n".join(parts(name)[1])
@@ -669,7 +669,7 @@ class CcrKeepRules(unittest.TestCase):
 
 class ModelFacingTextCitesNoIds(unittest.TestCase):
     """review-code-ru3, review-code-ebq: the reason itself, not a planning ID or a path that never ships."""
-    ID = re.compile(r"\b(?:LANE|VERI|CTX|OUT|PKG|D)-\d+\b|\breview-code-(?!(?:finder|sota|spec|spec-finder|spec-verifier|standards|verifier|fixer)\b)[0-9a-z]{3,}\b|\.planning/")
+    ID = re.compile(r"\b(?:LANE|VERI|CTX|OUT|PKG|D)-\d+\b|\breview-code-(?!(?:finder|sota|spec|standards|verifier|fixer)\b)[0-9a-z]{3,}\b|\.planning/")
 
     def test_prompts_packs_and_scripts_cite_no_ids(self):
         skill = os.path.join(ROOT, "skills", "review-code")
@@ -690,7 +690,7 @@ class ModelFacingTextCitesNoIds(unittest.TestCase):
 
 class Wording(unittest.TestCase):
     def test_every_lane_that_words_a_finding_has_the_tone_rule(self):
-        for n in ("finder", "standards", "spec"):
+        for n in ("finder", "standards", "spec", "sota"):
             with open(os.path.join(paths.AGENTS, n + ".md"), encoding="utf-8") as fh:
                 self.assertIn("State each problem plainly, as a fact about the code with its evidence; never label the code or its author.",
                               " ".join(fh.read().split()), n)

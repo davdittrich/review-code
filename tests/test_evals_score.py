@@ -234,9 +234,8 @@ class Driver(unittest.TestCase):
         self.assertIn("no case with a standards defect", err.getvalue())
 
     def test_noninteractive_needs_yes(self):
-        if shutil.which("claude") is None:
-            self.skipTest("claude absent: the earlier guard answers first")
         with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch.object(ev, "run_cases") as paid, \
+                mock.patch.object(ev.shutil, "which", return_value="/bin/claude"), \
                 mock.patch.object(sys, "stdin", io.StringIO()):
             rc = ev.main(["--case", "clean-diff-negative", "--runs", "1"])
         self.assertEqual((rc, paid.called), (2, False))
@@ -250,6 +249,11 @@ class RunClaude(unittest.TestCase):
             ev.run_claude("r", "p", {"prompt": "q"}, False)
         cmd = run.call_args[0][0]
         self.assertIn("Skill", cmd[cmd.index("--allowedTools") + 1:])
+
+    def test_a_failed_call_that_printed_a_result_still_raises(self):
+        done = mock.Mock(stdout=b'{"result": "limit reached"}', stderr=b"", returncode=1)
+        with mock.patch.object(ev.subprocess, "run", return_value=done), self.assertRaisesRegex(RuntimeError, "limit reached"):
+            ev.run_claude("r", "p", {"prompt": "q"}, False)
 
 
 class Paid(unittest.TestCase):

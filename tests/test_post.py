@@ -2014,6 +2014,41 @@ class GitLabSafety(GitLabBase):
         self.publish_one_then_fail(also=lambda: self.fake.fail_map.update({"GET " + MR + "/notes": 500}))
         self.refused(self.submit(digest), "post-partial", "published unknown")
 
+    def stop_the_publish(self, published):
+        def stop():
+            raise SystemExit(143)
+
+        if published:
+            self.publish_one_then_fail(also=stop)
+            return
+        real = self.fake.route
+        self.fake.route = lambda m, p, q, b: stop() if p.endswith("/bulk_publish") else real(m, p, q, b)
+
+    def test_a_stop_after_a_partial_publish_reports_what_is_public(self):
+        digest = self.confirmed()
+        self.stop_the_publish(True)
+        self.refused(self.submit(digest), "post-partial", "published 1 of 3")
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_a_stop_after_a_partial_publish_and_a_failed_delete_names_both(self):
+        digest = self.confirmed()
+        self.stop_the_publish(True)
+        self.fake.fail_map["DELETE " + MR + "/draft_notes/"] = 500
+        self.refused(self.submit(digest), "post-partial", "published 1 of 3; drafts 101,102")
+
+    def test_a_stopped_publish_with_nothing_public_is_not_partial(self):
+        digest = self.confirmed()
+        self.stop_the_publish(False)
+        rc, out, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_a_stopped_publish_with_a_failed_delete_names_the_drafts(self):
+        digest = self.confirmed()
+        self.stop_the_publish(False)
+        self.fake.fail_map["DELETE " + MR + "/draft_notes/"] = 500
+        self.refused(self.submit(digest), "cleanup-failed", "drafts 100,101,102")
+
     def test_failed_delete_names_the_drafts_and_the_next_build_refuses(self):
         digest = self.confirmed()
         self.fake.fail_map["POST " + MR + "/draft_notes/bulk_publish"] = 500

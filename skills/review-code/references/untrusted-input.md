@@ -62,6 +62,6 @@ The skill asks once per run whether the code is the user's own. The first answer
 - The trust gate is a choke point the orchestrator must call, not a sandbox.
 - The verifier's isolation from sibling candidates is instruction-level only: its task text is one handoff path and it is told never to open other handoff files, `candidates.json` or `verdicts.json`, but its Read, Glob and lean-ctx tools could reach them.
 - Reproduction has no network or filesystem isolation: the test can read host files by absolute path. Dependencies are not installed in the fresh worktree, and user-site packages and HOME-based configuration are not visible.
-- In-place targets reproduce against the reviewed content, untracked files included.
+- In-place targets reproduce against the reviewed content: the index for `staged`, else the working tree with its untracked files.
 
 Accepted limits of the pinned bytes: a filter set in the user's `GIT_CONFIG_PARAMETERS` may override the filter blank; a filter driver defined only under an `includeIf` that matches the new worktree's gitdir is not seen before `worktree add`; `eol`, `autocrlf`, `text`, `working-tree-encoding` and `ident` conversions are not handled, and a reproduction encodes a changed in-place file with `working-tree-encoding` twice; a changed in-place file over `MAX_FILE` keeps its index content in the pinned tree, so a reproduction runs the old content; the `staged` kind pins the index as it is, so an unedited filtered file keeps its cleaned blob; every in-place review reads each filtered file up to `MAX_FILE`.

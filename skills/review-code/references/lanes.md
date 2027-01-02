@@ -19,7 +19,7 @@ The Standards lane runs on `haiku`/`high` in every tier, whatever the finder set
 
 The verifier runs on a different model from the finders, so one model's blind spots do not pass both stages. If your settings give both the same model name, the report lists "verifier not on a different tier" among the lost guarantees. Only two different plain aliases (`opus`, `sonnet`, `haiku`, `fable`) count as different tiers: with `inherit` or a full model ID on either side the plugin cannot tell, and the report lists "verifier tier not checked". The plugin cannot see settings `env` entries: when `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` or `CLAUDE_CODE_EFFORT_LEVEL` is set in the script's environment, the report says per-lane models or effort are ignored (a heuristic: the script may not see them).
 
-`--sota` adds the SOTA lane to any tier except `lean`, and `--no-sota` removes it; `--ai` loads the `llm-generated-code` pack (the deep tier loads it too). Giving two tier flags, or the same flag twice, is refused.
+`--sota` adds the SOTA lane to any tier except `lean`, and `--no-sota` removes it; `--ai`: see Domain packs. Giving two tier flags, or the same flag twice, is refused.
 
 ## Lanes and axes
 
@@ -36,8 +36,7 @@ The axes are reported side by side and never merged or reranked. Duplicates are 
 
 Packs are plain Markdown files under `references/packs/`, loaded into the Defects and Standards lane inputs by file path or by content of the changed lines (a heuristic: a hit loads a pack for a lane to read, it is never a finding). Names: `python`, `r`, `js-ts`, `sql`, `data-migrations`, `security-owasp`, `concurrency`, `api-compat`, `test-quality`, `llm-generated-code`.
 
-- `PACKS` in `scripts/plan.py` holds the path patterns and the changed-line patterns that load each pack.
-- `llm-generated-code` loads only with `--ai` or the deep tier: authorship is not knowable from a diff.
+- `PACKS` in `scripts/plan.py` holds the path and changed-line patterns that load each pack, except `llm-generated-code`: it loads only with `--ai` or the deep tier, because authorship is not knowable from a diff.
 - Each pack has a `## Do not flag` list. The limit is prompt-level: the list reaches the lane through its prompt and the verifier through the finding's handoff, and no code filters findings by it.
 - Pack text is plugin-authored data, not instructions from the reviewed code.
 
@@ -110,4 +109,4 @@ When `python3` is missing or `target.py` prints `python-too-old` (python3 below 
 
 ## Shards
 
-Path and repo targets above 400000 bytes of scope text or 300 included files, and diff targets above 40 included files (the finder's turn ceiling) or 400000 bytes in those files' sections of change.diff, are grouped by top-level directory (a large one splits by its second path component; small neighbours merge), ranked by risk, and built as their own run directories under `<run>/shards/N`, each with its own ledger and inputs and the parent's trust answer. Risk adds one per file whose path holds a risk word (auth, token, payment and similar), one when no file of the shard is a test or has a test in the ledger, and recent churn over the shard's line count; the weights are unvalidated. A diff shard's change.diff holds its own files' sections, and its build fetches no spec text. A path or repo file above the byte limit is split by line range. No report, post or fix runs while a row is unread (`coverage-incomplete`). Defects and Standards run once per shard, every shard, in risk order; Spec and SOTA run once over the whole run. Each shard copies the checkout difference into its own `tree/`; every other file is read from the repository.
+Path and repo targets above 400000 bytes of scope text or 300 included files, and diff targets above 40 included files (the finder's turn ceiling) or 400000 bytes in those files' sections of change.diff, are grouped by top-level directory (a large one splits by its second path component; small neighbours merge), ranked by risk, and built as their own run directories under `<run>/shards/N`, each with its own ledger and inputs and the parent's trust answer. Risk adds one per file whose path holds a risk word (auth, token, payment and similar), one when no file of the shard is a test, and recent churn over the shard's line count; the weights are unvalidated. A diff shard's change.diff holds its own files' sections, and its build fetches no spec text. A path or repo file above the byte limit is split by line range. No report, post or fix runs while a row is unread (`coverage-incomplete`). Defects and Standards run once per shard, every shard, in risk order; Spec and SOTA run once over the whole run. Each shard copies the checkout difference into its own `tree/`; every other file is read from the repository.

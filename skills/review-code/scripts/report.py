@@ -165,6 +165,7 @@ VERDICTS = ("confirmed", "refuted", "unverifiable")
 # --strict (gh#82): the one evidence class (below traced) a verdict may lift into findings, and the reason prefix by which the
 # verifier says it re-derived the trigger from source. fix.py and post.py read STRICT_CLASS; nothing else names the floor.
 STRICT_CLASS, STRICT_PREFIX = "inferred", "re-derived:"
+BASE_PREFIX = "passes on the merge base"  # finder.md prescribes it
 SCORE = {"reproduced": 100, "traced": 75, "inferred": 50, "speculative": 25}
 ID_RE = r"F-[0-9a-f]{10}"
 ID_FULL = re.compile(ID_RE)
@@ -330,7 +331,7 @@ class _Pinned:
 
     def __init__(self, run, paths, cited=(), records=()):
         tj = target.load_json(run, "target.json")
-        self.top, self.files, self.rows = tj["repo"], set(), {}
+        self.top, self.root, self.files, self.rows = tj["repo"], target.root_of(tj), set(), {}
         self.tree, self._every = tj.get("pinned_tree"), None
         self._sized, self._recs, self._pending = {}, [], None
         self._raw, self._under = {}, {}  # path -> its text as written; path -> what under() made of it
@@ -518,7 +519,7 @@ def _from_checkout(pin, path, quote):
     p, q = _norm(path), isinstance(quote, str) and _ws(quote)
     if not p or not q or ".git" in p.split("/") or q in _ws(" ".join(pin.rows.get(p) or ())):
         return False
-    status, data = target.read_working(p, target.MAX_FILE, pin.top)
+    status, data = target.read_working(p, target.MAX_FILE, pin.root)
     t = ledger._text(data) if status == "ok" else None
     return t is not None and q in _ws(ledger._scan(p, t)[0])  # read as the rows are, so hidden prose is no checkout quote
 
@@ -1533,7 +1534,7 @@ def status(run):
             "spec_ids": [c["id"] for c in queue if c["axis"] == "spec"], "verify_calls": calls, "lane_state": state,
             "merged_from": merged,
             "confirmed": sorted(i for i, v in ver.items() if v.get("verdict") == "confirmed" and v.get("cites")),
-            "base_ids": [c["id"] for c in cand["candidates"] if _base_claim(c, ver)],
+            "base_ids": _base_ids(cand, ver),
             "dropped_findings": [{k: merged[r["id"]] if k == "merged_from" else sanitize.escape_line(x) if isinstance(x, str) else x for k, x in r.items()} for r in refuted],
             **hidden, **({"hidden_more": more, "ledger": os.path.join(run, "ledger.json")} if more else {})}
 
@@ -2250,10 +2251,10 @@ def _verdicts(run, text, batch, agent=None):
         _consume(run, agent, "batch-%d" % batch)
     conf = sorted(i for i, v in got.items() if v["verdict"] == "confirmed" and v["cites"])
     ref = sorted(i for i, v in got.items() if v["verdict"] == "refuted")
-    # confirmed, refuted and unverifiable describe every stored batch (verdicts.json is cumulative); batch_ids names the ids of
+    # confirmed, refuted, unverifiable and base_ids describe every stored batch (verdicts.json is cumulative); batch_ids names the ids of
     # this call, no_verdict the queued ids with no stored verdict (not yet ingested, or their line was rejected)
-    out = {"status": "ok", "confirmed": conf, "refuted": ref, "base_ids": [c["id"] for c in cand["candidates"] if _base_claim(c, got)], "unverifiable": sorted(set(got) - set(conf) - set(ref)),
-           "cumulative": ["confirmed", "refuted", "unverifiable"],
+    out = {"status": "ok", "confirmed": conf, "refuted": ref, "base_ids": _base_ids(cand, got), "unverifiable": sorted(set(got) - set(conf) - set(ref)),
+           "cumulative": ["confirmed", "refuted", "unverifiable", "base_ids"],
            "no_verdict": sorted(queued - set(got)), "batch_ids": sorted(queued if batch is None else calls[batch]),
            "repaired": repaired, "dispositions": disp, "rejected": rej}
     return out if batch is None else dict(out, foreign=foreign)
@@ -2279,7 +2280,12 @@ def _discard(run):
 def _base_claim(c, ver):
     """A `test` finding that reading cannot settle: only `repro.py --base` shows that the change's own test passes on the merge base."""
     v = ver.get(c["id"], {})
-    return c["category"] == "test" and v.get("verdict") == "unverifiable" and bool(v.get("cites"))
+    return (c["category"] == "test" and c["trigger"].lower().startswith(BASE_PREFIX)  # a test gap has no such claim
+            and v.get("verdict") == "unverifiable" and bool(v.get("cites")))
+
+
+def _base_ids(cand, ver):
+    return [c["id"] for c in cand["candidates"] if _base_claim(c, ver)]
 
 
 def _cap(cls, category):

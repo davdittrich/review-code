@@ -79,6 +79,28 @@ def _execute(cmd: List[str], cwd: str, env: dict, fid: Optional[str], timeout: O
     return {"outcome": outcome, "exit": p.returncode, "tail": text[-2000:]}
 
 
+def _checkout(repo: str, at: str, commit: str, tree: str) -> None:
+    """A detached worktree of `commit` at `at` that holds every file of `tree`, whatever the sparse checkout of `repo` leaves out."""
+    target.git_bytes(["worktree", "add", "--no-checkout", "--detach", at, commit], repo)
+    target.git_bytes(["read-tree", "--no-recurse-submodules", "--no-sparse-checkout", "-u", "--reset", tree], at)
+
+
+def _remove(path: str) -> None:
+    """Delete what a command left at `path`, its read-only folders too; never follow a link, it may lead out of the run."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        return
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o700)
+    for root, dirs, _ in os.walk(path):
+        for d in dirs:
+            if not os.path.islink(os.path.join(root, d)):
+                with contextlib.suppress(OSError):
+                    os.chmod(os.path.join(root, d), 0o700)
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: bool = False) -> dict:
     """base: the finding claims `test` passes on the merge base; run the head's copy of it there (exit 0 = reproduced)."""
     if not re.fullmatch(ID_RE, fid):
@@ -105,8 +127,7 @@ def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: 
     prev = signal.pthread_sigmask(signal.SIG_BLOCK, sigs) if hasattr(signal, "pthread_sigmask") else None
     try:
         at = wth if base else wt  # the reviewed content: the pinned tree, whatever the checkout holds now
-        target.git_bytes(["worktree", "add", "--no-checkout", "--detach", at, head], repo)
-        target.git_bytes(["read-tree", "--no-recurse-submodules", "--no-sparse-checkout", "-u", "--reset", tree], at)
+        _checkout(repo, at, head, tree)
         if base:
             hp = os.path.realpath(os.path.join(wth, test))
             if not hp.startswith(os.path.realpath(wth) + os.sep):
@@ -115,7 +136,7 @@ def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: 
                 raise target.Refuse("no-test-at-head")
             with open(hp, "rb") as fh:
                 source = fh.read()
-            target.git_bytes(["worktree", "add", "--detach", wt, mb], repo)
+            _checkout(repo, wt, mb, mb)
         # after the checkout: a symlink the change creates (directory or last part) is resolved too
         wt_real = os.path.realpath(wt)
         path = os.path.realpath(os.path.join(wt, test))
@@ -149,17 +170,10 @@ def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: 
         # masked here (see above): a pending signal is delivered at the unmask, after the cleanup
         try:
             for w in (wt, wth):
-                if os.path.islink(w):  # the test replaced its folder: never walk the target
-                    os.unlink(w)
-                for root, dirs, _ in os.walk(w):  # a read-only folder the test made; a link may lead out of the worktree
-                    for d in dirs:
-                        if not os.path.islink(os.path.join(root, d)):
-                            with contextlib.suppress(OSError):
-                                os.chmod(os.path.join(root, d), 0o700)
-                shutil.rmtree(w, ignore_errors=True)  # first: git drops the record of a missing worktree
+                _remove(w)  # first: git drops the record of a missing worktree
                 target.git_bytes(["worktree", "remove", "--force", w], repo, check=False)
-            shutil.rmtree(home, ignore_errors=True)
-            shutil.rmtree(tmp, ignore_errors=True)
+            _remove(home)
+            _remove(tmp)
         finally:
             if prev is not None:
                 signal.pthread_sigmask(signal.SIG_SETMASK, prev)
