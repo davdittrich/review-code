@@ -567,11 +567,11 @@ _NAME = r"[`'\"]?([\w][\w./+-]*)[`'\"]?"
 # shortcut: a fixed English word list; a claim worded otherwise is not caught and is verified as before; no symbol word (undefined, not defined, name, function ...): a symbol that shares a pinned file's name is no missing file
 _GONE = r"(?:is |are |was )?(?:missing|absent|not found|nonexistent|non-existent|does not exist|doesn't exist)"
 _END = r"\s*(?:$|[.,;:)!](?!\w))"
-_ART = r"(?:(?:the|this|its|our)\s+)?(?:(?:source|working|current)\s+)?"
+_ART = r"(?:(?:the|this|its|our)\s+)?(?:(?:source|working|current|main)\s+)?"
 # the places that mean "this tree has no such file"; any other place ("from the manifest", "in the sdist") names what lacks the entry,
 # and the claim goes to the verifier. The last four count for a name with a "/" only (_SYMBOL_TAIL)
 _PLACE = (r"\s+(?:here|there|(?:from|in|at|on)\s+" + _ART + r"(?:repo|repository|tree|checkout|project|codebase|branch|commit|disk|HEAD|"
-          r"imports?|scope|namespace|module)(?:\s+root)?)(?:\s*(?:$|[.,;:)!?](?!\w)|-+(?!\w)|[\u2013\u2014])|\s+(?:and|so|but)\b)")
+          r"imports?|scope|namespace|module)(?:\s+root)?)(?:\s*(?:$|[.,;:)!?](?!\w)|-+(?!\w)|[\u2013\u2014])|\s+(?:\(|(?:and|so|but)\b))")
 _MISSING = re.compile(r"%s\s+%s(?=%s|%s)|(?:missing|absent|undefined|nonexistent|non-existent|no such)\s+(?:file|module|path)\s+%s"
                       r"(?=%s|%s|\s+(?!\s|(?:from|in|at|on)\b))" % (_NAME, _GONE, _END, _PLACE, _NAME, _END, _PLACE), re.I)
 

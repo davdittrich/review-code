@@ -202,6 +202,7 @@ class MissingSymbolNamedLikeAFile(tr.Base):
                       "src/calc.py is missing from the working tree", "src/calc.py is missing in the current branch",
                       "src/calc.py does not exist at this commit", "src/calc.py is missing in our repo",
                       "src/calc.py is missing in the repository and import fails", "src/calc.py is missing in the tree - build breaks",
+                      "src/calc.py is missing in the main branch", "src/calc.py is missing from the repo (deleted)",
                       "src/calc.py is missing from the tree\u2014build breaks", "Is src/calc.py missing in the repo?",
                       "src/calc.py is missing from the checkout so imports fail", "src/calc.py is missing from the project but referenced",
                       "src/calc.py is missing from our imports"):
