@@ -144,6 +144,39 @@ class Gate(tt.PRWorld):
         self.git("update-ref", "-d", "refs/pr7")
         self.passes()
 
+    def test_open_pull_request_advice_runs_in_a_detached_worktree_at_the_pinned_head(self):
+        self.git("checkout", "-q", "-b", "other")
+        detail = self.refused("checkout-not-synced")
+        self.assertIn("detached worktree at " + self.pr, detail)
+        self.assertIn("(fetch it first: git fetch origin refs/pull/7/head)", detail)
+        self.git("fetch", "-q", "origin", "refs/pull/7/head")
+        wt = os.path.join(self.tmp, "wt")
+        self.git("worktree", "add", "-q", "--detach", wt, self.pr)
+        rc, out = tt.call(["7"], wt, self.tmp, gh=self.gh())
+        self.assertEqual((rc, out["status"]), (0, "ok"), out)
+
+    def test_merged_pull_request_from_another_branch_advice_fetches_the_merge_commit(self):
+        merged = self.land("merge", branch="feat", sync=False)
+        self.git("checkout", "-q", "-b", "other")
+        detail = self.refused("checkout-not-synced", gh=self.gh(state="MERGED", mergeCommit={"oid": merged}, baseRefName="feat"))
+        self.assertIn("detached worktree at " + merged, detail)
+        self.assertIn("(fetch it first: git fetch origin " + merged + ")", detail)
+
+    def test_merged_pull_request_advice_omits_the_fetch_when_the_merge_commit_is_present(self):
+        merged = self.land("merge", branch="feat", sync=False)
+        self.git("fetch", "-q", "origin", "feat")
+        self.git("checkout", "-q", "-b", "other")
+        rc, out = tt.call(["7"], self.repo, self.tmp, gh=self.gh(state="MERGED", mergeCommit={"oid": merged}, baseRefName="feat"))
+        self.assertEqual((rc, out["reason"]), (1, "checkout-not-synced"), out)
+        self.assertIn("detached worktree at " + merged, out["detail"])
+        self.assertNotIn("git fetch", out["detail"])
+
+    def test_the_presence_check_never_lazy_fetches_a_missing_commit(self):  # a partial clone would fetch it, then name no fetch
+        with mock.patch.object(target, "_run", wraps=target._run) as run:
+            target._have("0" * 40, self.repo)
+        cat = [c for c in run.call_args_list if c.args and c.args[0][:1] == ["cat-file"]]
+        self.assertEqual([c.kwargs.get("env") for c in cat], [{"GIT_NO_LAZY_FETCH": "1"}])
+
 
 class Fork(tt.PRWorld):
     """The PR's base repository o/r is a fork of u/r; the clone has both as remotes."""
@@ -187,6 +220,8 @@ class Fork(tt.PRWorld):
         rc, out = tt.call(["7"], self.repo, self.tmp, gh=self.fork_gh)
         self.assertEqual((rc, out["reason"]), (1, "checkout-not-synced"), out)
         self.assertIn("fork", out["detail"])
+        self.assertIn("detached worktree at " + self.pr, out["detail"])
+        self.assertIn("(fetch it first: git fetch origin refs/pull/7/head)", out["detail"])
         self.assertEqual(tp.snapshot(self.repo), before)
 
     def test_an_unreachable_fork_refuses_remote_unreachable(self):
@@ -243,6 +278,8 @@ class RefKinds(tt.Base):
 
     def test_a_branch_head_not_checked_out_is_gated(self):
         self.git("checkout", "-q", "main")
+        gitfix.commit(self.repo, {"m.py": "m = 1\n"}, "main moves on")  # side..main must be a real range
+        self.git("push", "-q", "origin", "main")
         rc, out = tt.call(["main..feat"], self.repo, self.tmp)
         self.assertEqual((rc, out["status"]), (0, "ok"), out)  # main is at the live tip
         self.git("checkout", "-q", "feat")
@@ -250,6 +287,23 @@ class RefKinds(tt.Base):
         rc, out = tt.call(["side..main"], self.repo, self.tmp)  # head main is not HEAD, and HEAD is on feat
         self.assertEqual((rc, out["reason"]), (1, "checkout-not-synced"), out)
         self.assertIn("feat", out["detail"])
+        main = self.git("rev-parse", "main")
+        again = "%s..%s" % (self.base, main)
+        self.assertIn("detached worktree at " + main + " with the target " + again, out["detail"])
+        self.assertNotIn("git fetch", out["detail"])
+        wt = os.path.join(self.tmp, "wt")
+        self.git("worktree", "add", "-q", "--detach", wt, main)
+        rc, out = tt.call([again], wt, self.tmp)
+        self.assertEqual((rc, out["status"], out.get("base_sha")), (0, "ok", self.base), out)
+
+    def test_a_commit_target_not_checked_out_advises_a_worktree_at_its_commit(self):
+        rc, out = tt.call(["HEAD~1^!"], self.repo, self.tmp)
+        self.assertEqual((rc, out["reason"]), (1, "checkout-not-synced"), out)
+        self.assertIn("detached worktree at " + self.base + " with the target " + self.base + "^!", out["detail"])
+        wt = os.path.join(self.tmp, "wt")
+        self.git("worktree", "add", "-q", "--detach", wt, self.base)
+        rc, out = tt.call([self.base + "^!"], wt, self.tmp)
+        self.assertEqual((rc, out["status"]), (0, "ok"), out)
 
     def test_unreachable_origin_refuses_a_gated_head(self):
         self.git("checkout", "-q", "main")

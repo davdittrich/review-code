@@ -690,7 +690,7 @@ def _fetch(remote: str, refspecs: List[str], cwd: str) -> None:
 
 
 def _have(oid: str, cwd: str) -> bool:
-    return _run(["cat-file", "-e", oid + "^{commit}"], cwd)[0] == 0
+    return _run(["cat-file", "-e", oid + "^{commit}"], cwd, env={"GIT_NO_LAZY_FETCH": "1"})[0] == 0  # a partial clone must not fetch
 
 
 # Changed-file listing: plumbing at the top level, so no subdirectory cwd narrows it.
@@ -803,12 +803,13 @@ def _default_tip(remote: str, cwd: str) -> Tuple[str, str]:
     return branch, tip
 
 
-def _gate(remote: Optional[str], fork: Optional[str], cwd: str) -> None:
+def _gate(remote: Optional[str], fork: Optional[str], cwd: str, head: str, ref: Optional[str] = None,
+          again: Optional[str] = None) -> None:
     """gh#49: a head that is not checked out is reviewed only from the main checkout on the upstream default branch at
     its tip, read live with one ls-remote (nothing is written); a fork's checkout may carry commits on that tip. For a fork
     `remote` is the parent's and `fork` the change's base repository: its default branch tip is read live too (a second
     ls-remote) and must contain the upstream tip, as must local HEAD. Nothing is fetched, so a fork tip this repository
-    lacks cannot be tested and refuses."""
+    lacks cannot be tested and refuses. A refusal also names a detached worktree at `head` to review from instead."""
     if remote is None:
         raise Refuse("no-upstream-remote", "no local remote is the upstream repository")
     branch, tip = _default_tip(remote, cwd)
@@ -817,18 +818,26 @@ def _gate(remote: Optional[str], fork: Optional[str], cwd: str) -> None:
     on = _head_branch(cwd)
     synced = _run(["merge-base", "--is-ancestor", tip, "HEAD"], cwd)[0] == 0 if fork else _head_oid(cwd) == tip
     if synced and on == branch and not linked:
-        if fork:
-            fbranch, ftip = _default_tip(fork, cwd)
-            if _run(["merge-base", "--is-ancestor", tip, ftip], cwd)[0] != 0:
-                raise Refuse("checkout-not-synced", "the fork %s/%s (tip %s%s) does not contain the upstream tip %s of %s/%s; sync the fork first" % (
-                    _q(fork), _q(fbranch), ftip[:12], "" if _have(ftip, cwd) else ", which this repository lacks", tip[:12], _q(remote), _q(branch)))
-        return
-    rc, out, _ = _run(["rev-list", "--left-right", "--count", tip + "...HEAD"], cwd)
-    n = out.decode().split()
-    dist = "%s behind and %s ahead" % tuple(n) if rc == 0 and len(n) == 2 else "behind by an unknown count" + (
-        "" if _have(tip, cwd) else " (this repository lacks the tip)")  # no fetch to count: the gate writes nothing
-    raise Refuse("checkout-not-synced", "%son %s, %s of the upstream tip %s of %s/%s; sync the main checkout first" % (
-        "a linked worktree, " if linked else "", _q(on) if on else "a detached HEAD", dist, tip[:12], _q(remote), _q(branch)))
+        if not fork:
+            return
+        fbranch, ftip = _default_tip(fork, cwd)
+        if _run(["merge-base", "--is-ancestor", tip, ftip], cwd)[0] == 0:
+            return
+        text = "the fork %s/%s (tip %s%s) does not contain the upstream tip %s of %s/%s; sync the fork first" % (
+            _q(fork), _q(fbranch), ftip[:12], "" if _have(ftip, cwd) else ", which this repository lacks", tip[:12], _q(remote), _q(branch))
+    else:
+        rc, out, _ = _run(["rev-list", "--left-right", "--count", tip + "...HEAD"], cwd)
+        n = out.decode().split()
+        dist = "%s behind and %s ahead" % tuple(n) if rc == 0 and len(n) == 2 else "behind by an unknown count" + (
+            "" if _have(tip, cwd) else " (this repository lacks the tip)")  # no fetch to count: the gate writes nothing
+        text = "%son %s, %s of the upstream tip %s of %s/%s; sync the main checkout first" % (
+            "a linked worktree, " if linked else "", _q(on) if on else "a detached HEAD", dist, tip[:12], _q(remote), _q(branch))
+    way = ", or run the review in a detached worktree at %s" % head
+    if ref and not _have(head, cwd):
+        way += " (fetch it first: git fetch %s %s)" % (_q(fork or remote), ref)
+    if again:
+        way += " with the target %s" % again
+    raise Refuse("checkout-not-synced", text + way)
 
 
 def _landed_base(merged: str, head: str, cwd: str) -> str:
@@ -858,7 +867,8 @@ def _plan_forge(cand: dict, cwd: str, since_last: bool = False) -> dict:
     merged = info["merged"]
     if (merged or info["head"]) != _head_oid(cwd):
         parent = _parent_key(cand["kind"], info, cwd)
-        _gate(next((n for n, k in _remotes(cwd) if k == parent), None) if parent else remote, remote if parent else None, cwd)
+        _gate(next((n for n, k in _remotes(cwd) if k == parent), None) if parent else remote, remote if parent else None, cwd,
+              merged or info["head"], merged or info["ref"])
     # a merged change's base branch may be deleted (a stacked merge), so its merge commit is fetched instead
     _fetch(remote, [info["ref"], merged or "refs/heads/" + info["branch"]], cwd)
     if not _have(info["head"], cwd):
@@ -1512,7 +1522,8 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
                 _run(["config", "--get", "remote.origin.url"], top)[0] != 0:  # no url: ls-remote reads a path `origin`
             raise Refuse("no-upstream-remote", "the upstream is the remote behind origin/HEAD, and there is none "
                                                "(`git remote set-head origin --auto` sets it)")  # gh#49
-        _gate("origin", None, top)
+        again = plan["head"] + "^!" if kind == "commit" else "%s..%s" % (plan["base"], plan["head"])
+        _gate("origin", None, top, plan["head"], None, again)
     names = sorted(set(plan["names"]) | set(plan["untracked"]))
     if not names:
         raise Refuse("no-files" if kind in WHOLE else "empty-diff",
