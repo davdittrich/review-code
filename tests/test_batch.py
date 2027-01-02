@@ -185,6 +185,11 @@ class Verdicts(BigRun):
         out = self.batch(1, bare(self.first[0], "confirmed"), bare(self.first[1], "refuted"))
         self.assertEqual((out["confirmed"], out["refuted"]), ([self.first[0]], [self.first[1]]))
 
+    def test_a_single_cite_in_another_file_without_its_outer_list_counts(self):  # review-code-e36a
+        other = {"path": "src/other.py", "line": 2, "quote": "w1 = a + 1"}
+        out = self.batch(1, dict(self.line(self.first[0]), evidence=other))
+        self.assertEqual((out["confirmed"], self.stored()[self.first[0]]["cites"]), ([self.first[0]], [other]))
+
     def test_a_batched_refutation_with_no_valid_cite_is_a_visible_downgrade(self):  # gh#27
         out = self.batch(1, self.line(self.first[0], "refuted", False))
         self.assertEqual((out["refuted"], self.stored()[self.first[0]]["verdict"]), ([], "unverifiable"))

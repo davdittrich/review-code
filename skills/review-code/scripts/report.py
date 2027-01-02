@@ -2056,8 +2056,6 @@ def _one(parsed, allowed, cand_ids, pin, spec, copied, got, paths):
                 bad.append((why, ln, n, True))
             disp.append(_disp(n, None, "rejected", why))
             continue
-        if o and isinstance(o.get("evidence"), dict):  # a single cite missing its outer list
-            o = dict(o, evidence=[o["evidence"]])
         raw, o = o, o and {k: o.get(k) for k in VERDICT_KEYS}  # raw: a line is stored as sent, so every string of it is checked
         if o is None or not isinstance(o.get("id"), str) or o.get("verdict") not in VERDICTS:
             why = _syntax(ln) if o is None else "bad-type"
@@ -2184,7 +2182,8 @@ def _verdicts(run, text, batch, agent=None):
             else:
                 with open(os.path.join(store, n), encoding="utf-8") as fh:
                     body = fh.read()
-            replies.append((k, list(_objects(body, [INGEST_STEPS]))))  # each stored batch has its own repair budget
+            replies.append((k, [(ln, dict(o, evidence=[o["evidence"]]) if o and isinstance(o.get("evidence"), dict) else o, fix)  # a single cite missing its outer list
+                                for ln, o, fix in _objects(body, [INGEST_STEPS])]))  # each stored batch has its own repair budget
     # every stored batch is judged again, so all their cites share one ls-tree and one cat-file; the pin and the record
     # reads run before the store is touched, so their refusals (pin-pruned, bad-ref, record-unreadable) write nothing
     cited = set(paths.values()) | {e.get("path") for _, parsed in replies for _, o, _ in parsed
