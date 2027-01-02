@@ -753,7 +753,7 @@ def build(run: str) -> dict:
     old = gh.prior_state
     skip = posted - old["fixed"]  # an id found fixed earlier that is back in this run is new again
     complete = (doc["mode"] == "parallel" and not any(doc.get(k) for k in ("rejected", "rejected_batches", "no_verdict", "lost"))
-                and all(v == "complete" for n, v in doc["lanes"].items() if n.split("@")[0] in ("defects", "standards", "spec"))
+                and not doc["coverage"]["claimed"]
                 and not any(s.get("what") in ("defects", "standards") or (s.get("what") == "spec" and s.get("why") != "no spec")
                             for s in doc["skipped"]))  # else absence proves nothing; "no spec" is the usual case and blocks nothing
     d = prior.derive(old, {f["id"]: f["path"] for f in doc["findings"]}, set(doc["inspected"]["files"]), complete,

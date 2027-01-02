@@ -242,6 +242,18 @@ class Rereview(tp.Base):
         self.assertEqual((rc, sub["reason"]), (1, "already-posted"), out)
         self.assertEqual(len(self.fake.writes()), n)
 
+    def test_claimed_coverage_marks_nothing_fixed(self):  # F7
+        self.run1()
+        self.post()
+        self.rebase()
+        self.proven = False
+        self.run2([self.cand("src/calc.py", 33, tp.row(33)), self.cand("src/calc.py", 36, "w036 = 36")], {33: (33, tp.row(33)), 36: (36, "w036 = 36")})
+        rc, out, st = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Coverage claimed, not verified", self.body())
+        self.assertIn(", 1 unknown\n", self.body())
+        self.assertNotIn("fixed", self.body())  # not in the review marker either
+
     def test_a_fixed_finding_that_comes_back_is_posted_again(self):
         self.run1()
         self.post()
