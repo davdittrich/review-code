@@ -20,6 +20,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -299,6 +300,22 @@ def _no_filters(cwd: str) -> dict:
     return dict(env, GIT_CONFIG_COUNT=str(base + len(pairs))) if pairs else {}
 
 
+STOPS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n))  # Windows has no SIGHUP
+
+
+def stop(signum, frame):
+    """Unwind through the caller's cleanup; the default action of SIGTERM and SIGHUP would skip it. One-shot: a second
+    signal must not abort the cleanup the first one starts."""
+    for s in STOPS:
+        signal.signal(s, signal.SIG_IGN)
+    raise KeyboardInterrupt if signum == signal.SIGINT else SystemExit(143)
+
+
+def catch_stop() -> dict:
+    """Install `stop` for every stop signal; the handlers it replaced ({} off the main thread, where Python allows none)."""
+    return {s: signal.signal(s, stop) for s in STOPS} if threading.current_thread() is threading.main_thread() else {}
+
+
 CLI_TIMEOUT = 120  # seconds per gh or glab call
 
 
@@ -497,9 +514,11 @@ def _remote_config(cwd: str, key: str) -> List[tuple]:
 
 
 def _remotes(cwd: str) -> List[tuple]:
-    """(name, repo key) from the raw remote URLs; `git remote get-url` would expand insteadOf."""
-    rows = [(name, _repo_key(url)) for name, url in _remote_config(cwd, "url")]
-    return [(name, key) for name, key in rows if key and name and not name.startswith("-")]
+    """(name, repo key, web host with its port or None) from the raw remote URLs; `git remote get-url` would expand insteadOf."""
+    rows = [(name, _repo_key(url), re.match(r"https?://(?:[^@/]*@)?([^/]+)", url.strip(), re.I))
+            for name, url in _remote_config(cwd, "url")]
+    return [(name, key, web.group(1).lower() if web else None) for name, key, web in rows
+            if key and name and not name.startswith("-")]
 
 
 def _ssh_host(host: str, cwd: str) -> str:
@@ -512,6 +531,16 @@ def _ssh_host(host: str, cwd: str) -> str:
     return _SSH_443.get(found, found)
 
 
+def _remote_of(key: str, cwd: str) -> Optional[str]:
+    """The remote that is repository `key`: one that names its host, else an ssh:// or scp-like one whose path is the
+    repository's and whose host the user's ssh config resolves to that host. Other schemes are never aliases."""
+    rows, (host, path) = _remotes(cwd), key.split("/", 1)
+    ssh = {n for n, u in _remote_config(cwd, "url") if not re.match(r"(?!ssh://)[a-z][a-z0-9+.-]*://", u.strip(), re.I)}
+    return next((n for n, k, _ in rows if k == key), None) or next(
+        (n for n, k, _ in rows if n in ssh and k.split("/", 1)[1] == path and _ssh_host(k.split("/", 1)[0], cwd) == host),
+        None)
+
+
 def own_repo(cwd: str) -> Tuple[str, str]:
     """(forge tool, host/owner/repo) of this checkout: the `gh repo set-default` choice, else _OWN_ORDER, else the only
     remote. ("gh", "") when none of these names a forge: gh then picks by the hosts it knows."""
@@ -519,13 +548,12 @@ def own_repo(cwd: str) -> Tuple[str, str]:
     if not rows:
         return "gh", ""
     chosen = dict(_remote_config(cwd, "gh-resolved"))
-    name, key = min(rows, key=lambda r: (r[0] not in chosen,
-                                         _OWN_ORDER.index(r[0]) if r[0] in _OWN_ORDER else len(_OWN_ORDER)))
+    name, key, web = min(rows, key=lambda r: (r[0] not in chosen,
+                                              _OWN_ORDER.index(r[0]) if r[0] in _OWN_ORDER else len(_OWN_ORDER)))
     if name not in chosen and name not in _OWN_ORDER and len(rows) > 1:
         return "gh", ""
     host, path = key.split("/", 1)
-    web = re.match(r"https?://(?:[^@/]*@)?([^/]+)", next(u for n, u in _remote_config(cwd, "url") if n == name).strip(), re.I)
-    host = web.group(1).lower() if web else _ssh_host(host, cwd)  # glab knows a host by its web port too
+    host = web or _ssh_host(host, cwd)  # glab knows a host by its web port too
     if not _WEB_HOST.fullmatch(host):
         return "gh", ""
     if chosen.get(name, "base") != "base":
@@ -913,16 +941,16 @@ def _landed_base(merged: str, head: str, cwd: str) -> str:
 
 
 def _plan_forge(cand: dict, cwd: str, since_last: bool = False) -> dict:
-    if cand.get("repo_key") and not any(k == cand["repo_key"] for _, k in _remotes(cwd)):
+    if cand.get("repo_key") and _remote_of(cand["repo_key"], cwd) is None:
         raise Refuse("no-upstream-remote", "no configured remote matches the pull request's base repository")
     info = (_view_pr if cand["kind"] == "pr" else _view_mr)(cand, cwd)
-    remote = next((n for n, k in _remotes(cwd) if k == info["key"]), None)
+    remote = _remote_of(info["key"], cwd)
     if remote is None:
         raise Refuse("no-upstream-remote", "no configured remote matches the pull request's base repository")
     merged = info["merged"]
     if (merged or info["head"]) != _head_oid(cwd):
         parent = _parent_key(cand["kind"], info, cwd)
-        _gate(next((n for n, k in _remotes(cwd) if k == parent), None) if parent else remote, remote if parent else None, cwd,
+        _gate(_remote_of(parent, cwd) if parent else remote, remote if parent else None, cwd,
               merged or info["head"], merged or info["ref"])
     # a merged change's base branch may be deleted (a stacked merge), so its merge commit is fetched instead
     _fetch(remote, [info["ref"], merged or "refs/heads/" + info["branch"]], cwd)
