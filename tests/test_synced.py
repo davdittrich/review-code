@@ -236,7 +236,7 @@ class Gate(Partial, tt.PRWorld):
         self.git("config", "url." + self.bare + ".insteadOf", url)
 
         def ssh(tool, args, cwd, *a, **k):  # `ssh -G` with one alias in the user's config
-            return 0, ("user git\nhostname %s\n" % host).encode(), b""
+            return 0, ("user git\nhostname %s\n" % (host if args[-1] == "work" else args[-1])).encode(), b""
         return mock.patch.object(target, "cli_run", side_effect=ssh)
 
     def test_an_scp_like_ssh_alias_of_the_forge_host_is_the_upstream_remote(self):
@@ -250,6 +250,19 @@ class Gate(Partial, tt.PRWorld):
     def test_an_ssh_alias_of_another_host_is_refused(self):
         with self.alias("git@work:o/r.git", "gitlab.com"):
             self.refused("no-upstream-remote")
+
+    def test_only_the_first_url_names_the_repository_git_fetches(self):
+        def urls(*u):
+            self.git("config", "--unset-all", "remote.origin.url")
+            for x in u:
+                self.git("config", "--add", "remote.origin.url", x)
+
+        for first, second, ok in (("https://work/o/r.git", "git@work:o/r.git", False), ("https://work/o/r.git", self.URL, False),
+                                  ("git@work:o/r.git", "https://work/o/r.git", True)):
+            urls(first)
+            with self.subTest(first=first, second=second), self.alias(first):
+                urls(first, second)
+                self.passes() if ok else self.refused("no-upstream-remote")
 
     def test_a_non_ssh_url_is_never_an_alias(self):
         for url in ("git://work/o/r.git", "ftp://work/o/r.git", "file://work/o/r.git", "https://work/o/r.git"):

@@ -509,15 +509,18 @@ def _forge_key(host: str, path: str) -> str:
 
 
 def _remote_config(cwd: str, key: str) -> List[tuple]:
-    """(remote name, value) of each remote.<name>.<key> entry, in config order."""
-    rows, suffix = [], "." + key
+    """(remote name, value) per remote.<name>.<key>, in config order. Of several the last counts, as in git, but
+    the first url: git fetches from that one."""
+    rows, suffix = {}, "." + key
     # --list, not --get-regexp: in a UTF-8 locale git's regex `.` never matches an invalid byte, so a remote named with one vanished
     raw = git_bytes(["config", "-z", "--list"], cwd, check=False)
     for rec in raw.decode("utf-8", "surrogateescape").split("\0"):
         parts = rec.split("\n", 1)  # -z: NUL ends a record, LF ends the key; splitlines would cut at NEL, LS, PS in a value
         if len(parts) == 2 and parts[0].startswith("remote.") and parts[0].endswith(suffix):
-            rows.append((parts[0][len("remote."):-len(suffix)], parts[1]))
-    return rows
+            name = parts[0][len("remote."):-len(suffix)]
+            if key != "url" or name not in rows:
+                rows[name] = parts[1]
+    return list(rows.items())
 
 
 def _remotes(cwd: str) -> List[tuple]:
