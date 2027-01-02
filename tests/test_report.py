@@ -3843,7 +3843,7 @@ class HiddenRanges(Base):
         d = self.doc()
         self.assertEqual((sum(1 for h in d["hidden_content"] if h.get("kept")), len(d["hidden_content"])), (60, 105))
         st = json.loads(self.rep("status")[1])
-        self.assertEqual((len(st["hidden_text"]), st["hidden_more"], st["ledger"]), (40, {"hidden_text": 65}, path))
+        self.assertEqual((len(st["hidden_text"]), st["hidden_more"], st["ledger"]), (60, {"hidden_text": 45}, path))
         note = json.loads(self.rep("render", extra=["--format", "sarif"])[1])
         if "runs" not in note:  # over the stdout cap: the file holds it
             with open(note["report"], encoding="utf-8") as fh:

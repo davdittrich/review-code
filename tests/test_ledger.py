@@ -2041,7 +2041,7 @@ class Trust(Base):
         self.set_ledger(json.dumps(led))
         rc, out = self.cli("context", "--run", self.run_dir)
         self.assertEqual((out["hidden_text"], out["more"], out["ledger"]),
-                         (kept[:ledger.CAP_FILES], {"hidden_text": 3}, os.path.join(self.run_dir, "ledger.json")))
+                         (kept, {"hidden_text": 1}, os.path.join(self.run_dir, "ledger.json")))
 
     def test_a_kept_twin_of_a_removed_span_stays(self):
         gone = {"file": "docs/a.md", "line": 1, "end_line": 2, "kind": "comment", "length": 9}

@@ -646,8 +646,8 @@ def hidden_notes(records: List[dict]) -> Tuple[List[dict], List[dict]]:
 
 
 def hidden_lists(led: dict) -> Tuple[dict, dict]:
-    """(hidden_text and hidden_routine of hidden_notes for one JSON line, the count left out of each): at most CAP_FILES entries,
-    and CAP_FILES ranges per routine entry, the rest as `lines_more`. ledger.json holds every record."""
+    """(hidden_text and hidden_routine of hidden_notes for one JSON line, the count left out of each): every kept span, then others
+    up to CAP_FILES in all, and CAP_FILES ranges per routine entry, the rest as `lines_more`. ledger.json holds every record."""
     flagged, routine = hidden_notes(led["hidden_text"])
     for e in routine:
         for k in ("lines", "diff_lines"):
@@ -655,7 +655,8 @@ def hidden_lists(led: dict) -> Tuple[dict, dict]:
                 e["lines_more"] = e.get("lines_more", 0) + len(e[k]) - CAP_FILES
                 e[k] = e[k][:CAP_FILES]
     lists = {"hidden_text": flagged, "hidden_routine": routine}
-    return {k: v[:CAP_FILES] for k, v in lists.items()}, {k: len(v) - CAP_FILES for k, v in lists.items() if len(v) > CAP_FILES}
+    most = {"hidden_text": max(CAP_FILES, sum(bool(h.get("kept")) for h in flagged)), "hidden_routine": CAP_FILES}
+    return {k: v[:most[k]] for k, v in lists.items()}, {k: len(v) - most[k] for k, v in lists.items() if len(v) > most[k]}
 
 
 def _provenance(run: str, kind: str):
