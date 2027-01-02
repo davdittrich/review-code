@@ -21,6 +21,7 @@ import urllib.parse
 from typing import List, Optional
 
 import nit
+import plan
 import prior
 import report
 import sanitize
@@ -35,7 +36,7 @@ MARK_RE = re.compile(r"^<!-- review-code:finding (" + ID_RE + r") v1 -->$", re.M
 REVIEW_RE = prior.REVIEW  # also the carried fixed= and outdated= lists, nothing else
 NOT_RUN_LINE = re.compile(r"\*\*Not run:\*\* (?:%s)(?:, (?:%s))*" % ((report.NOT_RUN_ITEM,) * 2))
 BASIS_LINE = re.compile(r"\*\*Pinned:\*\* (?:head|tree) [0-9a-f]{40}(?:[0-9a-f]{24})?, checkout difference [0-9]+ paths?"
-                        r"(?:; lost capability: [a-z]+: [a-z ]+)*")  # report.basis_line plus plan.py's fixed capability text
+                        r"(?:; lost capability: (?:%s))*" % "|".join(re.escape(plan.lost_line(t)) for t in plan.TOOLS))  # report.basis_line plus plan.py's fixed capability text
 CLAIMED = "Coverage claimed, not verified"  # no transcript shows what some lane read
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")  # the breaks a forge renders: a GitLab path holding one could forge a diff header
 # Every reference GitHub or GitLab (docs.gitlab.com/user/markdown, "GitLab-specific references") links or pings. The
@@ -353,7 +354,7 @@ class GitLab:
     def __init__(self, info: dict):
         self.i = info
         self.mr = "projects/%s/merge_requests/%d" % (urllib.parse.quote(info["repo"], safe=""), info["number"])
-        self.created, self.marks = [], (set(), None)  # draft ids this call made; the marker lines that identify them
+        self.created, self.marks = [], (set(), None)  # draft ids this call made; the finding ids and the review head that identify them
         self.uid, self.seen = None, set()  # the user existing() checked; the ids of their notes it saw
 
     def _call(self, method: str, endpoint: str, body=None):
@@ -686,7 +687,7 @@ def _render(f: dict, rows=None, where: Optional[str] = None, keyed: bool = False
                                       _prose(f["category"]), _prose(raw["title"]))]
     out += ["**State:** " + state] if state else []
     out += ["**Basis:** " + _prose(report._ws(raw["basis"]))] if basis else []
-    out += ["**Location:** %s (outside the diff)" % where] if where else []
+    out += ["**Location:** %s (not inline)" % where] if where else []
     span = "%d" % f["line"] if f["end_line"] == f["line"] else "%d-%d" % (f["line"], f["end_line"])
     out += ["**Lines:** %s (quoted without line numbers)" % span] if at is None else []
     out += ["**Trigger:** " + _prose(raw["trigger"]),
@@ -848,8 +849,13 @@ def submit(run: str, digest: str) -> dict:
         _live(gh, info["head_sha"], payload.get("diff_refs"))  # check (d): before the event
         gh.recount(payload, handle)  # the last read: nothing joined the review since verify
         gh.finish(handle)
-    except BaseException:  # any failure, an interrupt too, withdraws the review this call created
-        gh.cleanup(handle)  # names what it could not remove
+    except BaseException as e:  # any failure, an interrupt too, withdraws the review this call created
+        try:
+            gh.cleanup(handle)  # names what it could not remove
+        except Refuse as left:
+            if isinstance(e, Refuse) and e.reason == "post-partial":  # what is public matters more than what is left over
+                raise Refuse("post-partial", "%s; %s" % (e.detail, left.detail))
+            raise
         raise
     out = {"status": "ok", "posted": len(payload["comments"]), "in_body": len(payload["in_body"]), "review_id": handle}
     try:  # the review is public now: a lost local record must not read as "nothing was posted"

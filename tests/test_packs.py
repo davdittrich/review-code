@@ -140,6 +140,21 @@ class PathRouting(unittest.TestCase):
         self.assertNotIn("security-owasp", self.packs("migrations/001_add.sql"))
 
 
+class ContentRouting(unittest.TestCase):
+    def packs(self, path, text):
+        return [n for n, _ in plan._match_packs([path], {path: [(1, text)]}, False)]
+
+    def test_a_query_in_code_loads_the_sql_pack(self):
+        for path, text in (("app.py", 'cur.execute(q)'), ("views.py", "for b in Book.objects.all():"), ("a.ts", 'const q = "SELECT a FROM t"')):
+            self.assertIn("sql", self.packs(path, text), text)
+        for text in ("x = select(a, from_=b)", "self.objects.append(x)", "tree.query(point)", "from git.objects.base import Object"):
+            self.assertNotIn("sql", self.packs("app.py", text), text)
+        self.assertIn("sql", self.packs("a.js", "const r = await pool.query(q)"))
+
+    def test_truncate_in_sql_loads_data_migrations(self):
+        self.assertIn("data-migrations", self.packs("clean.sql", "TRUNCATE TABLE t;"))
+
+
 class TestQualityPack(unittest.TestCase):
     def packs(self, *paths):
         return [n for n, _ in plan._match_packs(list(paths), {}, False)]
@@ -173,8 +188,8 @@ class TestQualityPack(unittest.TestCase):
         self.assertNotIn("- Property-based or fuzz tests,", dnf)
 
     def test_pack_cap_drops_the_pack_matching_fewest_files_not_a_named_one(self):
-        files = ["a.py", "b.py", "tests/test_a.py"]
-        self.assertEqual([n for n, _ in plan._match_packs(files, {}, False)][:2], ["python", "test-quality"])
+        files = ["a.py", "q.sql", "r.sql"]  # the reverse of the PACKS order
+        self.assertEqual([n for n, _ in plan._match_packs(files, {}, False)], ["sql", "python"])
         text = " ".join(read(os.path.join(REFS, "lanes.md")).split())
         self.assertIn("most files first", text)
 

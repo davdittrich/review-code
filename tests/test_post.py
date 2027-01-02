@@ -315,7 +315,7 @@ class GitHubTracer(Base):
         self.assertIn("== inline 1/1: src/calc.py:20 (RIGHT) ==", out)
         self.assertIn("== not posted ==", out)
         self.assertEqual(post.MARK_RE.findall(payload["body"]), [self.ids[2]])
-        self.assertIn("**Location:** src/calc.py:2 (outside the diff)", payload["body"])
+        self.assertIn("**Location:** src/calc.py:2 (not inline)", payload["body"])
         self.assertIn("Areas inspected: src/calc.py\n", payload["body"])  # CTX-02, shown in the preview with the rest of the body
         self.assertEqual(out.splitlines()[-1], json.dumps(st, sort_keys=True))  # the status line is last
 
@@ -447,10 +447,10 @@ class Safety(Base):
 
     def test_payload_for_another_repository_refuses_even_with_a_recomputed_digest(self):
         self.confirmed()
-        for key, value in (("host", "evil.example"), ("repo", "x/y"), ("number", 8), ("head_sha", "a" * 40)):
+        _, original = self.payload()
+        for key, value in (("forge", "gitlab"), ("host", "evil.example"), ("repo", "x/y"), ("number", 8), ("head_sha", "a" * 40)):
             with self.subTest(key):
-                _, payload = self.payload()
-                payload[key] = value
+                payload = dict(original, **{key: value})
                 data = json.dumps(payload, sort_keys=True, indent=2).encode()
                 with open(self.payload_path(), "wb") as fh:
                     fh.write(data)
@@ -1229,7 +1229,7 @@ class OutsideTree(Base):
         rc, out, st = self.build()
         self.assertEqual((rc, st["status"]), (0, "ok"), out)
         body = self.payload()[1]["body"]
-        self.assertIn("**Location:** src/other.py:2 (outside the diff)", body)
+        self.assertIn("**Location:** src/other.py:2 (not inline)", body)
         self.assertIn("\n2: o2 = 2\n", body)
         self.assertNotIn("quoted without line numbers", body)
 
@@ -1447,6 +1447,7 @@ class InlineCap(Base):
         self.assertEqual((rc, st["inline"], st["in_body"]), (0, post.MAX_INLINE, 1), out)
         self.assertEqual(payload["in_body"], [ids[lines_[-1]]])
         self.assertEqual(len(payload["comments"]), 32)
+        self.assertIn("**Location:** src/calc.py:127 (not inline)", payload["body"])
 
 
 class Nits(Base):
@@ -1864,6 +1865,15 @@ class GitLabSafety(GitLabBase):
         self.refused(self.submit(digest), "post-partial", "published 1 of 3")
         self.assertEqual(self.fake.drafts, [])  # the drafts left of this payload are deleted
         self.assertEqual(len(self.fake.notes), 2)
+
+    def test_a_failed_cleanup_does_not_hide_a_partial_publish(self):
+        digest = self.confirmed()
+        self.publish_one_then_fail()
+        self.fake.fail_map["DELETE " + MR + "/draft_notes/"] = 500
+        rc, out = self.submit(digest)[:2]
+        self.assertIn("post-partial", str(out))
+        self.assertIn("published 1 of 3", str(out))
+        self.assertIn("drafts 101,102", str(out))
 
     def test_a_publish_failure_with_no_note_listing_is_unknown(self):
         digest = self.confirmed()

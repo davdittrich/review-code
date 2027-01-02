@@ -18,7 +18,7 @@ SHA = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 _IDS = ID + r"(?:," + ID + r")*"
 FINDING = re.compile(r"<!-- review-code:finding (" + ID + r") v1 -->")
 REVIEW = re.compile(r"<!-- review-code:review v1 head=(" + SHA + r")(?: fixed=(" + _IDS + r"))?(?: outdated=(" + _IDS + r"))? -->")
-_LOCATION = re.compile(r"\*\*Location:\*\* (.+):[0-9]+ \(outside the diff\)")
+_LOCATION = re.compile(r"\*\*Location:\*\* (.+):[0-9]+ \((?:not inline|outside the diff)\)")  # the second label: reviews posted before 0.16
 # The only label lines the guard accepts for this feature (ids and counts, no repository text).
 _OPEN, _GONE = r"[0-9]+ (?:open|unknown)", r"[0-9]+ fixed \(%s(?:, %s)*\)" % (ID, ID)
 _OUT = r"[0-9]+ outdated \(%s(?: -> may be %s)?(?:, %s(?: -> may be %s)?)*\)" % ((ID,) * 4)

@@ -169,6 +169,18 @@ class Overrides(Fixture):
             with open(os.path.join(self.run_dir, "inputs", lane + ".md"), encoding="utf-8") as fh:
                 self.assertNotIn("Navigation preference: ", fh.read(), lane)
 
+    def test_a_spec_line_that_looks_like_the_hint_survives(self):
+        os.makedirs(os.path.join(self.repo, "docs"), exist_ok=True)
+        with open(os.path.join(self.repo, "docs", "spec.md"), "w") as fh:
+            fh.write("# Spec\nNavigation preference: the menu must open left.\n")
+        cli("ledger.py", ["build", "--run", self.run_dir, "--spec", "docs/spec.md"], self.repo, self.tmp)
+        for config, hints in (([("nav_hint", "a")], 1), ([("nav_hint", "b")], 1), ([], 0)):
+            self.run_plan(config, "--tier", "deep")
+            with open(os.path.join(self.run_dir, "inputs", "spec.md"), encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn("Navigation preference: the menu must open left.", text)
+            self.assertEqual(text.count("Navigation preference: "), 1 + hints)
+
     def test_nav_hint_cannot_rebuild_a_template_opener(self):  # review-code-97q
         self.run_plan([("nav_hint", "$${{x} y")])
         with open(os.path.join(self.run_dir, "inputs", "defects.md"), encoding="utf-8") as fh:
@@ -216,7 +228,7 @@ class Overrides(Fixture):
         for kv in bad:
             rc, out = self.run_plan([kv])
             self.assertEqual((rc, out["status"], out["reason"]), (1, "refuse", "bad-config"), kv)
-            self.assertNotIn(kv[1] or "\0", json.dumps(out), kv)
+            self.assertNotIn(kv[1] or "\0", json.dumps(out, ensure_ascii=False), kv)
             if kv[0] not in ("bogus", "max_shards", "max_verifier_calls"):  # unknown keys are never named
                 self.assertIn(kv[0], out["detail"])
         rc, out = self.plan("plan", "--run", self.run_dir, stdin="no equals sign\n")

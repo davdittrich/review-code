@@ -770,6 +770,14 @@ class Basis(tpost.Base):
         self.assertIn("**Pinned:** head %s, checkout difference 0 paths; lost capability: codegraph: callers and blast radius"
                       % head, body.split("\n"))
 
+    def test_every_lost_capability_can_be_posted(self):
+        out = self.plan()
+        with mock.patch.object(tpost, "cli", self.batched):
+            self.review(5)
+        rc, _, res = self.build()
+        self.assertEqual(rc, 0, res)
+        self.assertIn("; lost capability: ".join([""] + out["lost_capabilities"]), self.payload()[1]["body"])
+
     def test_both_tools_passed_lose_nothing(self):
         self.assertEqual(self.plan("codegraph", "lean-ctx")["lost_capabilities"], [])
 
