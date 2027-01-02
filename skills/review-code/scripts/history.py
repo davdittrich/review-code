@@ -90,7 +90,10 @@ def _hunk(span: List[int], rows: Dict[int, str], said: Dict[str, str], when: Dic
 
 
 def _run(args: List[str], repo: str) -> Tuple[bytes, bool]:
-    rc, out, _ = target._run(args, repo)
+    try:
+        rc, out, _ = target._run(args, repo)
+    except OSError:  # one -L per hunk: a repo-wide reformat can pass the system's argument limit (review-code-ad36)
+        return b"", False
     return out, rc == 0
 
 
