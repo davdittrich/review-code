@@ -609,7 +609,7 @@ def _dedupe_hidden(records: List[dict]) -> List[dict]:
     itself under review gives each span once."""
     key = lambda h, line: (h.get("path", h["file"]), line, h["kind"], h["length"])  # noqa: E731
     whole = {key(h, h["line"]): h for h in records if "path" not in h and "source" not in h}
-    place = lambda h: (h["file"], h["line"], h.get("end_line"), h["kind"])  # noqa: E731
+    place = lambda h: (h["file"], h["line"], h.get("end_line"), h["kind"], bool(h.get("kept")))  # noqa: E731
     seen, out = {place(h) for h in records if "path" not in h and "source" not in h}, []
     for h in records:
         if h.get("source") == "spec" and place(h) in seen:

@@ -2043,6 +2043,11 @@ class Trust(Base):
         self.assertEqual((out["hidden_text"], out["more"], out["ledger"]),
                          (kept[:ledger.CAP_FILES], {"hidden_text": 3}, os.path.join(self.run_dir, "ledger.json")))
 
+    def test_a_kept_twin_of_a_removed_span_stays(self):
+        gone = {"file": "docs/a.md", "line": 1, "end_line": 2, "kind": "comment", "length": 9}
+        kept = dict(gone, source="spec", kept=True)
+        self.assertEqual(ledger._dedupe_hidden([gone, kept]), [gone, kept])
+
     def test_routine_ranges_are_cut_in_the_context_only(self):
         recs = [{"file": "a.md", "line": n, "end_line": n, "kind": "comment", "length": 9} for n in range(ledger.CAP_FILES + 2)]
         out, more = ledger.hidden_lists({"hidden_text": recs})
