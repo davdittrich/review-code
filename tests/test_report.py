@@ -882,42 +882,11 @@ class MultiLane(Lanes):
         self.assertEqual(self.doc()["summary"], [{"lane": "defects", "text": "Adds mode flags."}])
         self.assertEqual(json.loads(self.rep("status")[1])["rejected_total"], 0)
 
-    def legacy_cut(self):
-        """A run from before gh#73: the second candidate was cut (capped_ids, no handoff, no verify call), plan.json held a cap."""
-        with open(os.path.join(self.run_dir, "plan.json"), "w") as fh:
-            json.dump({"caps": {"max_verifier_calls": 1}}, fh)
-        out = self.lane("defects", mc(5, severity="blocking", category="security"),
-                        dict(CAND, line=1, quote="def f(a):", severity="required"))  # line 1 is unchanged
-        kept, cut = out["ids"]
-        path = os.path.join(self.run_dir, "candidates.json")
-        with open(path, encoding="utf-8") as fh:
-            cand = json.load(fh)
-        cand["capped_ids"] = [cut]
-        cand["verify_calls"] = [dict(c, ids=[kept]) for c in cand["verify_calls"]]
-        os.remove(os.path.join(out["handoff"], cut + ".md"))
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(cand, fh)
-        return kept, cut
-
     def test_every_candidate_reaches_a_verifier_and_none_is_cut(self):  # gh#73
         out = self.lane("defects", mc(2, severity="suggestion"), mc(5, severity="blocking", category="security"), mc(8))
         self.assertEqual((len(out["ids"]), "capped" in out), (3, False))
         self.assertEqual(sorted(os.listdir(out["handoff"])), sorted(i + ".md" for i in out["ids"]))
-        with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
-            self.assertNotIn("capped_ids", json.load(fh))
         self.assertEqual({i["reason"] for i in self.doc()["unverifiable"]}, {"no-verdict"})
-
-    def test_a_pre_gh73_cut_id_still_renders_verifier_cap_and_never_reaches_a_verifier(self):
-        kept, cut = self.legacy_cut()
-        self.assertEqual(json.loads(self.rep("status")[1])["ids"], [kept])
-        d = self.doc()
-        self.assertEqual(sorted((i["line"], i["reason"]) for i in d["unverifiable"]), [(1, "verifier-cap"), (5, "no-verdict")])
-        self.assertEqual(d["dropped"]["do_not_flag"], 0)  # the cut one on an unchanged line is shown, not dropped as pre-existing
-        cite = [dict(CITE, line=5, quote=MQ[5])]
-        v = self.verdicts({"id": kept, "verdict": "confirmed", "evidence": cite, "reason": "r"},
-                          {"id": cut, "verdict": "confirmed", "evidence": cite, "reason": "r"})
-        self.assertEqual(v["confirmed"], [kept])  # a cut candidate never reached a verifier, so a verdict for it is noise
-        self.assertEqual([(i["id"], i["reason"]) for i in self.doc()["unverifiable"]], [(cut, "verifier-cap")])
 
     def test_a_stale_cap_in_plan_json_is_ignored_and_a_non_object_plan_refuses(self):
         for caps in ({"max_verifier_calls": 0}, {"max_verifier_calls": "3"}, {}):
@@ -2305,7 +2274,6 @@ class Serial(Lanes):
         write_plan(self.run_dir, mode="serial")
         out = self.lane("defects", mc(2), mc(5, severity="blocking", category="security"))
         self.assertEqual(len(out["ids"]), 2)
-        self.assertNotIn("verifier-cap", [i["reason"] for i in self.doc()["unverifiable"]])
 
     def test_unrecognised_mode_and_malformed_fields_default(self):
         write_plan(self.run_dir, mode="SERIAL", lost_guarantees="x", tier=3)
@@ -2345,7 +2313,7 @@ class Shards(Lanes):
             fh.write("def f(a):\n    return a\n")  # shard 2's copy lacks the flagged lines; cites read the pinned tree (gh#50)
         write_plan(self.run_dir, shards=[{"id": 1, "run": "shards/1", "files": ["src/calc.py", "src/only.py"], "risk": 3},
                                          {"id": 2, "run": "shards/2", "files": ["src/calc.py"], "risk": 1}],
-                   skipped=[{"what": "shard 3", "why": "over the shard cap", "files": 7}, {"what": "pack x", "why": "cap"}])
+                   skipped=[{"what": "pack x", "why": "cap"}])
 
     def shard(self, n, *objs, lane="defects", rc=0):
         r, out = self.rep("ingest", lines(*objs), extra=["--lane", lane, "--shard", str(n)])
@@ -2414,38 +2382,13 @@ class Shards(Lanes):
         out = self.shard(2, mc(3))
         self.assertEqual((len(out["ids"]), out["merged"]), (1, 1))
 
-    def test_a_legacy_plan_with_a_shard_skip_still_renders(self):  # gh#71: run dirs written before the cap went away
+    def test_the_report_names_the_reviewed_shards(self):
         self.shard(1, mc(3), {"inspected": ["src/only.py", "gone.py"]})
         d = self.doc()
         self.assertEqual(d["shards"], {"reviewed": [1], "files": {"1": 2}})
-        self.assertEqual([x for x in d["skipped"] if x["what"] == "shard 3"], [{"what": "shard 3", "why": "over the shard cap", "files": 7}])
         self.assertEqual(d["inspected"]["areas"], ["src/only.py"])
         rc, text = self.rep("render")
         self.assertIn("shards reviewed: 1 (2 files)", text)
-        self.assertIn("shard skipped: shard 3 (over the shard cap) 7 files", text)
-        self.assertIn("shard 3", self.doc()["not_run"])  # the closed word post.py's guard and prior.py still accept
-
-    def test_a_run_with_a_skipped_shard_never_reports_the_all_clear(self):  # review-code-5jeu
-        self.shard(1, {"inspected": ["src/calc.py", "src/only.py"]})
-        self.shard(2, {"inspected": ["src/calc.py", "src/only.py"]})
-        self.assertEqual(set(self.doc()["lanes"].values()), {"complete"})  # so only the skipped shard can block the all-clear
-        self.assertEqual(self.doc()["verdict"], "Needs discussion")
-        rc, text = self.rep("render")
-        self.assertIn("shard skipped: shard 3", text)
-        self.assertRegex(text, r"\nDefects\nBlocking\n")  # the Defects section keeps its sections: a shard is not the lane
-
-    def test_defects_skipped_names_a_lane_left_out_and_a_shard_left_out(self):
-        self.assertTrue(report._defects_skipped([{"what": "defects", "why": "tier lean"}]))
-        self.assertTrue(report._defects_skipped([{"what": "shard 2", "why": "shard cap: 3 files", "files": 3}]))
-        self.assertFalse(report._defects_skipped([{"what": "pack x", "why": "cap"}]))
-
-    def test_one_predicate_decides_what_is_a_shard_skip(self):  # review-code-fj19.6: 'shards' is no legacy shard skip for either user
-        item = {"what": "shards", "why": "x"}
-        self.assertFalse(report._defects_skipped([item]))
-        write_plan(self.run_dir, shards=[{"id": 1, "run": "shards/1", "files": ["src/calc.py"], "risk": 1}], skipped=[item])
-        self.shard(1, {"inspected": ["src/calc.py"]})
-        rc, text = self.rep("render")
-        self.assertNotIn("shard skipped", text)
 
     def plan_calls(self, *keys):
         write_plan(self.run_dir, shards=[{"id": n, "run": "shards/%d" % n, "files": ["src/calc.py"], "risk": 1} for n in (1, 2)],
@@ -4157,9 +4100,8 @@ class NotRunSkips(unittest.TestCase):
         self.assertEqual(self.nr([{"what": "spec", "why": "no spec"},
                                   {"what": "sota", "why": "no dependency or import names in the change"}]), [])
 
-    def test_tier_lean_and_shard_cap_skips_stay(self):
-        self.assertEqual(self.nr([{"what": "defects", "why": "tier lean"}, {"what": "spec", "why": "tier lean"},
-                                  {"what": "shard 2", "why": "shard cap: 9 files"}]), ["defects", "shard 2", "spec"])
+    def test_tier_lean_skips_stay(self):
+        self.assertEqual(self.nr([{"what": "defects", "why": "tier lean"}, {"what": "spec", "why": "tier lean"}]), ["defects", "spec"])
         self.assertEqual(self.nr([{"what": "spec", "why": "tier lean"}, {"what": "spec", "why": "no spec"}]), ["spec"])  # --lean without a spec
 
 

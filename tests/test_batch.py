@@ -83,11 +83,6 @@ class Batches(BigRun):
             calls = self.calls()
             self.assertEqual(sum(len(c["ids"]) for c in calls), len(out["ids"]), tier)
             self.assertEqual(max(len(c["ids"]) for c in calls), 5)
-            with open(os.path.join(self.run_dir, "candidates.json"), encoding="utf-8") as fh:
-                self.assertNotIn("capped_ids", json.load(fh))
-            self.rep("render", extra=["--format", "json"])  # above the print limit for the large tiers: read the file
-            with open(os.path.join(self.run_dir, "report.json"), encoding="utf-8") as fh:
-                self.assertNotIn("verifier-cap", [i["reason"] for i in json.load(fh)["unverifiable"]], tier)
             self.rep("discard")
 
     def test_a_call_lists_one_paths_ids_together(self):
