@@ -103,7 +103,7 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
      list the readings.
    - `refuse` with `no-target`: ask once (AskUserQuestion) what to review.
    - Any other `skip` or `refuse`: state `reason` and `detail` and stop (`skip` is not an error: closed,
-     merged without a merge commit, draft or empty). User fixes: `checkout-not-synced`, sync the main checkout; `no-upstream-remote`, add an
+     merged without a merge commit, draft or empty). User fixes: `checkout-not-synced`, sync or use a detached worktree, both as `detail` says; `no-upstream-remote`, add an
      upstream remote; `remote-unreachable`, check access.
    - `ok`: state the `kind`, the pinned refs (`merge_base...head_sha` for diff kinds; `HEAD <sha>` plus
      "working tree" for staged, unstaged and worktree; `HEAD <sha>` for path and repo), the included
@@ -117,17 +117,15 @@ Follow the steps in order. Ask each question at most once per run. Edit files on
      commit the change, then run the review again" and stop before any lane runs.
    - The command fails because `python3` is missing, or prints `python-too-old`: say so and follow
      `references/lanes.md` Triage without python3.
-2. Ledger. Run `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py build --run <run>`, adding `--nit` to this and every later build call when step 1 removed it. State the `label` and
-   counts from its stdout. For `triage`, print "Triage only: no repository context found".
+2. Ledger. Run `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py build --run <run>`, adding `--nit` to this and every later build call when step 1 removed it. State the `label`, the
+   counts and, per issue, `comments_left_out` (comments not used as spec; `other K` is the K-th issue of another repository) from its stdout. For `triage`, print "Triage only: no repository context found".
    Rubrics: repeat `--rubric <path>`.
 3. Questions, before reading any run-dir file. When step 2's
    stdout has `asked` true, skip to step 4. When `--own` or `--external` was removed in step 1, run
    `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py trust set own --run <run>` without asking (`external` for `--external`), appending `--flag` so the answer is recorded as flag-supplied (`source` "flag" in later stdout), then go to Spec finder. Otherwise make one AskUserQuestion call holding the trust question ("Is this your own code,
    or an external or untrusted change?", options "My own code" and "External or untrusted code"); the
-   spec is never asked for: the build already took it from PR or MR text, closing issues, issues named as `owner/repo#N` or by GitHub or GitLab issue URL (fetched with `gh` or `glab`; other trackers are listed unfetched), bd tickets named in the
-   commit messages, decision records (every prose file under an `adr`, `adrs`, `decisions` or `architecture-decisions`
-   directory, each indexed in spec.md by path, title and size, never pasted) and spec files under `docs/`, `specs/` or `.scratch/` that match the branch or the reviewed
-   paths (every file there for a `repo` target). Run `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py trust set own --run <run>`
+   spec is never asked for: the build already collected it, decision records included
+   (each indexed in spec.md by path, title and size, never pasted). Run `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py trust set own --run <run>`
    only for an explicit "My own code" answer. For every other outcome (external, dismissed, empty, tool
    unavailable, headless run) run `... ledger.py trust set external --run <run>`. A spec path the user
    named in their words re-runs the build as `python3 ${CLAUDE_SKILL_DIR}/scripts/ledger.py build --run <run> --spec -` with the path as
