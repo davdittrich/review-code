@@ -1243,6 +1243,10 @@ class Spec(Base):
                   ("Say (`f.`) Then ``g.`` Then **`h.`** Then `i.`, `j. k` too.", "Say (`f.`)\nThen ``g.``\nThen **`h.`**\nThen `i.`, `j. k` too."),
                   ("1. ```json\n   a. b\n   ```", "1. ```json\n   a. b\n   ```"), ("```a``` x. Then y.", "```a``` x.\nThen y."),
                   ("```md\n```json\na. b\n```\nIt must log. Then stop.", "```md\n```json\na. b\n```\nIt must log.\nThen stop."),
+                  (r"Treat \` as text. Reject it. Treat \` as text.", "Treat \\` as text.\nReject it.\nTreat \\` as text."),
+                  (r"Use \\`a. b` or `c\` here. Then stop.", "Use \\\\`a. b` or `c\\` here.\nThen stop."),
+                  (r"Three \\\`a. Must b\`. Then stop.", "Three \\\\\\`a.\nMust b\\`.\nThen stop."),
+                  ("- > ```\n  > a. b\n  > ```\nIt must log. Then stop.", "- > ```\n  > a. b\n  > ```\nIt must log.\nThen stop."),
                   ("A ` tick. It must log.", "A ` tick.\nIt must log."),
                   ("```\na. b", "```\na. b")]  # last: an open fence runs to the end
         self.base({"README.md": "r\n", "s.md": "".join(text + "\n\n" for text, _ in cases)})

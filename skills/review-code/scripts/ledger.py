@@ -1183,13 +1183,13 @@ _BREAK = (r"(?:(?<!\b[^\W\d]\.[^\W\d])[.!?][\"')\]*_`”’»]*" + STOP_TAIL + r
           r"|[。！？][”’»」』]*" + STOP_TAIL + r"(?:<br[ \t]*/?>)?)[ \t]*(?=[^\s|])")
 _FENCE_END = r"[ \t>]*(?P=fence)[`~]*[ \t]*$"
 _TICK_END = r"(?<!`)(?P=tick)(?!`)"
-# group `keep` stays as written: a fenced block (an open one runs to the end), the number that opens a list item or heading, a
-# code span of one line (a span that ends in a stop leaves the stop to _BREAK; at most 8 backticks keep the search linear)
+# group `keep` stays as written: a fenced block (an open one runs to the end), the number that opens a list item or heading, an
+# escape, a code span of one line (a span that ends in a stop leaves the stop to _BREAK; at most 8 backticks keep the search linear)
 _SENTENCE = re.compile(
-    r"(?m)(?P<keep>^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*"
+    r"(?m)(?P<keep>^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t][ \t>]*)*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*"
     r"(?:\n(?!" + _FENCE_END + r")[^\n]*)*(?:\n" + _FENCE_END + r")?"
     r"|^[ \t]*(?:(?:#{1,6}|[-*+>])[ \t]+)?(?:[^\W\d_]{0,2}\d{1,3}|[^\W\d_]|[ivx]{2,4})[.)][ \t]+"
-    r"|(?<!`)(?P<tick>`{1,8})(?!`)[^\n]*?(?:(?=[.!?]" + _TICK_END + r")(?=" + _BREAK + r")|" + _TICK_END + r"))|" + _BREAK)
+    r"|\\[\\`]|(?<!`)(?P<tick>`{1,8})(?!`)[^\n]*?(?:(?=[.!?]" + _TICK_END + r")(?=" + _BREAK + r")|" + _TICK_END + r"))|" + _BREAK)
 
 
 def _sentences(text: str) -> str:
@@ -1467,9 +1467,8 @@ def _basis(tj: dict) -> str:
     root = "root: %s\n" % json.dumps(target.root_of(tj), ensure_ascii=False)
     if "difference" not in tj:
         return root
-    n = tj["difference_count"]
-    return root + "pinned_tree: %s\npinned_head: %s\ncheckout_difference: %s (%d path%s)\n" % (
-        tj["pinned_tree"], tj["pinned_head"] or "none (in-place target)", difference_path(tj), n, "" if n == 1 else "s")
+    return root + "pinned_tree: %s\npinned_head: %s\ncheckout_difference: %s\n" % (  # no count: a resume renews the file, not this text
+        tj["pinned_tree"], tj["pinned_head"] or "none (in-place target)", difference_path(tj))
 
 
 def context(run: str) -> dict:

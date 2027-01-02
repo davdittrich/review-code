@@ -2654,13 +2654,19 @@ class LostRecovery(Lanes):  # gh-14: a lost line counts as recovered only when t
 
     def test_a_second_finding_on_one_quote_left_out_of_the_retry_stays_lost(self):
         a, b = CAND, dict(CAND, title="status unchecked", trigger="a 500 passes")  # one path, category and quote: one id
-        bad = dict(b, severity="urgent")
+        bad, twin = dict(b, severity="urgent"), dict(b, trigger="a 404 passes")
         for first, retry, lost in (((a, bad), (a,), {"defects": 1}), ((a, bad), (dict(a, title="reworded"),), {"defects": 1}),
                                    ((a, bad), (a, b), None), ((dict(a, severity="urgent"), bad), (a,), {"defects": 1}),
                                    ((bad, b), (b,), None), ((dict(b, trigger=None), b), (b,), None),
                                    ((a, bad), (b,), None), ((dict(a, severity="urgent"), bad), (b,), {"defects": 1}),
                                    ((a, bad), (b, dict(a, title="reworded")), None), ((a, bad), (dict(b, title="corrected"), a), None),
-                                   ((a, dict(b, trigger=None)), (b,), None)):
+                                   ((a, dict(b, trigger=None)), (b,), None),
+                                   ((bad,), (a,), {"defects": 1}), ((dict(twin, trigger=None), bad), (twin, b), None),
+                                   ((dict(twin, trigger=None), bad), (b,), {"defects": 1}), ((dict(twin, trigger=None), bad), (twin,), {"defects": 1}),
+                                   ((twin, bad), (twin,), {"defects": 1}), ((dict(b, title=None, trigger=None),), (b,), None),
+                                   ((dict(a, title=None, trigger=None), dict(b, title=None, trigger=0)), (a,), {"defects": 1}),
+                                   ((twin, bad), (dict(twin, trigger="reworded"),), {"defects": 1}),
+                                   ((twin, bad), (dict(b, title="corrected"),), None), ((a, dict(b, title=None, trigger=None)), (a,), {"defects": 1})):
             with self.subTest(first=first, retry=retry):
                 self.rep("discard")
                 self.lane("defects", *first, self.INS)
