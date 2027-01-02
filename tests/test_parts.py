@@ -525,6 +525,11 @@ class Spec(Base):
         out = self.answer(self.call, [self.at["log"]], rest, more=[found, {"declined": [{"spec_line": self.at["close"], "why": "w"}]}])
         self.assertEqual((out["lanes"]["spec"], self.calls()), ("complete", []))
 
+    def test_a_heading_needs_an_answer(self):
+        title = self.input.split("\n").index("# Title") + 1
+        self.answer(self.call, [b for b in self.blocks if b[0] != title])
+        self.assertEqual(self.open_spans(), [[title] * 2])
+
     def test_spec_unread_input_is_incomplete(self):
         last = len(self.input.split("\n")) - 1
         out = self.answer(self.call, self.blocks, numbers=(1, self.at["close"] - 1))  # every block answered, and half of them never read

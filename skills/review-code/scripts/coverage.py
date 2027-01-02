@@ -210,13 +210,14 @@ def spans(rows, ranges):
 
 # a list item, a line with an identifier label (`R5:`, `**REQ-9.**`, `AC3)`, `1.`) or a table row
 _START = re.compile(r"\s*(?:[-*+]\s|[*(\[`]*(?:[A-Za-z]+ )?[\w.-]*[0-9][*_`]*[:.)\]])|.*\|")
-_STOP = re.compile(r"[.!?。！？][\"')\]*_`”’»]*\s*\Z")
+# after the stop: closing marks, footnote marks and closing or <br> tags, as where ledger.py ends a sentence
+_STOP = re.compile(r"[.!?。！？](?:[\"')\]*_`”’»]|\[\^?[0-9]+\]|</[A-Za-z][^<>]*>|<br\b[^<>]*>)*\s*\Z")
 _HEADING = re.compile(r"\s{0,3}#{1,6}(?:\s|\Z)")
 
 
 def blocks(run):
-    """A block ends at a blank line, a heading, a line that ends a sentence, or before the next list item, labelled line or table row.
-    Headings, rules and the decision record index need no answer."""
+    """A block ends at a blank line, a line that ends a sentence, or before the next list item, labelled line or table row. A heading is
+    a block of its own. Rules and the decision record index need no answer."""
     out, nonce, records, fresh = [], None, False, True
     for n, ln in enumerate(_lines(run, SPEC), 1):
         if nonce is None:
@@ -227,14 +228,15 @@ def blocks(run):
             nonce = None
         elif records:
             continue
-        elif not re.search(r"\w", ln) or _HEADING.match(ln) or ln == "(empty)":  # ledger.block writes (empty) for no text
+        elif not re.search(r"\w", ln) or ln == "(empty)":  # ledger.block writes (empty) for no text
             fresh = True
         else:
-            if fresh or _START.match(ln):
+            head = _HEADING.match(ln)
+            if fresh or head or _START.match(ln):
                 out.append([n, n])
             else:
                 out[-1][1] = n
-            fresh = bool(_STOP.search(ln))
+            fresh = bool(head or _STOP.search(ln))
     return out
 
 

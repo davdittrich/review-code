@@ -344,7 +344,7 @@ class Spec(Base):
 
     def test_blocks_are_the_texts_that_need_an_answer(self):
         self.put(SPEC_MD)
-        self.assertEqual(coverage.blocks(self.run_dir), [[11, 12], [13, 13], [14, 15]])
+        self.assertEqual(coverage.blocks(self.run_dir), [[9, 9], [11, 12], [13, 13], [14, 15]])  # line 9 is a heading
 
     def test_each_table_row_and_labelled_line_needs_an_answer(self):  # F3
         for text, want in (
@@ -352,13 +352,20 @@ class Spec(Base):
                 ("ID | Rule\n---|---\nR1 | one\nR2 | two", [[1, 1], [3, 3], [4, 4]]),
                 ("R5: must log\nREQ-9. must close\nAC3) must stop\n**FR-1.2:** must start\n[R7] must end\nRequirement 8: must\n  go on", [[n, n] for n in range(1, 6)] + [[6, 7]]),
                 ("It must log.\nIt must close\nthe file!\n\"Must it stop?\"\nYes", [[1, 1], [2, 3], [4, 4], [5, 5]]),
-                ("The loader (see R5: above) must\nreturn bytes, and version 2\nof the API stays", [[1, 3]])):
+                ("The loader (see R5: above) must\nreturn bytes, and version 2\nof the API stays", [[1, 3]]),
+                ("### R1: must write CSV\nIt must log.", [[1, 1], [2, 2]]),
+                ("It must log\n## Output\nas CSV", [[1, 1], [2, 2], [3, 3]]),
+                ("It must log.[1]\nIt must close.", [[1, 1], [2, 2]]),
+                ("It must log.[^1]\nIt must close.", [[1, 1], [2, 2]]),
+                ("<b>It must log.</b>\nIt must close.", [[1, 1], [2, 2]]),
+                ("It must log.<br>\nIt must close.", [[1, 1], [2, 2]]),
+                ('"It must log."[12]</em><br />\nIt must close.', [[1, 1], [2, 2]])):
             with self.subTest(text):
                 self.put("<<<UNTRUSTED-0a0b\n%s\n0a0b>>>\n" % text)
                 self.assertEqual([[a - 1, b - 1] for a, b in coverage.blocks(self.run_dir)], want)
 
     def test_a_long_line_splits_in_linear_time(self):
-        for part in ("_", "*", "a1_", "1-", ". ", ".)", "a", "| ", "1*"):
+        for part in ("_", "*", "a1_", "1-", ". ", ".)", "a", "| ", "1*", ".[", ".<", ".[1]", ".</a", ".<br "):
             self.put("<<<UNTRUSTED-0a0b\n%s\n0a0b>>>\n" % (part * 200000 + "x"))
             start = time.perf_counter()
             coverage.blocks(self.run_dir)
