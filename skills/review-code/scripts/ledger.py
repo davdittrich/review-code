@@ -120,12 +120,18 @@ def _blobs(repo: str, oids) -> Dict[str, bytes]:
 
 def _grep(repo: str, rev: Optional[str], patterns: List[str], names_only: bool = False,
           pathspec: Optional[str] = None) -> List[tuple]:
-    """git grep -w -F: [(path, line, text)] or, with names_only, [(path, 0)]. Exit 1 (no match) yields nothing."""
-    args = ["--literal-pathspecs", "grep", "-z", "-a", "--no-color", "--no-column", "-w", "-F", "-l" if names_only else "-n"]
-    for p in patterns:
-        args += ["-e", p]
-    raw = target.git_bytes(args + ([rev] if rev else []) + ["--"] + ([pathspec] if pathspec else []), repo,
-                           check=False)
+    """What `git grep -w -F` finds for any of `patterns`: [(path, line, text)] or, with names_only, [(path, 0)]. Exit 1
+    (no match) yields nothing. One extended regex: git is up to 100 times slower with one -e per pattern. It spells out
+    -w, which would reject "a.ts" in "a.tsx" and never try the shorter pattern "a" there."""
+    alt = "|".join(re.sub(r"[\\^$.|?*+()\[{]", r"\\\g<0>", q) for p in patterns for q in p.split("\n") if q)
+    if not alt:
+        return []
+    rx = "(^|[^A-Za-z0-9_])(%s)($|[^A-Za-z0-9_])" % alt
+    raw = target.git_bytes(["--literal-pathspecs", "grep", "-z", "-a", "--no-color", "--no-column", "-E",
+                            "-l" if names_only else "-n", "-f", "-"] + ([rev] if rev else []) + ["--"]
+                           + ([pathspec] if pathspec else []), repo,
+                           rx.encode("utf-8", "surrogateescape"),  # stdin: Linux limits one argument to 128 KB
+                           check=False, env={"LC_ALL": "C"})  # bytes: [^..] misses an invalid UTF-8 byte
     pre = len(rev) + 1 if rev and rev != INDEX else 0  # `--cached` prints bare paths, a rev prefixes "rev:"
     if names_only:
         return [(_dec(r[pre:]), 0) for r in raw.split(b"\0") if r]
@@ -315,17 +321,17 @@ def _noise(p: str) -> bool:
     return b in target._LOCKFILES or b.endswith(".lock") or bool(_HISTORY.match(b)) or bool(_SKIP_DIRS & set(d.split("/")))
 
 
-def _sibs_of(new: str, unchanged: set) -> Tuple[List[str], bool]:
+def _sibs_of(new: str, by_base: dict, by_dir: dict) -> Tuple[List[str], bool]:
     """(up to 3 sorted unchanged siblings, True for the directory rule): the same basename one directory over, else
-    the same directory and extension."""
+    the same directory and extension. by_base and by_dir: the unchanged paths by basename and by directory."""
     d, _, b = new.rpartition("/")
     grand = d.rpartition("/")[0]
-    over = sorted(p for p in unchanged if p.rpartition("/")[2] == b and p.rpartition("/")[0] not in ("", d)
+    over = sorted(p for p in by_base.get(b, ()) if p.rpartition("/")[0] not in ("", d)
                   and p.rpartition("/")[0].rpartition("/")[0] == grand) if d else []
     if over:
         return over[:3], True
     ext = os.path.splitext(b)[1]
-    return (sorted(p for p in unchanged if p.rpartition("/")[0] == d and p != new and os.path.splitext(p)[1] == ext)[:3]
+    return (sorted(p for p in by_dir.get(d, ()) if p != new and os.path.splitext(p)[1] == ext)[:3]
             if ext else []), False
 
 
@@ -404,19 +410,26 @@ def _siblings(repo: str, rev: Optional[str], mb_ls: dict, files: List[str], incl
     files that shared recent commits with a changed file (kind cochange). Hints for a lane, never evidence; bounded by
     SIB_* and, for the greps, a wall clock. git or grep trouble yields fewer hints, never an error."""
     inc, t0 = set(included), time.monotonic()
-    unchanged = {p for p in files if p in mb_ls and p not in inc and not _noise(p) and target.shown(p) == p}
+    by_base, by_dir = {}, {}  # the unchanged paths, indexed once for every new file
+    for p in files:
+        if p in mb_ls and p not in inc and not _noise(p) and target.shown(p) == p:
+            d, _, b = p.rpartition("/")
+            by_base.setdefault(b, []).append(p)
+            by_dir.setdefault(d, []).append(p)
     expired = lambda: time.monotonic() - t0 > SIB_WALL  # noqa: E731
     probes = []
     for p in sorted(inc):
         d = p.split("/")[0]
         if p in mb_ls or _is_test(p) or _is_fixture(p) or _noise(p) or d in ("docs", "doc"):
             continue
-        sibs, by_dir = _sibs_of(p, unchanged)
+        sibs, over = _sibs_of(p, by_base, by_dir)
         if sibs:
-            probes.append((p, sibs, by_dir))
+            probes.append((p, sibs, over))
+            if len(probes) > SIB_NEW:  # one more than is probed, so `capped` is known
+                break
     capped, entries = len(probes) > SIB_NEW, []
-    for p, sibs, by_dir in probes[:SIB_NEW]:
-        got = _gaps(repo, rev, p, sibs, by_dir, expired)
+    for p, sibs, over in probes[:SIB_NEW]:
+        got = _gaps(repo, rev, p, sibs, over, expired)
         if got is None:
             capped = True
             break
@@ -1143,9 +1156,12 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
 
     # bd tickets named `<repo-dir>-xyz` in the commit messages (a whole-file target reads the recent history instead)
     recent = target.git(["log", "-30", "--format=%B"], tj["repo"], check=False) if kind in WHOLE else ""
-    pre = re.escape(os.path.basename(tj["repo"]).lower())
-    refs = sorted({m for t in prose + [recent] for m in re.findall(r"\b(%s-[a-z0-9]{2,5})\b" % pre, t.lower())})[:CAP_ISSUES]
-    fetched = {r: t for r in refs for t in [_bd_show(tj["repo"], r)] if t is not None}
+    # the .beads folder is untracked, so a linked worktree has none: its main checkout's folder names the tickets
+    common = os.path.realpath(os.path.join(tj["repo"], target._rev_path("--git-common-dir", tj["repo"])))
+    home = os.path.dirname(common) if os.path.isdir(os.path.join(os.path.dirname(common), ".beads")) else tj["repo"]
+    pre = re.escape(os.path.basename(home).lower())
+    refs = sorted({m for t in prose + [recent] for m in re.findall(r"\b(%s-[a-z0-9]{2,5}(?:\.[0-9]+)*)\b" % pre, t.lower())})[:CAP_ISSUES]
+    fetched = {r: t for r in refs for t in [_bd_show(home, r)] if t is not None}
     tickets = {r: text for r, (text, _) in fetched.items()}
     hidden += [h for _, recs in fetched.values() for h in recs]
     sources += [{"kind": "ticket", "ref": r, "fetched": r in tickets} for r in refs]

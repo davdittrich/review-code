@@ -21,7 +21,6 @@ import re
 import secrets
 import shlex
 import shutil
-import signal
 import stat
 from typing import List, Optional, Tuple
 
@@ -158,7 +157,7 @@ def _live(repo: str, path) -> Optional[str]:
     if os.path.realpath(joined) != joined or not os.path.isfile(joined) or os.path.islink(joined):
         return None
     try:
-        listed = target.git_bytes(["ls-files", "-z", "--", norm], repo, check=False)
+        listed = target.git_bytes(["--literal-pathspecs", "ls-files", "-z", "--", norm], repo, check=False)
         return joined if listed == norm.encode("utf-8") + b"\0" else None
     except UnicodeError:
         return None
@@ -251,12 +250,14 @@ def _restore(path: str, data: bytes, mode: int) -> None:
 
 def _quarantine(run: str, key: str, repo: str, paths: List[str], move: bool) -> List[str]:
     """Keep bytes fix.py is about to overwrite or the fixer left behind: copy (move false) or move (move true)
-    each path into fix/quarantine/<key>/<relpath>, directories 0700. A repeat of one path gets .1, .2 ..."""
+    each path into fix/quarantine/<key>/<relpath>, directories 0700. A repeat of one path gets .1, .2 ... A directory in
+    a file's place always moves, whole: no restore can write there, and git does not list the ignored files in it."""
     top, out = os.path.realpath(repo), []
     for rel in paths:
         src, parts = os.path.join(top, rel), ["quarantine", key] + rel.split("/")
         isdir = os.path.isdir(src) and not os.path.islink(src)
-        if os.path.isabs(rel) or ".." in parts or not os.path.lexists(src) or isdir:
+        if os.path.isabs(rel) or ".." in parts or not os.path.lexists(src) or isdir and os.path.lexists(os.path.join(src, ".git")):
+            # a submodule or a nested repository is no file's replacement: it stays
             continue
         d = _fixdir(run)
         for part in parts[:-1]:
@@ -270,7 +271,7 @@ def _quarantine(run: str, key: str, repo: str, paths: List[str], move: bool) -> 
         while os.path.lexists(dst):
             n += 1
             dst = os.path.join(d, "%s.%d" % (parts[-1], n))
-        if move:
+        if move or isdir:
             shutil.move(src, dst)
         else:
             shutil.copy2(src, dst, follow_symlinks=False)
@@ -278,20 +279,32 @@ def _quarantine(run: str, key: str, repo: str, paths: List[str], move: bool) -> 
     return out
 
 
+def _under(p: str, paths: list) -> bool:
+    """p stands where a restore of one of paths writes: inside a directory in its place, or a file for a folder of it."""
+    return any(p.startswith(w + "/") or w.startswith(p + "/") for w in paths)
+
+
 def _undo(run: str, key: str, repo: str, writes: dict, head: List[str], idx: List[str], stray: List[str]) -> None:
     """The one restore path. Quarantine the current bytes first, then: writes {rel: (bytes, mode)} are put back,
-    idx lists paths whose index entry returns to HEAD, head lists tracked paths git restores from HEAD (index and
-    tree), stray lists new untracked paths that move into the quarantine."""
+    stray lists new untracked paths that move into the quarantine before any restore can overwrite them, idx lists paths
+    whose index entry returns to HEAD, head lists tracked paths git restores from HEAD (index and tree)."""
     top = os.path.realpath(repo)
     env = target.index_env(repo, _fixdir(run)) if idx or head else {}
     _quarantine(run, key, repo, list(writes) + head, False)
+    # a new path in a restore's way goes too, whatever the caller saw: the tests can replace the file or its folder
+    try:
+        changes = _changes(repo)
+    except target.Refuse:  # the tests broke git (its config, say): the saved bytes go back all the same
+        changes = []
+    stray = stray + [p for xy, p in changes if xy == "??" and p not in stray and _under(p, list(writes) + head)]
+    _quarantine(run, key, repo, stray, True)
     for rel, (data, mode) in writes.items():
         _restore(os.path.join(top, rel), data, mode)
     if idx:
-        target.git_bytes(["restore", "--source=HEAD", "--staged", "--"] + idx, repo, env=env)
+        target.git_bytes(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--"] + idx, repo, env=env)
     if head:
-        target.git_bytes(["restore", "--source=HEAD", "--staged", "--worktree", "--"] + head, repo, env=env)
-    _quarantine(run, key, repo, stray, True)
+        target.git_bytes(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"] + head,
+                         repo, env=env)
 
 
 def _names(paths: List[str]) -> str:
@@ -339,20 +352,35 @@ def _moved(tj: dict, st: dict) -> Optional[str]:
     return "refs-moved" if _refs(target.root_of(tj)) != st["refs"] else None
 
 
-def _kept(top: str, xy: str, p: str, a: dict) -> bool:
-    """An accepted file still holds exactly the bytes its fix was accepted with."""
-    try:
-        return xy == " M" and hashlib.sha256(_read(os.path.join(top, p))).hexdigest() == a["sha"]
-    except OSError:
-        return False
+def _mode(real: str) -> Optional[int]:
+    """Permission bits of a regular file reached without a symlink, else None."""
+    return stat.S_IMODE(os.stat(real).st_mode) if os.path.realpath(real) == real and os.path.isfile(real) else None
 
 
-def _post(run: str, top: str, p: str, a: dict) -> Tuple[bytes, int]:
-    try:
-        mode = stat.S_IMODE(os.stat(os.path.join(top, p)).st_mode)
-    except OSError:
-        mode = 0o644  # shortcut: a deleted accepted file loses its exec bit, upgrade by recording the mode
-    return _read(os.path.join(_fixdir(run), a["id"] + ".post")), mode
+def _mode_back(real: str, mode: int) -> None:
+    """A fix changes bytes, never the mode: an editor that replaces the file drops its exec bit."""
+    if _mode(real) not in (None, mode):
+        os.chmod(real, mode)
+
+
+def _drift(top: str, st: dict, changes: List[Tuple[str, str]], skip: str = "") -> Tuple[List[str], List[str], List[str]]:
+    """What breaks the run's one tree rule: HEAD, plus each accepted fix with its bytes and mode, plus the untracked files
+    test runs left. (accepted files that lost their fix, other tracked paths, new untracked paths); `skip` is the
+    file under judgement. Accepted files are checked from the record, since `git status` does not list one back at HEAD."""
+    def kept(p: str, a: dict) -> bool:
+        real = os.path.join(top, p)
+        m = _mode(real)  # compared as git does: the owner exec bit only
+        return all(xy == " M" for xy, q in changes if q == p) and m is not None and not (m ^ a["mode"]) & 0o100 and \
+            hashlib.sha256(_read(real)).hexdigest() == a["sha"]
+
+    lost = [p for p, a in st["accepted"].items() if p != skip and not kept(p, a)]
+    rest = [(xy, p) for xy, p in changes if p != skip and p not in st["accepted"]]
+    tracked = [p for xy, p in rest if xy != "??"]
+    return lost, tracked, [p for xy, p in rest if xy == "??" and p not in st["untracked"] and p not in tracked]
+
+
+def _post(run: str, a: dict) -> Tuple[bytes, int]:
+    return _read(os.path.join(_fixdir(run), a["id"] + ".post")), a["mode"]
 
 
 def _sweep(run: str, tj: dict, st: dict, key: str, entry: Optional[Tuple[str, bytes]] = None) -> Optional[str]:
@@ -365,29 +393,20 @@ def _sweep(run: str, tj: dict, st: dict, key: str, entry: Optional[Tuple[str, by
     moved = _moved(tj, st)
     if moved:
         return moved
-    writes, head, idx, side = {}, [], [], []
-    for xy, p in _changes(repo):
-        a = st["accepted"].get(p)
-        if xy == "??":
-            if p not in st["untracked"]:
-                st["untracked"].append(p)
-        elif entry and p == entry[0]:
-            if xy != " M":  # staged by the tests: the bytes are judged below, the index goes back now
-                idx.append(p)
-                side.append(p)
-        elif a is None or not _kept(top, xy, p, a):
-            side.append(p)
-            if a is None:
-                head.append(p)
-            else:
-                writes[p] = _post(run, top, p, a)
-                idx += [p] * (xy[0] not in " ?")
+    changes = _changes(repo)
+    lost, head, new = _drift(top, st, changes, entry[0] if entry else "")
+    # a path in a restore's way goes to the quarantine (_undo), so it is not a file the tests leave behind
+    st["untracked"] += [p for p in new if not _under(p, lost + head + ([entry[0]] if entry else []))]
+    # the entry staged by the tests: its bytes are judged below, its index goes back now
+    staged = sorted({p for xy, p in changes if xy[0] not in " ?" and (p in lost or entry and p == entry[0])})
+    side = lost + head + [p for p in staged if p not in lost]
     if side:
-        _undo(run, key, repo, writes, head, idx, [])
+        _undo(run, key, repo, {p: _post(run, st["accepted"][p]) for p in lost}, head, staged, [])
         st["side_effects"] += [x for x in side if x not in st["side_effects"]]
     if entry:
-        try:
-            now = _read(os.path.join(top, entry[0]))
+        real = os.path.join(top, entry[0])
+        try:  # through a symlinked folder the same bytes can still be read: that is not the file any more
+            now = None if _mode(real) is None else _read(real)
         except OSError:
             now = None
         if now != entry[1]:
@@ -494,6 +513,8 @@ def baseline(run: str, digest: str) -> dict:
         raise target.Refuse("digest-mismatch")
     ledger.trust_gate(run, json.loads(raw.decode("utf-8"))["command"])
     repo = target.root_of(tj)
+    if _changes(repo):  # an edit made since plan: the sweep after the tests would take it for theirs (review-code-x60z)
+        raise target.Refuse("dirty-tree")
     files = _git_files(repo)
     st = {"version": 1, "digest": digest, "refs": _refs(repo), "git_files": files, "done": {}, "accepted": {},
           "untracked": [], "in_flight": None, "halted": "baseline-interrupted", "side_effects": []}
@@ -501,9 +522,12 @@ def baseline(run: str, digest: str) -> dict:
     try:
         res = _tests(run, st)
         moved = _sweep(run, tj, st, "baseline")
-    except BaseException:
-        st["halted"] = "baseline-interrupted"  # no green baseline: begin must not hand out a fix
-        _save(run, st)
+    except BaseException:  # halted stays baseline-interrupted: begin must not hand out a fix
+        target.hold_stops()
+        try:
+            _sweep(run, tj, st, "baseline")
+        finally:
+            _save(run, st)
         raise
     reason = "baseline-red" if res["outcome"] != "pass" else moved  # None, head-moved or refs-moved
     st["halted"] = reason
@@ -537,12 +561,8 @@ def begin(run: str) -> dict:
         raise target.Refuse("head-moved")
     if _refs(repo) != st["refs"]:
         raise target.Refuse("refs-moved")
-    top = os.path.realpath(repo)
-    for xy, p in _changes(repo):  # only accepted fixes and files a test run left behind may differ from HEAD
-        a = st["accepted"].get(p)
-        kept = a is not None and _kept(top, xy, p, a)
-        if not kept and not (xy == "??" and p in st["untracked"]):
-            raise target.Refuse("tree-changed")
+    if any(_drift(os.path.realpath(repo), st, _changes(repo))):
+        raise target.Refuse("tree-changed")
     for e in json.loads(raw.decode("utf-8"))["entries"]:
         if e["id"] in st["done"]:
             continue
@@ -582,31 +602,24 @@ def _settle(run: str, tj: dict, st: dict, cur: dict, status: str):
     if moved:
         _undo(run, fid, repo, entry, [], [], [])
         return "reverted-violation", moved, None
-    writes, head, idx, stray, bad = {}, [], [], [], []
-    for xy, p in _changes(repo):
-        a = st["accepted"].get(p)
-        staged = xy[0] not in " ?"
-        if p == path:
-            if xy != " M":
-                bad.append(p)
-                writes[p] = entry[p]
-                idx += [p] * staged
-        elif a is not None:
-            if not _kept(top, xy, p, a):
-                bad.append(p)
-                writes[p] = _post(run, top, p, a)
-                idx += [p] * staged
-        elif xy == "??":
-            if p not in st["untracked"]:
-                bad.append(p)
-                stray.append(p)
-        else:
-            bad.append(p)
-            head.append(p)
+    _mode_back(real, cur["mode"])
+    changes = _changes(repo)
+    lost, head, stray = _drift(top, st, changes, path)
+    writes = {p: _post(run, st["accepted"][p]) for p in lost}
+    bad = lost + head + stray
+    if any(xy != " M" for xy, p in changes if p == path):  # staged, deleted or replaced, not only edited
+        bad.append(path)
+        writes[path] = entry[path]
+    idx = sorted({p for xy, p in changes if xy[0] not in " ?" and p in writes})
     try:
         now = _read(real)
     except OSError:
         now = None
+    # back at HEAD, or an edit git does not see; `git diff` compares content, older gits' `status` lists any other size
+    unseen = now != pre and path not in bad and not target.git_bytes(
+        ["--literal-pathspecs", "diff", "--name-only", "--no-ext-diff", "--", path], repo)
+    if unseen and path in st["accepted"]:  # back at HEAD: an earlier accepted fix of this file is gone
+        bad.append(path)
     if status == "declined" and now != pre and path not in bad:
         bad.append(path)
     if bad:
@@ -616,7 +629,9 @@ def _settle(run: str, tj: dict, st: dict, cur: dict, status: str):
         return "reverted-violation", _names(bad), None
     if status == "declined":
         return "declined", None, None
-    if now == pre:
+    if unseen:  # line endings under autocrlf, a skip-worktree file: nothing to test or keep
+        _undo(run, fid, repo, entry, [], [], [])
+    if now == pre or unseen:
         return "no-change", None, None
     n = _changed_lines(pre, now)
     if n > MAX_CHANGED:
@@ -627,13 +642,14 @@ def _settle(run: str, tj: dict, st: dict, cur: dict, status: str):
         _undo(run, fid, repo, entry, [], [], [])
         return "reverted-weakened", why, None
     res = _tests(run, st)
+    _mode_back(real, cur["mode"])
     broke = _sweep(run, tj, st, fid, (path, now))
     if broke:
         _undo(run, fid, repo, entry, [], [], [])
         return "reverted-violation", broke, res
     if res["outcome"] == "pass":
         target.write_atomic(os.path.join(fd, fid + ".post"), now)
-        st["accepted"][path] = {"id": fid, "sha": hashlib.sha256(now).hexdigest()}
+        st["accepted"][path] = {"id": fid, "sha": hashlib.sha256(now).hexdigest(), "mode": cur["mode"]}
         return "fixed", None, res
     _undo(run, fid, repo, entry, [], [], [])
     return ("reverted-timeout" if res["outcome"] == "timeout" else "reverted-tests"), None, res
@@ -669,14 +685,20 @@ def finish(run: str, seal: str, status: str, code: Optional[str] = None, line: O
         outcome = "tampered"  # decided on plain file reads: no git call, no restore of a possibly rewritten snapshot
     else:
         tj = target.load_target(run)  # read only after the seal held: the fixer could have rewritten it
+        accepted = dict(st["accepted"])
         try:
             outcome, detail, res = _settle(run, tj, st, cur, status)
         except BaseException as e:  # Ctrl-C, SIGTERM (as SystemExit), any error: the tree goes back, then re-raise
-            _undo(run, fid, target.root_of(tj), {cur["path"]: (_read(os.path.join(_fixdir(run), fid + ".pre")), cur["mode"])},
-                  [], [], [])
+            target.hold_stops()
+            st["accepted"] = accepted  # the sweep below must not bring back the fix that _undo takes out
             st["done"][fid] = {"outcome": "reverted-interrupt", "exit": None, "detail": type(e).__name__}
             st["in_flight"], st["halted"] = None, "reverted-interrupt"
-            _save(run, st)
+            try:
+                _undo(run, fid, target.root_of(tj),
+                      {cur["path"]: (_read(os.path.join(_fixdir(run), fid + ".pre")), cur["mode"])}, [], [], [])
+                _sweep(run, tj, st, fid)  # what the cut test run changed elsewhere
+            finally:
+                _save(run, st)
             raise
     st["done"][fid] = {"outcome": outcome, "exit": res["exit"] if res else None}
     if detail:
@@ -741,7 +763,7 @@ def report_(run: str) -> dict:
     quarantined = sorted(os.path.relpath(os.path.join(d, n), os.path.join(fd, "quarantine"))
                          for d, _, names in os.walk(os.path.join(fd, "quarantine")) for n in names)
     for title, items in (("restored after tests", st["side_effects"]),
-                         ("quarantined", quarantined[:50] + ["and %d more" % (len(quarantined) - 50)] *
+                         ("quarantined in " + os.path.abspath(os.path.join(fd, "quarantine")), quarantined[:50] + ["and %d more" % (len(quarantined) - 50)] *
                           (len(quarantined) > 50)),
                          ("untracked files left by tests", st["untracked"])):
         if items:
@@ -756,8 +778,7 @@ def report_(run: str) -> dict:
         text.append("no git command ran: a snapshot has no recorded outcome, so a fixer call did not finish "
                     "normally and may have changed .git/config; check .git/config and git status by hand")
     if not unsafe:
-        known = set(st["accepted"]) | set(st["untracked"]) | ({cur["path"]} if cur else set())
-        odd = [p for _, p in _changes(repo) if p not in known]
+        odd = sum(_drift(os.path.realpath(repo), st, _changes(repo)), [])
         if odd:
             text += ["== unexpected changes =="] + [_e(p) for p in odd]
     tails = [(i, d) for i, d in st["done"].items() if d.get("tail")]
@@ -777,15 +798,6 @@ def report_(run: str) -> dict:
             "reverted": sum(1 for o in outs if o in REVERTED), "declined": outs.count("declined"),
             "halted": 1 if st["halted"] else 0, "verified": verified,
             "not_reached": counts.get("not-reached", 0)}
-
-
-def _term(signum, frame):
-    for name in ("SIGINT", "SIGTERM", "SIGHUP"):  # one-shot: a second signal must not abort the restore the first one starts
-        if getattr(signal, name, None):
-            signal.signal(getattr(signal, name), signal.SIG_IGN)
-    if signum == signal.SIGINT:
-        raise KeyboardInterrupt  # main() prints the halted line; the restore handlers run first
-    raise SystemExit(143)  # unwinds through the restore handlers; the default action would skip them
 
 
 def main(argv: List[str], stdin: Optional[object] = None) -> int:
@@ -811,9 +823,7 @@ def main(argv: List[str], stdin: Optional[object] = None) -> int:
             raise target.Refuse("usage", USAGE)
         run = v["--run"]
         if sub in ("baseline", "finish"):
-            for name in ("SIGINT", "SIGTERM", "SIGHUP"):  # a hangup would otherwise skip the restore; Windows has no SIGHUP
-                if getattr(signal, name, None):
-                    signal.signal(getattr(signal, name), _term)
+            target.catch_stop()  # the restore handlers run before the exit
         if sub == "plan":
             text = (stdin or sys.stdin.buffer).read().decode("utf-8", "replace")
             out = plan(run, [w.rstrip("\r") for w in text.split("\n") if w.rstrip("\r")], fix_tests)

@@ -16,7 +16,6 @@ import re
 import shutil
 import signal
 import subprocess
-import threading
 from typing import List, Optional
 
 import ledger
@@ -47,7 +46,16 @@ def _kill(p) -> None:
     p.stdout.close()
 
 
-def _execute(cmd: List[str], cwd: str, env: dict, fid: Optional[str], timeout: Optional[float] = None) -> dict:
+def _says(text: str, mark: str, echoes: List[str]) -> bool:
+    """Whether the run printed `mark` itself: a traceback echoes the test's own source lines and path; drop those first.
+    shortcut: a message that equals a whole source line is dropped too, upgrade with a parser per test runner."""
+    for e in sorted(echoes, key=len, reverse=True):  # longer first: a short echo can sit inside a longer one
+        text = text.replace(e, "")
+    return mark in text
+
+
+def _execute(cmd: List[str], cwd: str, env: dict, fid: Optional[str], timeout: Optional[float] = None,
+             echoes: List[str] = ()) -> dict:
     """Run cmd in its own session; on timeout or any BaseException kill the whole group. tail: last 2000 characters."""
     try:
         p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -65,7 +73,7 @@ def _execute(cmd: List[str], cwd: str, env: dict, fid: Optional[str], timeout: O
     finally:
         target._NO_FILTERS.clear()  # the command may have defined a filter: the next git call reads the config afresh
     text = out.decode("utf-8", "replace")
-    hit = p.returncode == 0 if fid is None else p.returncode != 0 and SENTINEL + fid in text  # fid None: base mode, exit 0 is the claim
+    hit = p.returncode == 0 if fid is None else p.returncode != 0 and _says(text, SENTINEL + fid, echoes)  # fid None: base mode, exit 0 is the claim
     outcome = "reproduced" if hit else "not-reproduced"
     return {"outcome": outcome, "exit": p.returncode, "tail": text[-2000:]}
 
@@ -89,10 +97,10 @@ def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: 
         raise target.Refuse("no-merge-base")
     wt, home, tmp = (os.path.join(run_dir, p + fid) for p in ("wt-", "repro-home-", "repro-tmp-"))
     wth = os.path.join(run_dir, "wt-head-" + fid)  # base mode only: where the head's copy of the test is read
-    # review-code-6f3w/vb7w: _term raises SystemExit; a signal inside setup-to-cleanup would leak wt-<id>. Block both from
+    # review-code-6f3w/vb7w: target.stop raises SystemExit; a signal inside setup-to-cleanup would leak wt-<id>. Block them from
     # here: they are delivered only around _execute, and the cleanup below runs masked. Git children started during
     # setup inherit the blocked mask (harmless).
-    sigs = {getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if getattr(signal, n, None)}
+    sigs = set(target.STOPS)
     prev = signal.pthread_sigmask(signal.SIG_BLOCK, sigs) if hasattr(signal, "pthread_sigmask") else None
     try:
         target.git_bytes(["worktree", "add", "--detach", wth if base else wt, head], repo)
@@ -120,12 +128,18 @@ def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: 
             fh.write(source)
         os.mkdir(home, 0o700)
         os.mkdir(tmp, 0o700)
+        mark = SENTINEL + fid
+        code = [ln.strip() for ln in source.decode("utf-8", "replace").split("\n") if mark in ln]
+        # a line that starts with the mark is text of a here-document or a multi-line string: printing it is the message
+        echoes = [ln for ln in code if not ln.startswith(mark)] + [os.path.basename(test)] * (mark in test)
+        stem = os.path.splitext(os.path.basename(test))[0]  # a runner names the module without its suffix
+        echoes += [stem] * (mark in stem and stem != mark)
         env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
         env.update(HOME=home, TMPDIR=tmp)
         try:  # unmask before the call: the test's child process inherits the mask
             if prev is not None:
                 signal.pthread_sigmask(signal.SIG_SETMASK, prev)
-            result = _execute(cmd, wt, env, None if base else fid)
+            result = _execute(cmd, wt, env, None if base else fid, echoes=echoes)
         finally:
             if prev is not None:
                 signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
@@ -153,15 +167,7 @@ def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: 
     return dict(result, status="ok", id=fid)
 
 
-def _term(signum, frame):
-    for name in ("SIGTERM", "SIGHUP"):  # one-shot: a second signal must not abort the cleanup the first one starts
-        if getattr(signal, name, None):
-            signal.signal(getattr(signal, name), signal.SIG_IGN)
-    raise SystemExit(143)  # unwinds through run()'s finally and _execute's group kill; the default action skips both
-
-
 def main(argv: List[str], stdin: Optional[object] = None) -> int:
-    names = [n for n in ("SIGTERM", "SIGHUP") if getattr(signal, n, None)]  # Windows has no SIGHUP
     old = {}
     try:
         if argv[:1] != ["run"] or "--" not in argv:
@@ -171,20 +177,18 @@ def main(argv: List[str], stdin: Optional[object] = None) -> int:
         opts = [a for a in argv[1:i] if a != "--base"]
         if flag > 1 or len(opts) != 6 or opts[0::2] != ["--run", "--id", "--test"] or i == len(argv) - 1:
             raise target.Refuse("usage", USAGE)
-        if threading.current_thread() is threading.main_thread():  # signal.signal raises elsewhere
-            for n in names:
-                old[n] = signal.signal(getattr(signal, n), _term)
+        old = target.catch_stop()
         out = run(opts[1], opts[3], opts[5], argv[i + 1:], b"" if flag else (stdin or sys.stdin.buffer).read(), bool(flag))
         rc = 0
     except target.Refuse as r:
         out, rc = {"status": "refuse", "reason": r.reason}, 1
-    except SystemExit:  # _term: cleanup has run; the skill reads stdout, so say why there is no result
+    except (KeyboardInterrupt, SystemExit):  # target.stop: cleanup has run; the skill reads stdout, so say why there is no result
         out, rc = {"status": "refuse", "reason": "interrupted"}, 143
     except (OSError, KeyError, ValueError, TypeError) as e:
         out, rc = {"status": "refuse", "reason": "internal-error", "detail": type(e).__name__}, 1
     finally:
-        for n, h in old.items():
-            signal.signal(getattr(signal, n), h)
+        for s, h in old.items():
+            signal.signal(s, h)
     print(json.dumps({k: v for k, v in out.items() if k in ("status", "reason", "detail", "id", "outcome", "exit")},
                      sort_keys=True))
     return rc

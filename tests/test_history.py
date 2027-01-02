@@ -177,6 +177,24 @@ class Failed(Repo):
             self.assertEqual(json.load(fh)["capped"]["history"], {"unread": 1, "log_failed": True})
 
 
+class TooLong(Repo):
+    def test_a_git_call_past_the_argument_limit_is_recorded(self):
+        self.edit({5: "w"}, "five")
+        self.feature({5: "z"})
+        self.build()
+        real = target._run
+
+        def big(args, cwd, stdin=None, env=None):
+            if args[0] in ("log", "blame") and any(a.startswith("-L") for a in args):
+                raise OSError(7, "Argument list too long")
+            return real(args, cwd, stdin, env)
+
+        with gitfix.isolated(self.tmp), mock.patch.object(target, "_run", big):
+            ledger.build(self.run_dir)
+        with open(os.path.join(self.run_dir, "ledger.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["capped"]["history"], {"unread": 1, "log_failed": True})
+
+
 class Renamed(Repo):
     def test_a_rename_that_also_edits_the_range_teaches_the_log_the_old_name(self):
         gitfix.commit(self.repo, {"src/other.py": text({})}, "other")

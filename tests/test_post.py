@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -245,6 +246,8 @@ class Base(unittest.TestCase):
     def call(self, *argv, cli=None):
         """post.main in-process with the fake forge behind _cli; cli=False leaves the real _cli in place."""
         buf = io.StringIO()
+        for s in target.STOPS:  # submit installs target.stop, and a cleanup ignores them
+            self.addCleanup(signal.signal, s, signal.getsignal(s))
         patch = contextlib.nullcontext() if cli is False else mock.patch.object(post, "_cli", cli or self.fake)
         with redirect_stdout(buf), patch:
             rc = post.main(list(argv))
@@ -337,6 +340,29 @@ class GitHubTracer(Base):
             rc, out, st = self.call(*argv)
             self.assertEqual((rc, st["status"], st["reason"], st["detail"]), (1, "refuse", "usage", post.USAGE), argv)
         self.assertEqual(self.fake.calls, [])
+
+
+def stop_at(fake, method, path, nth=1):
+    """One SIGTERM at the nth such forge call after the first write: the one the cleanup makes."""
+    inner, seen = fake.route, []
+
+    def route(m, p, q, b):
+        if (m, p) == (method, path) and fake.writes():
+            seen.append(1)
+        if len(seen) == nth and (m, p) == (method, path):
+            os.kill(os.getpid(), signal.SIGTERM)
+        return inner(m, p, q, b)
+    fake.route = route
+
+
+def stop_after_create(cls):
+    """One SIGTERM between the return of create and the next statement of submit."""
+    real = cls.create
+
+    def create(self, payload):
+        real(self, payload)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return mock.patch.object(cls, "create", create)
 
 
 class ClaimedCoverage(Base):
@@ -604,6 +630,30 @@ class Safety(Base):
         self.refused(self.build(), "pending-review-exists")  # no second review is stacked
         self.assertEqual(len(self.fake.pending()), 1)
 
+    def test_a_stop_during_cleanup_does_not_keep_the_review(self):  # review-code-4p44.6
+        digest = self.confirmed()
+        self.fake.moves_after = 1  # head-moved after the create
+        stop_at(self.fake, "GET", PR + "/reviews/100/comments", nth=2)  # verify lists them first
+        self.refused(self.submit(digest), "head-moved")
+        self.assertEqual(self.fake.pending(), [])
+
+    def test_a_stop_right_after_the_create_deletes_the_review(self):
+        digest = self.confirmed()
+        with stop_after_create(post.GitHub):
+            rc, out, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
+        self.assertEqual((len(self.deletes()), self.fake.pending()), (1, []))
+
+    def test_a_text_without_a_marker_is_never_ours_before_a_create(self):  # the cleanup would delete the user's own draft
+        self.assertFalse(post._marked("the user's own draft", None))
+
+    def test_a_stop_during_the_lost_create_cleanup_does_not_keep_the_review(self):
+        digest = self.confirmed()
+        self.lose_create_answer(self.fake.fail(502))
+        stop_at(self.fake, "GET", PR + "/reviews")
+        self.submit(digest)
+        self.assertEqual(self.fake.pending(), [])
+
     def test_event_error_deletes_the_review(self):
         digest = self.confirmed()
         self.fake.fail_map["POST " + PR + "/reviews/100/events"] = 500
@@ -667,8 +717,8 @@ class Safety(Base):
     def test_interrupt_after_create_deletes_the_review(self):
         digest = self.confirmed()
         self.fake.stored_override = mock.Mock(side_effect=[KeyboardInterrupt, []])  # one Ctrl-C; cleanup then lists
-        with self.assertRaises(KeyboardInterrupt):
-            self.submit(digest)
+        rc, _, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
         self.assertEqual(self.fake.pending(), [])
 
     def test_a_branch_run_is_not_a_forge_target(self):
@@ -1553,8 +1603,12 @@ class FakeGitLab:
     def writes(self):
         return [c for c in self.calls if c[0] in ("POST", "PUT", "DELETE")]
 
-    def add_draft(self, note, author=42):
-        d = {"id": self.next_id, "note": note, "position": None, "author": {"id": author}}
+    def add_draft(self, note, position=None, commit_id=None):
+        """GitLab's documented draft note: one without a position still has a position object, with null places."""
+        d = {"id": self.next_id, "author_id": 42, "merge_request_id": 11, "resolve_discussion": False,
+             "discussion_id": None, "note": note, "commit_id": commit_id, "line_code": None,
+             "position": {**dict.fromkeys(("base_sha", "start_sha", "head_sha", "old_path", "new_path", "old_line",
+                                           "new_line", "line_range")), "position_type": "text", **(position or {})}}
         self.next_id += 1
         self.drafts.append(d)
         return d
@@ -1612,16 +1666,14 @@ class FakeGitLab:
             pos = dict(body["position"]) if body.get("position") else None
             if pos and self.drop_old_line:
                 pos.pop("old_line", None)
-            d = self.add_draft(body["note"])
-            d.update(position=pos, commit_id=body.get("commit_id"))
-            return self.ok(d)
+            return self.ok(self.add_draft(body["note"], pos, body.get("commit_id")))
         if (method, path) == ("POST", MR + "/draft_notes/bulk_publish"):
             assert body is None, body  # no note and no review state
             for d in self.drafts:
                 p = d["position"]
-                if p and (p["new_path"], p["new_line"]) in self.context and "old_line" not in p:
+                if (p["new_path"], p["new_line"]) in self.context and p["old_line"] is None:
                     return self.fail(500)  # GitLab accepts the draft and fails at publish
-            self.notes += [{"id": d["id"], "body": d["note"], "author": d["author"], "position": d["position"]}
+            self.notes += [{"id": d["id"], "body": d["note"], "author": {"id": d["author_id"]}, "position": d["position"]}
                            for d in self.drafts]
             self.drafts = []
             return 0, b"", b""
@@ -1729,6 +1781,88 @@ class GitLabSafety(GitLabBase):
         self.assertEqual(self.fake.writes(), [])
         self.assertEqual(self.fake.drafts, [d])
         self.assertFalse(os.path.exists(self.payload_path()))
+
+    def test_posting_md_gives_submit_a_timeout_that_outlasts_a_publish(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "review-code", "references", "posting.md")
+        with open(path, encoding="utf-8") as fh:
+            step = [ln for ln in fh.read().splitlines() if ln.startswith("3. Only on")][0]
+        self.assertIn("`timeout` of 600000", step)  # a Bash timeout stops submit mid-way; the cleanup then runs
+
+    def test_a_summary_draft_with_a_place_is_refused(self):
+        digest = self.confirmed()
+        inner = self.fake.route
+
+        def route(m, p, q, b):
+            got = inner(m, p, q, b)
+            if (m, p) == ("POST", MR + "/draft_notes") and self.fake.creates == 1:  # the summary draft
+                self.fake.drafts[-1]["position"]["new_path"] = "src/calc.py"  # a place: it may not pass as the summary
+            return got
+
+        self.fake.route = route
+        self.refused(self.submit(digest), "verify-failed")
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_sigterm_after_the_creates_withdraws_the_drafts(self):
+        def boom(*a):
+            raise RuntimeError("no handler")
+        old = {s: signal.signal(s, boom) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        for s, h in old.items():
+            self.addCleanup(signal.signal, s, h)
+        digest = self.confirmed()
+        inner, n = self.fake.route, []
+
+        def route(m, p, q, b):
+            if (m, p) == ("GET", MR + "/draft_notes") and self.fake.creates and not n:
+                n.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return inner(m, p, q, b)
+
+        self.fake.route = route
+        rc, out, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
+        self.assertEqual((self.fake.drafts, self.published()), ([], []))
+
+    def test_a_stop_during_the_verify_cleanup_deletes_every_draft(self):  # review-code-4p44.6
+        digest = self.confirmed()
+        inner, n, edited = self.fake.route, [], []
+
+        def route(m, p, q, b):
+            if (m, p) == ("GET", MR + "/draft_notes") and self.fake.creates and not edited:
+                edited.append(1)
+                self.fake.drafts[-1]["position"]["new_line"] += 1  # verify refuses
+            got = inner(m, p, q, b)
+            if m == "DELETE" and not n:
+                n.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return got
+
+        self.fake.route = route
+        self.refused(self.submit(digest), "verify-failed")
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_a_stop_right_after_the_create_deletes_every_draft(self):
+        digest = self.confirmed()
+        with stop_after_create(post.GitLab):
+            rc, out, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
+        self.assertGreater(self.fake.creates, 0)
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_a_stop_during_the_create_cleanup_deletes_every_draft(self):
+        digest = self.confirmed()
+        self.fake.fail_create_after = 2
+        inner, n = self.fake.route, []
+
+        def route(m, p, q, b):
+            got = inner(m, p, q, b)
+            if m == "DELETE" and not n:
+                n.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return got
+
+        self.fake.route = route
+        self.submit(digest)
+        self.assertEqual(self.fake.drafts, [])
 
     def test_a_draft_appearing_after_build_refuses_submit_before_any_write(self):
         digest = self.confirmed()
@@ -1849,7 +1983,7 @@ class GitLabSafety(GitLabBase):
             if (m, p) != ("POST", MR + "/draft_notes/bulk_publish"):
                 return real(m, p, q, b)
             d = self.fake.drafts.pop(0)  # GitLab published the summary draft, then failed on the next
-            self.fake.notes.append({"id": d["id"], "body": d["note"], "author": d["author"], "position": d["position"]})
+            self.fake.notes.append({"id": d["id"], "body": d["note"], "author": {"id": d["author_id"]}, "position": d["position"]})
             if also:
                 also()
             return self.fake.fail(500)

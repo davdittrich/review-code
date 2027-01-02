@@ -111,6 +111,26 @@ class Tracer(Base):
         self.assert_clean(run)
         self.assertFalse(os.path.exists(os.path.join(run, "repro", FID + ".json")))
 
+    def test_sigint_during_cleanup_still_removes_the_worktree(self):  # review-code-4p44.7
+        run = self.start()
+        real, hit = repro.target.git_bytes, []
+
+        def int_once(args, *a, **k):
+            if args[:2] == ["worktree", "remove"] and not hit:
+                hit.append(1)
+                os.kill(os.getpid(), signal.SIGINT)
+            return real(args, *a, **k)
+
+        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        out = io.StringIO()
+        with mock.patch.object(repro, "_execute", return_value={"outcome": "reproduced", "exit": 1}), \
+                mock.patch.object(repro.target, "git_bytes", side_effect=int_once), redirect_stdout(out):
+            rc = repro.main(["run", "--run", run, "--id", FID, "--test", "t.py", "--", "true"],
+                            stdin=io.BytesIO(PASS_SRC.encode("utf-8")))
+        self.assertEqual((rc, json.loads(out.getvalue())["reason"]), (143, "interrupted"))
+        self.assert_clean(run)
+
     def test_sigterm_before_the_mask_leaves_no_worktree(self):
         # review-code-vb7w: the mask used to start inside finally; a signal just before it aborted the cleanup
         run = self.start()
@@ -177,6 +197,44 @@ class Tracer(Base):
                 break
             self.assertLess(time.monotonic(), deadline, "the process group is still alive")
             time.sleep(0.05)
+
+
+class Echo(Base):
+    def case(self, want, src, test="t.py", cmd=None):
+        run = self.start()
+        _, out = self.repro(run, test, cmd or [sys.executable, test], src=src)
+        self.assertEqual(out.get("outcome"), want, (src, out))
+
+    def test_a_crash_that_echoes_the_marker_line_is_no_proof(self):
+        for s in ("import nosuch  # REPRO-%s\n", "x = nosuch('REPRO-%s')\n", "def f(:  # REPRO-%s\n"):
+            with self.subTest(s):
+                self.case("not-reproduced", s % FID)
+
+    def test_an_unrelated_crash_is_no_proof(self):
+        self.case("not-reproduced", "1 / 0\n")
+
+    def test_a_failure_that_says_the_marker_is_proof(self):
+        for s in ("assert 1 == 2, 'REPRO-%s'\n", "raise RuntimeError('REPRO-%s')\n",
+                  "raise RuntimeError('REPRO-%s: got 1')\n", "import sys\nprint('REPRO-%s')\nsys.exit(1)\n",
+                  "import sys\nsys.exit('REPRO-%s')\n",
+                  "import unittest\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertEqual(1, 2, 'REPRO-%s')\n"
+                  "unittest.main()\n"):
+            with self.subTest(s):
+                self.case("reproduced", s % FID)
+
+    def test_a_go_style_line_is_proof(self):
+        test = "REPRO-%s_test.go" % FID
+        src = "func TestRepro(t *testing.T) {\n\tt.Fatalf(\"REPRO-%s: got 1\")\n}\n" % FID
+        cmd = [sys.executable, "-c", "print('%s:4: REPRO-%s: got 1'); raise SystemExit(1)" % (test, FID)]
+        self.case("reproduced", src, test, cmd)
+
+    def test_a_module_name_without_its_suffix_is_no_proof(self):  # review-code-4p44.4
+        test = "test_REPRO-%s.py" % FID
+        cmd = [sys.executable, "-c", "print('ERROR: test_REPRO-%s'); raise SystemExit(1)" % FID]
+        self.case("not-reproduced", "import nosuch\n", test, cmd)
+
+    def test_a_marker_in_the_test_path_is_no_proof(self):
+        self.case("not-reproduced", "import nosuch\n# REPRO-%s\n" % FID, "REPRO-%s_test.py" % FID)
 
 
 class Rules(Base):

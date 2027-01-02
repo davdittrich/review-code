@@ -34,6 +34,12 @@ CAND = {"path": "src/calc.py", "line": 5, "severity": "required", "category": "b
 CITE = {"path": "src/calc.py", "line": 5, "quote": QUOTE}
 
 
+def keep_handlers(case):
+    """target.stop ignores every stop signal; put all of them back after the test."""
+    for s in target.STOPS:
+        case.addCleanup(signal.signal, s, signal.getsignal(s))
+
+
 class Base(gitfix.FeatureRepo):
     base_files, feat_files = BASE, {"src/calc.py": FEAT}
 
@@ -840,17 +846,14 @@ class Units(unittest.TestCase):
         self.assertLessEqual(fix.TIMEOUT + 60, int(ms) // 1000)  # 60 s for the group kill, restore and sweep
 
     def test_first_signal_ignores_the_rest(self):
-        names = [n for n in ("SIGTERM", "SIGHUP") if getattr(signal, n, None)]
-        old = {n: signal.getsignal(getattr(signal, n)) for n in names}
-        for n, h in old.items():
-            self.addCleanup(signal.signal, getattr(signal, n), h)
-        for n in names:
-            signal.signal(getattr(signal, n), fix._term)
+        keep_handlers(self)
+        for s in target.STOPS:
+            signal.signal(s, target.stop)
         with self.assertRaises(SystemExit) as cm:
-            fix._term(signal.SIGTERM, None)
+            target.stop(signal.SIGTERM, None)
         self.assertEqual(cm.exception.code, 143)
-        for n in names:  # a second signal during the restore must not unwind it
-            self.assertEqual(signal.getsignal(getattr(signal, n)), signal.SIG_IGN, n)
+        for s in target.STOPS:  # a second signal during the restore must not unwind it
+            self.assertEqual(signal.getsignal(s), signal.SIG_IGN, s)
 
     def test_py39_grammar(self):
         with open(os.path.join(SCRIPTS, "fix.py"), encoding="utf-8") as fh:
@@ -1423,6 +1426,273 @@ class Tamper(Scope):
 SECOND_CAND = two("src/second.py", 2, "return a / b", "return a * b")
 
 
+class UserEdits(Scope):
+    base_files = dict(BASE, **{"src/other.py": "def other():\n    return 'o'\n", "dir.txt": "tracked\n",
+                               "pkg/a.txt": "tracked\n"})
+
+    def test_an_edit_between_plan_and_baseline_is_refused_and_kept(self):
+        run, _ = self.ready()
+        d = self.plan(run)[2]["digest"]
+        self.edit("src/other.py", "'o'", "'mine'")
+        rc, _, j = self.baseline(run, d)
+        self.assertEqual((rc, j), (1, {"status": "refuse", "reason": "dirty-tree"}))
+        self.assertIn(b"'mine'", slurp(self.p("src/other.py")))
+        self.assertFalse(os.path.exists(os.path.join(run, "fix", "state.json")))
+        self.git("checkout", "--", "src/other.py")
+        self.assertEqual(self.baseline(run, d)[2]["status"], "ok")
+
+    def cut_baseline(self, during):
+        """A baseline whose test run does `during` and is then interrupted."""
+        run, _ = self.ready()
+        d = self.plan(run)[2]["digest"]
+
+        def cut(*a, **k):
+            during()
+            raise KeyboardInterrupt
+        with mock.patch.object(fix.repro, "_execute", side_effect=cut), gitfix.isolated(self.tmp):
+            with self.assertRaises(KeyboardInterrupt):
+                fix.baseline(run, d)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.state(run)["halted"], "baseline-interrupted")
+        return run
+
+    def test_a_cut_baseline_restores_what_its_tests_changed(self):
+        self.cut_baseline(lambda: self.edit("src/other.py", "'o'", "'test wrote this'"))
+
+    def replaced_by_a_directory(self):
+        os.unlink(self.p("dir.txt"))
+        os.mkdir(self.p("dir.txt"))
+        spit(self.p("dir.txt/inner"), b"mine")
+
+    def test_a_restore_over_a_new_directory_keeps_its_files_in_the_quarantine(self):
+        run = self.cut_baseline(self.replaced_by_a_directory)
+        self.assertEqual(slurp(self.quarantined(run, "baseline", "dir.txt/inner")), b"mine")
+        text = self.report(run)[1]
+        head = "== quarantined in %s ==\n" % os.path.join(run, "fix", "quarantine")
+        self.assertIn("baseline/dir.txt/inner", text.split(head)[1])
+        self.assertNotIn("untracked files left by tests", text)
+
+    def test_a_restore_over_a_new_file_keeps_it_in_the_quarantine(self):
+        def during():
+            shutil.rmtree(self.p("pkg"))
+            spit(self.p("pkg"), b"mine")
+        run = self.cut_baseline(during)
+        self.assertEqual(slurp(self.quarantined(run, "baseline", "pkg")), b"mine")
+
+    def test_a_cut_finish_restores_what_its_tests_changed_elsewhere(self):
+        run, fid, bg = self.started()
+        self.edit("src/calc.py", QUOTE, "return a + b")
+
+        def cut(*a, **k):
+            self.edit("src/other.py", "'o'", "'test wrote this'")
+            raise KeyboardInterrupt
+        with mock.patch.object(fix.repro, "_execute", side_effect=cut), gitfix.isolated(self.tmp):
+            with self.assertRaises(KeyboardInterrupt):
+                fix.finish(run, bg["seal"], "applied")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.state(run)["side_effects"], ["src/other.py"])
+
+    def test_an_interrupt_after_the_fix_was_accepted_takes_it_out_again(self):
+        run, fid, bg = self.started()
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        settle = fix._settle
+
+        def cut(*a):
+            self.assertEqual(settle(*a)[0], "fixed")
+            raise KeyboardInterrupt
+        with mock.patch.object(fix, "_settle", side_effect=cut), gitfix.isolated(self.tmp):
+            with self.assertRaises(KeyboardInterrupt):
+                fix.finish(run, bg["seal"], "applied")
+        self.assertEqual(slurp(self.p("src/calc.py")), FEAT.encode())
+        self.assertEqual(self.state(run)["accepted"], {})
+
+
+class LostFix(Scope):
+    base_files = dict(BASE)
+    feat_files = {"src/calc.py": FEAT, "src/second.py": "def div(a, b):\n    return a / b\n"}
+
+    def first(self, words=None):
+        run, fid, bg = self.started(CAND, SECOND_CAND, words=words)
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        self.assertEqual(self.finish(run, bg["seal"])[2]["outcome"], "fixed")
+        return run
+
+    def test_an_accepted_fix_the_user_reverted_stops_the_run(self):
+        run = self.first()
+        self.git("checkout", "--", "src/calc.py")
+        self.assertIn("== unexpected changes ==\nsrc/calc.py", self.report(run)[1])
+        self.assertEqual(self.begin(run)[2], {"status": "refuse", "reason": "tree-changed"})
+
+    def test_an_accepted_fix_the_tests_reverted_comes_back(self):
+        run = self.first(self.probe("open('src/calc.py','w').write(%r)" % FEAT))
+        bg = self.begin(run)[2]
+        self.edit("src/second.py", "a / b", "a * b")
+        self.arm()
+        self.finish(run, bg["seal"])
+        self.assertIn(b"return a + b", slurp(self.p("src/calc.py")))
+        self.assertEqual(self.state(run)["side_effects"], ["src/calc.py"])
+
+    def test_an_accepted_fix_the_tests_turned_into_a_directory_comes_back(self):
+        run = self.first(self.probe("os.unlink('src/calc.py'); os.makedirs('src/calc.py/sub'); "
+                                    "open('src/calc.py/sub/inner','w').write('mine')"))
+        bg = self.begin(run)[2]
+        self.edit("src/second.py", "a / b", "a * b")
+        self.arm()
+        self.assertEqual(self.finish(run, bg["seal"])[2]["outcome"], "fixed")
+        self.assertIn(b"return a + b", slurp(self.p("src/calc.py")))
+        self.assertEqual(slurp(self.quarantined(run, bg["id"], "src/calc.py/sub/inner")), b"mine")
+
+    def test_an_accepted_fix_the_fixer_reverted_is_a_violation(self):
+        run = self.first()
+        bg = self.begin(run)[2]
+        self.edit("src/second.py", "a / b", "a * b")
+        self.git("checkout", "--", "src/calc.py")
+        self.violation(run, bg)
+        self.assertIn(b"return a + b", slurp(self.p("src/calc.py")))
+
+    def test_a_second_fixer_that_puts_the_same_file_back_to_head_is_a_violation(self):
+        other = two("src/calc.py", 2, "return 1", "return 2", title="load is wrong", trigger="load() returns 1")
+        run, fid, bg = self.started(CAND, other)
+        edits = {5: (QUOTE, "return a + b"), 2: ("return 1", "return 2")}
+        self.edit("src/calc.py", *edits[bg["line"]])
+        self.assertEqual(self.finish(run, bg["seal"])[2]["outcome"], "fixed")
+        kept = slurp(self.p("src/calc.py"))
+        bg = self.begin(run)[2]
+        self.git("checkout", "--", "src/calc.py")
+        self.violation(run, bg)
+        self.assertEqual(slurp(self.p("src/calc.py")), kept)
+
+
+class TestsReplaceTheEntry(Scope):  # review-code-4p44.2: the entry's file is the only one under src/
+    base_files, feat_files = dict(BASE), {"src/calc.py": FEAT}
+
+    def replaced(self, body, moved):
+        run, fid, bg = self.started(words=self.probe(body))
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        self.arm()
+        self.violation(run, bg)
+        self.assertFalse(os.path.islink(self.p("src")))
+        self.assertEqual(slurp(self.p("src/calc.py")), FEAT.encode())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertTrue(os.path.lexists(self.quarantined(run, fid, moved)))
+        self.assertEqual(self.state(run)["untracked"], [])
+
+    def test_the_file_became_a_directory(self):
+        self.replaced("os.unlink('src/calc.py'); os.mkdir('src/calc.py'); open('src/calc.py/inner','w').write('mine')",
+                      "src/calc.py/inner")
+
+    def test_the_file_became_a_directory_with_an_ignored_file(self):
+        with open(self.p(".git/info/exclude"), "a") as fh:
+            fh.write("*.log\n")
+        self.replaced("os.unlink('src/calc.py'); os.mkdir('src/calc.py'); open('src/calc.py/a.log','w').write('mine')",
+                      "src/calc.py/a.log")
+
+    def test_a_folder_in_another_tracked_files_place_is_kept_whole(self):
+        with open(self.p(".git/info/exclude"), "a") as fh:
+            fh.write("*.log\n")
+        other = sorted(BASE)[0]
+        run, fid, bg = self.started(words=self.probe(
+            "os.unlink(%r); os.mkdir(%r); open(%r,'w').write('mine')" % (other, other, other + "/a.log")))
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        self.arm()
+        self.finish(run, bg["seal"])
+        self.assertTrue(os.path.isfile(self.p(other)))
+        self.assertTrue(os.path.isfile(self.quarantined(run, fid, other + "/a.log")))
+
+    def test_the_folder_became_a_file(self):
+        self.replaced("import shutil; shutil.rmtree('src'); open('src','w').write('mine')", "src")
+
+    def test_the_folder_became_a_symlink(self):
+        out = os.path.join(self.tmp, "elsewhere")
+        self.replaced("os.rename('src', %r); os.symlink(%r, 'src')" % (out, out), "src.1")
+
+
+class UnseenEdits(Scope):  # review-code-4p44.5: an edit git does not list is no violation
+    def unseen(self, change):
+        run, fid, bg = self.started()
+        change()
+        rc, _, f = self.finish(run, bg["seal"])
+        self.assertEqual((rc, f["status"], f["outcome"]), (0, "ok", "no-change"), f)
+        self.assertEqual(slurp(self.p("src/calc.py")), FEAT.encode())
+        self.assertEqual(self.begin(run)[2], {"status": "done"})
+
+    def test_line_endings_only_under_autocrlf(self):
+        self.git("config", "core.autocrlf", "true")
+        self.unseen(lambda: spit(self.p("src/calc.py"), FEAT.replace("\n", "\r\n").encode()))
+
+    def test_a_skip_worktree_file(self):
+        self.git("update-index", "--skip-worktree", "src/calc.py")
+        self.unseen(lambda: self.edit("src/calc.py", QUOTE, "return a + b"))
+
+
+class GlobNames(Scope):  # review-code-6dul: a file name with [ ] is a name, not a pattern
+    feat_files = {"src/calc.py": FEAT, "pages/d.tsx": "export const d = 1 - 1\n", "pages/[id].tsx": "export const i = 2 - 2\n"}
+
+    def test_restoring_one_keeps_the_fix_in_a_file_the_name_matches_as_a_glob(self):
+        d = two("pages/d.tsx", 1, "export const d = 1 - 1", "export const d = 1 + 1")
+        run, fid, bg = self.started(d, CAND, words=self.probe("open('pages/[id].tsx','w').write('tests wrote this')"))
+        self.assertEqual(bg["path"], "pages/d.tsx")
+        self.edit("pages/d.tsx", "1 - 1", "1 + 1")
+        self.assertEqual(self.finish(run, bg["seal"])[2]["outcome"], "fixed")
+        bg = self.begin(run)[2]
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        self.arm()
+        self.finish(run, bg["seal"])
+        self.assertEqual(slurp(self.p("pages/d.tsx")), b"export const d = 1 + 1\n")
+        self.assertEqual(slurp(self.p("pages/[id].tsx")), b"export const i = 2 - 2\n")
+
+    def test_the_index_restore_leaves_a_glob_match_staged(self):
+        run = self.started()[0]
+        for rel in ("pages/d.tsx", "pages/[id].tsx"):
+            spit(self.p(rel), b"staged\n")
+        self.git("add", "pages")
+        with gitfix.isolated(self.tmp):
+            fix._undo(run, "k", self.repo, {}, [], ["pages/[id].tsx"], [])
+        self.assertEqual(self.git("diff", "--cached", "--name-only").strip(), "pages/d.tsx")
+
+    def test_a_bracket_name_is_a_live_file(self):
+        bg = self.started(two("pages/[id].tsx", 1, "export const i = 2 - 2", "export const i = 2 + 2"))[2]
+        self.assertEqual(bg["path"], "pages/[id].tsx")
+
+
+@unittest.skipIf(os.name == "nt", "POSIX file modes")
+class FileMode(Scope):
+    def setUp(self):
+        super().setUp()
+        os.chmod(self.p("src/calc.py"), 0o755)
+        self.git("commit", "-qam", "x bit")
+
+    def replace(self, old, new):
+        t = slurp(self.p("src/calc.py")).replace(old, new)
+        os.unlink(self.p("src/calc.py"))
+        spit(self.p("src/calc.py"), t)
+        os.chmod(self.p("src/calc.py"), 0o644)
+
+    def test_a_replaced_file_with_equal_bytes_is_no_change(self):
+        run, fid, bg = self.started()
+        self.replace(b"", b"")
+        rc, _, f = self.finish(run, bg["seal"])
+        self.assertEqual((rc, f["outcome"]), (0, "no-change"), f)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertNotEqual(self.begin(run)[2].get("reason"), "tree-changed")
+
+    def test_a_replaced_file_keeps_its_exec_bit(self):
+        run, fid, bg = self.started()
+        self.replace(b"return a - b", b"return a + b")
+        rc, _, f = self.finish(run, bg["seal"])
+        self.assertEqual((rc, f["outcome"]), (0, "fixed"), f)
+        self.assertEqual(stat.S_IMODE(os.stat(self.p("src/calc.py")).st_mode) & 0o111, 0o111)
+        self.assertNotEqual(self.begin(run)[2].get("reason"), "tree-changed")
+
+    def test_a_mode_change_git_does_not_see_is_no_change(self):  # guard: no stricter than git
+        run, fid, bg = self.started()
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        self.assertEqual(self.finish(run, bg["seal"])[2]["outcome"], "fixed")
+        os.chmod(self.p("src/calc.py"), 0o700)
+        self.assertNotIn("== unexpected changes ==", self.report(run)[1])
+        self.assertNotEqual(self.begin(run)[2].get("reason"), "tree-changed")
+
+
 class TestRuns(Scope):
     def test_timeout(self):
         run, fid, bg = self.started(words=self.probe("time.sleep(30)"))
@@ -1458,6 +1728,41 @@ class TestRuns(Scope):
         self.assertEqual((st["done"][fid]["outcome"], st["halted"], st["in_flight"]),
                          ("reverted-interrupt", "reverted-interrupt", None))
         self.assertEqual(self.begin(run)[2], {"status": "refuse", "reason": "halted"})
+
+    def cut(self, error, during):
+        """finish whose test run raises `error`; `during` runs inside the cleanup, at its first git status."""
+        keep_handlers(self)
+        run, fid, bg = self.started()
+        self.edit("src/calc.py", QUOTE, "return a + b")
+        real, armed = fix._changes, []
+
+        def tests(*a, **k):
+            spit(self.p("src/other.py"), b"tests wrote this")
+            armed.append(1)
+            raise error
+
+        def changes(repo):
+            if armed:
+                armed.clear()
+                during()
+            return real(repo)
+
+        with mock.patch.object(fix.repro, "_execute", side_effect=tests), mock.patch.object(fix, "_changes", changes), \
+                gitfix.isolated(self.tmp):
+            target.catch_stop()
+            with self.assertRaises(BaseException):
+                fix.finish(run, bg["seal"], "applied")
+        self.assertEqual(slurp(self.p("src/calc.py")), FEAT.encode())
+        st = self.state(run)
+        self.assertEqual((st["done"][fid]["outcome"], st["halted"], st["in_flight"]),
+                         ("reverted-interrupt", "reverted-interrupt", None))
+
+    def test_a_failed_git_status_does_not_keep_the_edit(self):  # review-code-79e4
+        self.cut(KeyboardInterrupt(), lambda: spit(self.p(".git/config"), b"[broken"))
+
+    def test_a_stop_during_the_cleanup_of_an_error_does_not_cut_it_short(self):
+        self.cut(OSError("no memory"), lambda: os.kill(os.getpid(), signal.SIGTERM))
+        self.assertEqual(slurp(self.p("src/other.py")), OTHER.encode())
 
     def signalled(self, sig):
         started = os.path.join(self.tmp, "started")
@@ -1511,15 +1816,10 @@ class TestRuns(Scope):
         self.assertIn("status `halted`", row)
 
     def test_sigint_handler_is_one_shot(self):  # 02a.20: a second Ctrl-C must not cut the restore short
-        before = signal.getsignal(signal.SIGINT)
-        try:
-            with self.assertRaises(KeyboardInterrupt):
-                fix._term(signal.SIGINT, None)
-            self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
-        finally:
-            signal.signal(signal.SIGINT, before)
-            for name in ("SIGTERM", "SIGHUP"):
-                signal.signal(getattr(signal, name), signal.SIG_DFL)
+        keep_handlers(self)
+        with self.assertRaises(KeyboardInterrupt):
+            target.stop(signal.SIGINT, None)
+        self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
 
     def test_sighup_restores(self):
         self.signalled(signal.SIGHUP)
@@ -1800,8 +2100,8 @@ class Report(Scope):
         self.assertIn("HEAD and refs: unchanged", text)
         self.assertIn("nothing was committed, staged or pushed", text)
         self.assertIn("not checked", text)  # the new-import limit
-        self.assertIn("== quarantined ==", text)
-        self.assertIn("src/second.py", text.split("== quarantined ==")[1])
+        self.assertIn("== quarantined in ", text)
+        self.assertIn("src/second.py", text.split("== quarantined in ")[1])
 
     def test_halt_reason_is_named(self):
         run, _ = self.ready()

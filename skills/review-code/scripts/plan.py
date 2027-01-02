@@ -145,7 +145,7 @@ PACKS = (
      re.compile(r"\b(?:CREATE|ALTER|DROP)\b", re.I), ("*.sql",)),
     ("security-owasp", OWASP_PATHS, re.compile(
         r"\bsubprocess\b|\beval\(|\bexec\(|innerHTML|\bpickle\b|yaml\.load\b|os\.system\b"
-        r"|\b(?:select|insert\s+into|update|delete\s+from)\b[^\n]*(?:[\"']\s*(?:%|\+)|\.format\(|\{[^}]*\})", re.I), None),
+        r"|\b(?:select|insert\s+into|update|delete\s+from)\b[^\n]*(?:[\"']\s*(?:%|\+)|\.format\(|\{[^{}]*\})", re.I), None),
     ("concurrency", (), re.compile(
         r"\b(?:[Tt]hread\w*|asyncio|await|\w*Lock|[Mm]utex|goroutine|Promise\.all|multiprocessing)\b"), None),
     ("api-compat", ("__init__.py", "index.ts", "index.js", "openapi*", "*.proto", "NAMESPACE", "package.json"), None, None),

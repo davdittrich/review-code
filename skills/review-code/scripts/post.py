@@ -179,6 +179,7 @@ class GitHub:
     login = None  # the user existing() checked; a failed create deletes only a pending review of theirs
     ids = frozenset()  # the finding ids of the payload the last create sent
     prior_state = prior.read([], [], None)  # existing() replaces it with this PR's own earlier reviews
+    head = None  # the review head of that payload; its marker line names the review
     unknown = False  # the event's outcome could not be read: cleanup must leave the review alone
 
     def __init__(self, info: dict):
@@ -237,29 +238,27 @@ class GitHub:
 
     def create(self, payload: dict) -> int:
         self.ids = {c["id"] for c in payload["comments"]}  # cleanup deletes a review only when it holds nothing else
+        self.head = payload["head_sha"]
         body = {"commit_id": payload["head_sha"], "body": payload["body"],
                 "comments": [{k: c[k] for k in ("path", "line", "side", "body")} for c in payload["comments"]]}
         try:
             got = self._call("POST", self.pr + "/reviews", body)
-            rid = got.get("id") if isinstance(got, dict) else None
-            if not isinstance(rid, int) or isinstance(rid, bool):
-                raise Refuse("post-failed")
-        except BaseException as e:  # the forge may have stored the review although its answer was lost
-            self._orphan(payload["head_sha"])
-            if isinstance(e, Refuse) and e.reason == "gh-failed":
-                raise Refuse("post-failed", e.detail)
-            raise
+        except Refuse as r:
+            raise Refuse("post-failed", r.detail) if r.reason == "gh-failed" else r
+        rid = got.get("id") if isinstance(got, dict) else None
+        if not isinstance(rid, int) or isinstance(rid, bool):
+            raise Refuse("post-failed")
         return rid
 
-    def _orphan(self, head: str) -> None:
-        """Delete the pending review a failed create may still have made: PENDING, written by `me`, with this payload's
-        review marker as a whole line. existing() showed `me` had no pending review just before, and one the user starts
+    def _orphan(self) -> None:
+        """Delete the pending review of a create that gave no id (its answer was lost, a stop came): PENDING, written by
+        `me`, with this payload's review marker as a whole line. existing() showed `me` had no pending review just before, and one the user starts
         in the web UI meanwhile has no marker, so it is never touched."""
         try:
             found = [r["id"] for r in _pages("gh", self.i["host"], self.pr + "/reviews", self.i["run"])
                      if isinstance(r, dict) and r.get("state") == "PENDING" and (r.get("user") or {}).get("login") == self.login
                      and isinstance(r.get("id"), int) and isinstance(r.get("body"), str)
-                     and _marked(r["body"], head)]
+                     and _marked(r["body"], self.head)]
         except Refuse:
             raise Refuse("cleanup-failed", "pending review unknown")
         for rid in found:
@@ -312,12 +311,14 @@ class GitHub:
                 return  # it was submitted: the review is public
             raise Refuse("post-failed", r.detail) if r.reason == "gh-failed" else r
 
-    def cleanup(self, handle: int) -> None:
-        """Delete the pending review this run's own create made, only while every comment in it carries one of this
-        payload's markers as a whole line. A comment the user starts in the web UI joins their one pending review, and
+    def cleanup(self, handle: Optional[int]) -> None:
+        """Delete the pending review this run's own create made (None: create gave no id, so look for it), only while
+        every comment in it carries one of this payload's markers as a whole line. A comment the user starts in the web UI joins their one pending review, and
         the delete would take it too: then the review is kept (`review-kept`) for the user to submit or delete."""
         if self.unknown:
             return
+        if handle is None:
+            return self._orphan()
         try:
             stored = _pages("gh", self.i["host"], "%s/reviews/%d/comments" % (self.pr, handle), self.i["run"])
         except Refuse:
@@ -446,18 +447,14 @@ class GitLab:
         return did
 
     def create(self, payload: dict) -> int:
-        """Create the summary draft, then one draft per inline finding; a failure part way deletes the drafts made so far."""
+        """Create the summary draft, then one draft per inline finding; submit's cleanup deletes what a failure leaves."""
         self.marks = ({c["id"] for c in payload["comments"]}, payload["head_sha"])  # finding ids, review head
-        try:
-            first = self._draft({"note": payload["body"]})
-            for c in payload["comments"]:
-                pos = dict(payload["diff_refs"], position_type="text", old_path=c["old_path"], new_path=c["path"], new_line=c["line"])
-                if c["old_line"] is not None:  # an unchanged row needs both lines, or the publish call fails with HTTP 500
-                    pos["old_line"] = c["old_line"]
-                self._draft({"note": c["body"], "commit_id": payload["head_sha"], "position": pos})
-        except BaseException:
-            self.cleanup(None)
-            raise
+        first = self._draft({"note": payload["body"]})
+        for c in payload["comments"]:
+            pos = dict(payload["diff_refs"], position_type="text", old_path=c["old_path"], new_path=c["path"], new_line=c["line"])
+            if c["old_line"] is not None:  # an unchanged row needs both lines, or the publish call fails with HTTP 500
+                pos["old_line"] = c["old_line"]
+            self._draft({"note": c["body"], "commit_id": payload["head_sha"], "position": pos})
         return first
 
     def verify(self, payload: dict, handle: int) -> None:
@@ -472,7 +469,8 @@ class GitLab:
             if not isinstance(note, str):
                 raise Refuse("verify-failed")
             if _marked(note, review):
-                ok = not pos and "summary" not in seen
+                # GitLab answers a draft without a position with a position object whose places are null
+                ok = not any((pos or {}).get(k) for k in ("old_path", "new_path", "old_line", "new_line")) and "summary" not in seen
                 seen.add("summary")
             else:
                 found = MARK_RE.findall(note.replace("\r\n", "\n"))
@@ -529,9 +527,9 @@ class GitLab:
             raise Refuse("cleanup-failed", "drafts " + ",".join(str(i) for i in left))
 
 
-def _marked(text: str, head: str) -> bool:
-    """True when `text` holds a whole-line review marker for `head` (any carried lists)."""
-    return any(prior.mark_head(ln) == head for ln in text.replace("\r\n", "\n").split("\n"))
+def _marked(text: str, head: Optional[str]) -> bool:
+    """True when `text` holds a whole-line review marker for `head` (any carried lists); nothing is marked for None."""
+    return head is not None and any(prior.mark_head(ln) == head for ln in text.replace("\r\n", "\n").split("\n"))
 
 
 def _forge(info: dict):
@@ -842,13 +840,15 @@ def submit(run: str, digest: str) -> dict:
     if not payload["comments"] and not payload["in_body"] and \
             (marks[:1] or [None])[0] == (last["last_head"], last["fixed"], last["outdated"]):
         raise Refuse("already-posted")  # a body-only status review has no id to find: its marker is the record
-    handle = gh.create(payload)
+    handle = None
     try:
+        handle = gh.create(payload)
         gh.verify(payload, handle)
         _live(gh, info["head_sha"], payload.get("diff_refs"))  # check (d): before the event
         gh.recount(payload, handle)  # the last read: nothing joined the review since verify
         gh.finish(handle)
-    except BaseException:  # any failure, an interrupt too, withdraws the review this call created
+    except BaseException:  # any failure, an interrupt too, withdraws what create made, whether or not its id arrived
+        target.hold_stops()
         gh.cleanup(handle)  # names what it could not remove
         raise
     out = {"status": "ok", "posted": len(payload["comments"]), "in_body": len(payload["in_body"]), "review_id": handle}
@@ -864,6 +864,7 @@ def main(argv: List[str]) -> int:
         if argv[:2] == ["build", "--run"] and len(argv) == 3:
             out = build(argv[2])
         elif argv[:2] == ["submit", "--run"] and len(argv) == 5 and argv[3] == "--digest":
+            target.catch_stop()  # a stop runs the cleanup that withdraws the drafts or the pending review
             out = submit(argv[2], argv[4])
         else:
             raise Refuse("usage", USAGE)
@@ -874,6 +875,8 @@ def main(argv: List[str]) -> int:
             out["detail"] = r.detail
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as e:
         out, rc = {"status": "refuse", "reason": "internal-error", "detail": type(e).__name__}, 1
+    except (KeyboardInterrupt, SystemExit):  # target.stop: submit withdrew what it had created
+        out, rc = {"status": "refuse", "reason": "interrupted"}, 143
     target.emit(out, STDOUT_KEYS)
     return rc
 

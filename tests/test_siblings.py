@@ -50,6 +50,15 @@ class Sib(tl.Base):
         return self.read("inputs/standards.md")
 
 
+class SiblingCap(Sib):
+    def test_the_sibling_search_stops_one_file_past_the_cap(self):
+        new = {"skills/n%02d/SKILL.md" % i: "# n\n" for i in range(ledger.SIB_NEW + 20)}
+        real = ledger._sibs_of
+        with mock.patch.object(ledger, "_sibs_of", side_effect=real) as spy:
+            self.sib(BASE, new)
+        self.assertEqual(spy.call_count, ledger.SIB_NEW + 1)
+
+
 class Gaps(Sib):
     def test_a_new_skill_missing_from_the_registry_is_one_gap_with_its_line(self):
         out, led = self.sib(BASE, {"skills/x/SKILL.md": "# x\n"})
