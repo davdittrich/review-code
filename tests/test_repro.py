@@ -179,6 +179,39 @@ class Tracer(Base):
             time.sleep(0.05)
 
 
+class Echo(Base):
+    def case(self, want, src, test="t.py", cmd=None):
+        run = self.start()
+        _, out = self.repro(run, test, cmd or [sys.executable, test], src=src)
+        self.assertEqual(out.get("outcome"), want, (src, out))
+
+    def test_a_crash_that_echoes_the_marker_line_is_no_proof(self):
+        for s in ("import nosuch  # REPRO-%s\n", "x = nosuch('REPRO-%s')\n", "def f(:  # REPRO-%s\n"):
+            with self.subTest(s):
+                self.case("not-reproduced", s % FID)
+
+    def test_an_unrelated_crash_is_no_proof(self):
+        self.case("not-reproduced", "1 / 0\n")
+
+    def test_a_failure_that_says_the_marker_is_proof(self):
+        for s in ("assert 1 == 2, 'REPRO-%s'\n", "raise RuntimeError('REPRO-%s')\n",
+                  "raise RuntimeError('REPRO-%s: got 1')\n", "import sys\nprint('REPRO-%s')\nsys.exit(1)\n",
+                  "import sys\nsys.exit('REPRO-%s')\n",
+                  "import unittest\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertEqual(1, 2, 'REPRO-%s')\n"
+                  "unittest.main()\n"):
+            with self.subTest(s):
+                self.case("reproduced", s % FID)
+
+    def test_a_go_style_line_is_proof(self):
+        test = "REPRO-%s_test.go" % FID
+        src = "func TestRepro(t *testing.T) {\n\tt.Fatalf(\"REPRO-%s: got 1\")\n}\n" % FID
+        cmd = [sys.executable, "-c", "print('%s:4: REPRO-%s: got 1'); raise SystemExit(1)" % (test, FID)]
+        self.case("reproduced", src, test, cmd)
+
+    def test_a_marker_in_the_test_path_is_no_proof(self):
+        self.case("not-reproduced", "import nosuch\n# REPRO-%s\n" % FID, "REPRO-%s_test.py" % FID)
+
+
 class Rules(Base):
     def test_env_allowlist_and_home(self):
         run = self.start()
