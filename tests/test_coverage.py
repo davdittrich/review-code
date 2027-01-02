@@ -372,6 +372,16 @@ class Spec(Base):
             self.assertLess(time.perf_counter() - start, 2, part)
 
 
+class SpecNamedFile(Base):
+    """A reviewed file may be called like the Spec input: it is no untrusted text (CR-8)."""
+    pin_args = ["inputs"]
+    base_files = {"inputs/spec.md": "plain text\n"}
+    feat_files = {"inputs/spec.md": "plain text\nmore\n"}
+
+    def test_the_scope_file_is_not_fenced(self):
+        self.assertTrue(coverage.render(self.rows, self.all).startswith("=== \"inputs/spec.md\"\n1\t"))
+
+
 class LaneKey(unittest.TestCase):
     def test_a_key_parses_back_to_its_lane_shard_and_part(self):
         for k, text in ((("spec", None, None), "spec"), (("defects", 2, None), "defects@2"), (("defects", None, 1), "defects+1"),
