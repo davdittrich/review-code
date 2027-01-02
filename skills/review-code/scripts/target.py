@@ -741,11 +741,23 @@ def _have(oid: str, cwd: str) -> bool:
 _NAME_FLAGS = ["-r", "-z", "-M", "--numstat", "--no-ext-diff", "--no-textconv"]
 
 
-def read_working(path: str, limit: int) -> Tuple[str, object]:
-    """("ok", bytes) | ("symlink"|"special"|"missing", None) | ("too-large", size) for a working-copy file. It is
-    opened without following a link or blocking on a FIFO, and judged on the open descriptor."""
+def unlinked(top: str, names) -> set:
+    """The repository paths of `names` with no link among their folders in the checkout `top`. git calls a path behind a
+    linked folder deleted; a read of it returns a file of another place, one of the host's too."""
+    root = os.path.realpath(top)
+    dirs = {d: os.path.normpath(os.path.join(root, d)) for d in {os.path.dirname(n) for n in names}}
+    plain = {d for d, full in dirs.items() if os.path.realpath(full) == full}
+    return {n for n in names if os.path.dirname(n) in plain}
+
+
+def read_working(path: str, limit: int, top: Optional[str]) -> Tuple[str, object]:
+    """("ok", bytes) | ("symlink"|"special"|"missing", None) | ("too-large", size) for `path` of the checkout `top`, or for
+    a file the user named (`top` None: its folders may be links). It is opened without following a link, in its folders
+    neither, or blocking on a FIFO, and judged on the open descriptor."""
+    if top is not None and not unlinked(top, [path]):
+        return "symlink", None
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        fd = os.open(os.path.join(top or "", path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError as e:
         return ("symlink" if e.errno == errno.ELOOP else "missing"), None
     with os.fdopen(fd, "rb") as fh:
@@ -1110,7 +1122,7 @@ def _files(names: List[str], top: str) -> dict:
     left out, and one over the cap gets only its size."""
     out = {}
     for n in names:
-        status, got = read_working(os.path.join(top, n), MAX_FILE)
+        status, got = read_working(n, MAX_FILE, top)
         if status == "ok":
             out[n] = _scan(got)
         elif status == "too-large":
@@ -1133,6 +1145,9 @@ def filter_files(kind: str, plan: dict, names: List[str], top: str) -> tuple:
         excluded.append({"path": n, "reason": reason, "detail": detail})
 
     working = kind in ("unstaged", "worktree", "path", "repo")
+    # git's combined diff of an unmerged path reads its file through a linked folder
+    far = set(names) - unlinked(top, names) if working else set()
+    far &= {e.partition("\t")[2] for e in _split(git_bytes(["ls-files", "-u", "-z"], top))} if far else far
     memo = {}
 
     def lists():  # review-code-mosd: the two tree passes are built on first need, not for a lockfile-only change
@@ -1153,6 +1168,8 @@ def filter_files(kind: str, plan: dict, names: List[str], top: str) -> tuple:
             drop(n, "lockfile", "basename")  # a lockfile name that is a gitlink is dropped as a lockfile: never read either way
         elif n in lists()["links"]:
             drop(n, "submodule", "a tracked gitlink (submodule), never read")
+        elif n in far:
+            drop(n, "symlink", "an unmerged path behind a linked folder, never read")
         elif n in nested:
             drop(n, "nested-repository", "an untracked nested repository or worktree, never read")
         elif isdir:
@@ -1354,7 +1371,8 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
     with the kind's working files hashed raw (no filter runs, the stored bytes are the bytes on disk); the checkout, its
     index and its refs are only read. The difference tags each path where the checkout differs from the pinned tree:
     `modified`, `untracked` (in the checkout, not ignored, not in the tree) or `absent-in-checkout`; in place it holds
-    only the worktree edits of `staged` (its tree is the index) and files the tree could not take. Its cost follows the
+    only the worktree edits of `staged` (its tree is the index) and files the tree could not take, and for every kind a tracked path whose
+    file lies behind a link that leads elsewhere. Its cost follows the
     change and the drift: one raw diff, one untracked listing, one config read in place, at most one hash-object and one
     update-index; with a filter driver configured, one ls-files and one check-attr more, and every filtered file read."""
     idx = os.path.join(run, "index.tmp")
@@ -1370,15 +1388,23 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
     imode = {p: m[1:7] for m, p in zip(f[0::2], f[1::2]) if m[1:7] in REGULAR}
     other = plan["untracked"] if kind in ("unstaged", "worktree") else plan["others"] if "others" in plan else \
         _untracked(top)  # path and repo listed theirs already
+    # a tracked path whose file is one of another place: skip-worktree and assume-unchanged hide it from the diff, and a lane
+    # reads a path that no list names at the root
+    index, root = _split(git_bytes(["ls-files", "-z"], top, env=env)), os.path.join(os.path.realpath(top), "")
+    plain = unlinked(top, index)
+    far = {p: "modified" for p in index if p not in plain or os.path.islink(os.path.join(top, p))
+           and not os.path.realpath(os.path.join(top, p)).startswith(root)}
     tmp, blobs, idxmode = [], {}, {}
     try:
         if not inplace:
             paths = {p: "absent-in-checkout" if s == "D" else "untracked" if s == "A" else "modified" for s, p in edits}
             # shortcut: an untracked file at a pinned path is tagged modified unread; compare blobs if a tag must be exact
             paths.update((p, "modified" if p in paths else "untracked") for p in other)
+            paths = {**far, **paths}
         else:
             paths = {p: "absent-in-checkout" if s == "D" else "modified" for s, p in edits}
             paths.update((p, "untracked") for p in other)
+            paths = {**far, **paths}
             if kind != "staged" and _NO_FILTERS.get(top):  # a filter is configured: an unedited file's blob is filtered
                 # "<mode> <oid> <stage>\t<path>" per entry (an unmerged path repeats); the raw diff lists only edits, so an
                 # unedited file's index mode comes from here, which core.fileMode=false makes the only mode that counts
@@ -1395,10 +1421,15 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
             zero, srcs = "0" * len(plan["head"]), []
             # core.fileMode=false: the exec bit on disk means nothing, so a tracked file keeps its index mode, a new one 100644
             trust = git(["config", "--type=bool", "--get", "core.fileMode"], top, check=False).strip() != "false"
-            # an unmerged path has no stage-0 entry to pin: the staged tree leaves it out, and it stays in the difference
-            unmerged = {p: "0 " + zero for s, p in edits if s == "U"} if kind == "staged" else {}
+            # an unmerged path has no stage-0 entry to pin: unless its file is hashed below, the tree leaves it out and it stays in the difference
+            unmerged = {p: "0 " + zero for s, p in edits if s == "U"}
             recs = dict(unmerged)
+            held = unlinked(top, paths)
             for p in take:
+                if p not in held:  # behind a linked folder: the file there is another one, so the index entry stays, or git's "deleted"
+                    if paths[p] == "absent-in-checkout":
+                        recs[p] = "0 " + zero
+                    continue
                 try:
                     st = os.lstat(os.path.join(top, p))
                 except OSError:
@@ -1424,7 +1455,7 @@ def pin_tree(kind: str, plan: dict, run: str, top: str) -> dict:
                 recs.update(blobs)
             tree = _write_index_tree(top, env, b"".join(
                 ("%s\t" % recs[p]).encode() + p.encode("utf-8", "surrogateescape") + b"\0" for p in sorted(recs)))
-            paths = {p: t for p, t in paths.items() if p not in recs or p in unmerged}
+            paths = {p: t for p, t in paths.items() if p not in recs or p in far or p in unmerged and p not in blobs}
     finally:
         for t in tmp + [idx]:
             if os.path.exists(t):
@@ -1536,13 +1567,15 @@ def integrity_changes(top: str, snap: dict) -> dict:
 
 def _checkout_root(top: str, head: str) -> str:
     """top when it has head checked out, else the first other worktree that does, else top (fix mode then refuses)."""
+    if _head_oid(top) == head:
+        return os.path.realpath(top)
     held = []
     common = os.path.realpath(os.path.join(top, _rev_path("--git-common-dir", top)))  # a separate git dir is listed as the main worktree
     for blk in git_bytes(["worktree", "list", "--porcelain"], top, check=False).decode("utf-8", "surrogateescape").split("\n\n"):
         f = {k: v for k, _, v in (ln.partition(" ") for ln in blk.split("\n"))}
         if f.get("HEAD") == head and "bare" not in f and "prunable" not in f and os.path.isdir(f.get("worktree", "")) and os.path.realpath(f["worktree"]) != common:
             held.append(os.path.realpath(f["worktree"]))
-    return os.path.realpath(top) if os.path.realpath(top) in held or not held else held[0]
+    return held[0] if held else os.path.realpath(top)
 
 
 def _write_difference(run: str, tree: Optional[str], paths: dict) -> Tuple[str, str]:
@@ -1681,7 +1714,7 @@ def _file_hashes(options: List[str], cwd: str) -> dict:
         if flag == "--spec" and not os.path.lexists(full):
             full = os.path.join(_toplevel(cwd), path)
         try:
-            status, data = read_working(os.path.realpath(full), MAX_FILE)
+            status, data = read_working(os.path.realpath(full), MAX_FILE, None)
         except OSError:  # a directory
             status = "special"
         out[path] = hashlib.sha256(data).hexdigest() if status == "ok" else None

@@ -530,11 +530,7 @@ def _from_checkout(pin, path, quote):
     p, q = _norm(path), isinstance(quote, str) and _ws(quote)
     if not p or not q or ".git" in p.split("/") or q in _ws(" ".join(pin.rows.get(p) or ())):
         return False
-    top = os.path.realpath(pin.top)
-    up = os.path.realpath(os.path.dirname(os.path.join(top, p)))
-    if up != top and not up.startswith(top + os.sep):  # a parent directory that leads out of the checkout
-        return False
-    status, data = target.read_working(os.path.join(top, p), target.MAX_FILE)
+    status, data = target.read_working(p, target.MAX_FILE, pin.top)
     t = ledger._text(data) if status == "ok" else None
     return t is not None and q in _ws(ledger._scan(p, t)[0])  # read as the rows are, so hidden prose is no checkout quote
 

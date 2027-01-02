@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -171,6 +172,15 @@ class Conflict(tt.Base):
         self.assertEqual(raw(self.repo, "cat-file", "blob", tj["pinned_tree"] + ":s.py"), b"s = 1\n")
         self.assertNotIn(b"m.py", raw(self.repo, "ls-tree", "--name-only", tj["pinned_tree"]))
         self.assertEqual(difference(out["run"]), {"m.py": "modified"})
+
+    def test_a_conflicted_file_over_the_size_cap_does_not_refuse_the_review(self):
+        write(self.repo, "m.py", "m = 3\n" + "#" * target.MAX_FILE)
+        write(self.repo, "s.py", "s = 2\n")
+        for args in ([], ["--unstaged"]):
+            with self.subTest(args=args):
+                rc, out = tt.call(args, self.repo, self.tmp)
+                self.assertEqual((rc, out["status"]), (0, "ok"), out)
+                self.assertEqual(difference(out["run"])["m.py"], "modified")
 
     def test_a_worktree_pin_takes_the_conflicted_file_as_it_is_on_disk(self):
         rc, out = tt.call([], self.repo, self.tmp)
@@ -474,6 +484,70 @@ class Symlinks(tt.Base):
         tree = load(out["run"])["pinned_tree"]
         self.assertEqual(raw(self.repo, "ls-tree", tree, "ln").split(b" ")[0], b"120000")
         self.assertEqual(raw(self.repo, "cat-file", "blob", tree + ":ln"), b"b.py")
+
+    def test_a_tracked_folder_replaced_by_a_link_gives_no_outside_text(self):  # each reader of the checkout: pin, symbols, git grep
+        self.repo = gitfix.make_repo(os.path.join(self.tmp, "repo"))
+        gitfix.commit(self.repo, {"a.py": "def marker_symbol():\n    return 1\n", "dir/file.py": "def inner():\n    pass\n",
+                                  "dir/reg.txt": "r\n", "svc/one.py": "x = 1\n", "svc/two.py": "x = 1\n"}, "base")
+        out_dir = os.path.join(self.tmp, "out")
+        write(out_dir, "file.py", "def OUTSIDE_NAME(): pass\n# marker_symbol OUTSIDE_LINE\n")
+        write(out_dir, "reg.txt", "svc/one.py OUTSIDE_LINE svc/two.py\n")
+        shutil.rmtree(os.path.join(self.repo, "dir"))
+        os.symlink(out_dir, os.path.join(self.repo, "dir"))
+        write(self.repo, "a.py", "def marker_symbol():\n    return 2\n")
+        write(self.repo, "svc/three.py", "x = 1\n")
+        for args in (["."], [], ["--unstaged"]):
+            with self.subTest(args=args):
+                rc, out = tt.call(args, self.repo, self.tmp)
+                self.assertEqual((rc, out["status"]), (0, "ok"), out)
+                self.assertNotIn(b"dir/file.py", raw(self.repo, "ls-tree", "-r", "--name-only", load(out["run"])["pinned_tree"]))
+                rc, text, err = cli("ledger.py", ["build", "--run", out["run"]], self.repo, self.tmp)
+                self.assertEqual(rc, 0, text + err)
+                for root, _, names in os.walk(out["run"]):
+                    for n in names:
+                        self.assertNotIn(b"OUTSIDE", read(os.path.join(root, n)), os.path.join(root, n))
+
+    def test_no_git_state_lets_the_file_behind_a_linked_folder_in(self):  # git tags these paths modified or U, not deleted
+        for state in ("deleted", "assume-unchanged", "skip-worktree", "delete-conflict", "content-conflict", "hidden, no filter"):
+            self.repo = gitfix.make_repo(os.path.join(self.tmp, state))
+            gitfix.commit(self.repo, {"a.py": "a = 1\n", "dir/file.py": "x = 1\n", "f.py": "f = 1\n", ".gitattributes": "dir/*.py filter=up\n"}, "base")
+            gitfix.commit(self.repo, {"b.py": "b = 1\n"}, "more")
+            if state.endswith("conflict"):
+                self.git("checkout", "-q", "-b", "side")
+                gitfix.commit(self.repo, {"dir/file.py": "x = 2\n"}, "side")
+                self.git("checkout", "-q", "-")
+                if state == "delete-conflict":
+                    self.git("rm", "-q", "dir/file.py")
+                    self.git("commit", "-q", "-m", "gone")
+                else:
+                    gitfix.commit(self.repo, {"dir/file.py": "x = 3\n"}, "main")
+                with self.assertRaises(Exception):
+                    self.git("merge", "-q", "side")
+            elif state != "deleted":
+                if "no filter" not in state:
+                    self.git("config", "filter.up.clean", "cat")
+                self.git("update-index", "--skip-worktree" if "no filter" in state else "--" + state, "dir/file.py", "f.py")
+            shutil.rmtree(os.path.join(self.repo, "dir"))
+            out_dir = os.path.join(self.tmp, state + "-out")
+            write(out_dir, "file.py", "OUTSIDE = 1\n")
+            os.symlink(out_dir, os.path.join(self.repo, "dir"))
+            os.remove(os.path.join(self.repo, "f.py"))
+            os.symlink(os.path.join(out_dir, "file.py"), os.path.join(self.repo, "f.py"))
+            write(self.repo, "a.py", "a = 2\n")
+            for args in (["."], [], ["--unstaged"], ["a.py"], ["HEAD~1..HEAD"]):
+                with self.subTest(state=state, args=args):
+                    rc, out = tt.call(args, self.repo, self.tmp)
+                    self.assertEqual((rc, out["status"]), (0, "ok"), out)
+                    tree = load(out["run"])["pinned_tree"]
+                    self.assertNotIn(b"OUTSIDE", b"".join(raw(self.repo, "cat-file", "blob", e.split()[2].decode()) for e in
+                                                          raw(self.repo, "ls-tree", "-r", tree).splitlines() if b"160000" not in e))
+                    self.assertNotIn(b"OUTSIDE", read(os.path.join(out["run"], "change.diff")))
+                    listed = read(os.path.join(out["run"], "difference.txt")).split(b"\n")  # else a lane reads it at the root
+                    self.assertLessEqual({b"dir/file.py", b"f.py"}, set(listed))
+                    if state == "deleted" and not args:
+                        self.assertEqual(cli("ledger.py", ["build", "--run", out["run"]], self.repo, self.tmp)[0], 0)
+                        with open(os.path.join(out["run"], "ledger.json"), encoding="utf-8") as fh:
+                            self.assertIn({"path": "dir/file.py", "reason": "symlink"}, json.load(fh)["tree"]["skipped"])
 
 
 def starts(path):

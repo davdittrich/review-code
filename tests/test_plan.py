@@ -1339,15 +1339,15 @@ class ReadWorking(unittest.TestCase):
 
     def test_a_file_over_the_limit_is_too_large_and_a_smaller_one_whole(self):
         big, small = self.put("big", b"0123456789"), self.put("small", b"0123")
-        self.assertEqual(target.read_working(small, 4), ("ok", b"0123"))
-        self.assertEqual(target.read_working(big, 4), ("too-large", 10))
+        self.assertEqual(target.read_working(small, 4, None), ("ok", b"0123"))
+        self.assertEqual(target.read_working(big, 4, None), ("too-large", 10))
 
     def test_a_link_a_fifo_and_a_missing_file_are_no_file(self):
         os.symlink(self.put("real", b"abcdef"), os.path.join(self.d, "link"))
         os.mkfifo(os.path.join(self.d, "fifo"))
-        self.assertEqual(target.read_working(os.path.join(self.d, "link"), 4)[0], "symlink")
-        self.assertEqual(target.read_working(os.path.join(self.d, "fifo"), 4)[0], "special")
-        self.assertEqual(target.read_working(os.path.join(self.d, "gone"), 4)[0], "missing")
+        self.assertEqual(target.read_working(os.path.join(self.d, "link"), 4, None)[0], "symlink")
+        self.assertEqual(target.read_working(os.path.join(self.d, "fifo"), 4, None)[0], "special")
+        self.assertEqual(target.read_working(os.path.join(self.d, "gone"), 4, None)[0], "missing")
 
 
 class PinnedContent(Fixture):
