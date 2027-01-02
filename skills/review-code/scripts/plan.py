@@ -294,7 +294,7 @@ def _install_packs(run, packs, nit=None, strict=None, scope=None):
         ("Nit mode", nit), ("Strict mode", strict)])
 
 
-SHARD_BYTES = coverage.SIZES[0]  # about 50k tokens: past lanes read most scopes of this size in full, and few of twice the size
+SHARD_BYTES = coverage.SIZES[0]  # about 100k tokens: lanes told to read their scope read all of it at this size
 CHURN_DAYS = 180  # about two release cycles
 CHURN_COMMITS = 5000  # shortcut: only the last 5000 commits count, upgrade when a monorepo needs more
 

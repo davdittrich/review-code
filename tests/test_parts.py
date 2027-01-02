@@ -320,8 +320,8 @@ class Path(Base):
 
 
 class Shards(Base):
-    """Two files of about 150 KB: two shards."""
-    base_files = {"a.py": "".join("a%d = '%s'\n" % (n, "x" * 40) for n in range(2900))}
+    """Files of about 330 KB and 150 KB: two shards."""
+    base_files = {"a.py": "".join("a%d = '%s'\n" % (n, "x" * 100) for n in range(2900))}
     feat_files = {"b.py": "".join("b%d = '%s'\n" % (n, "y" * 40) for n in range(2900))}
 
     def test_shard_is_judged_by_its_own_files(self):

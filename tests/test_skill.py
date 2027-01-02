@@ -198,7 +198,7 @@ class Phase4Procedure(unittest.TestCase):
         flat = " ".join(" ".join(texts).split()).lower()
         for t in ("missing_lanes", "missing_batches", "uninspected", "full report now", "capped lane", "cap-resume",
                   "lane was lost", "reported lost", "stays incomplete", "stay incomplete", "end incomplete",
-                  "not held open", "400000", "adds to a lane"):
+                  "not held open", "200000", "adds to a lane"):
             self.assertNotIn(t, flat)
 
     def test_step_7_is_the_status_loop(self):

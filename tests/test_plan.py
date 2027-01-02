@@ -969,9 +969,9 @@ class ManyFiles(ShardBase):
             super().setUp()
 
     def test_250_files_fit_the_turn_limit(self):
-        """One scope file separates turns from files: the whole scope lies in scope files of at most 200 KB each."""
+        """One scope file separates turns from files: the whole scope lies in scope files of at most 400 KB each."""
         import plan as mod
-        self.assertEqual(mod.SHARD_BYTES, 200000)
+        self.assertEqual(mod.SHARD_BYTES, 400000)
         for size, shards in ((mod.SHARD_BYTES, 0), (5000, 3)):
             p = self.run_plan(shard_bytes=size)
             self.assertEqual(len(p["shards"]), shards)

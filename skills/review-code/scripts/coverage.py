@@ -36,7 +36,7 @@ import ledger
 import sanitize
 import target
 
-SIZES = (200000, 25000, 3000, 1)  # bytes of a scope file, largest first; the last one always means one row
+SIZES = (400000, 25000, 3000, 1)  # bytes of a scope file, largest first; the last one always means one row
 WIDE = 1000  # characters per row: a tool cuts a longer line, and a cut row never counts
 SPEC = "inputs/spec.md"
 SEED = 3  # consecutive rows that start a match in unnumbered output
