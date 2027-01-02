@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -51,6 +52,9 @@ PR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/pull/([0-9]+)(?:[/?#].*)?", re.S)
 MR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/-/merge_requests/([0-9]+)(?:[/?#].*)?", re.S)
 _DIGITS = re.compile(r"[0-9]+")
 _REMOTE_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?[:/](.+?)/?", re.I | re.S)
+_SSH_443 = {"ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com"}  # a forge's ssh host for port 443
+_WEB_HOST = re.compile(r".+\.[a-z]{2,}(?::[0-9]+)?")  # a host such as github.com-work is an unresolved ssh alias, no forge
+_OWN_ORDER = ("upstream", "origin")  # gh's order without its "github": a mirror beside a GitLab origin must not win
 _PR_FIELDS = "state,isDraft,baseRefOid,headRefOid,baseRefName,url,number,mergeCommit"
 
 
@@ -299,7 +303,7 @@ CLI_TIMEOUT = 120  # seconds per gh or glab call
 
 
 def cli_run(tool: str, args: List[str], cwd: str, stdin: Optional[bytes] = None):
-    """The one gh/glab subprocess seam: argv list, no shell. Returns (exit code, stdout bytes, stderr bytes)."""
+    """The one subprocess seam for gh, glab and `ssh -G`: argv list, no shell. Returns (exit code, stdout bytes, stderr bytes)."""
     try:
         p = subprocess.run([tool] + list(args), cwd=cwd, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            timeout=CLI_TIMEOUT)
@@ -472,7 +476,7 @@ def _repo_key(url: str) -> Optional[str]:
     path = m.group(2)
     if path.lower().endswith(".git"):
         path = path[:-4]
-    return (m.group(1) + "/" + path).lower()
+    return (_SSH_443.get(m.group(1).lower(), m.group(1)) + "/" + path).lower()
 
 
 def _forge_key(host: str, path: str) -> str:
@@ -480,19 +484,56 @@ def _forge_key(host: str, path: str) -> str:
     return (re.sub(r":[0-9]+\Z", "", host) + "/" + path).lower()
 
 
-def _remotes(cwd: str) -> List[tuple]:
-    """(name, repo key) from the raw remote URLs; `git remote get-url` would expand insteadOf."""
-    rows = []
+def _remote_config(cwd: str, key: str) -> List[tuple]:
+    """(remote name, value) of each remote.<name>.<key> entry, in config order."""
+    rows, suffix = [], "." + key
     # --list, not --get-regexp: in a UTF-8 locale git's regex `.` never matches an invalid byte, so a remote named with one vanished
     raw = git_bytes(["config", "-z", "--list"], cwd, check=False)
     for rec in raw.decode("utf-8", "surrogateescape").split("\0"):
         parts = rec.split("\n", 1)  # -z: NUL ends a record, LF ends the key; splitlines would cut at NEL, LS, PS in a value
-        if len(parts) == 2 and parts[0].startswith("remote.") and parts[0].endswith(".url"):
-            name = parts[0][len("remote."):-len(".url")]
-            key = _repo_key(parts[1])
-            if key and name and not name.startswith("-"):
-                rows.append((name, key))
+        if len(parts) == 2 and parts[0].startswith("remote.") and parts[0].endswith(suffix):
+            rows.append((parts[0][len("remote."):-len(suffix)], parts[1]))
     return rows
+
+
+def _remotes(cwd: str) -> List[tuple]:
+    """(name, repo key) from the raw remote URLs; `git remote get-url` would expand insteadOf."""
+    rows = [(name, _repo_key(url)) for name, url in _remote_config(cwd, "url")]
+    return [(name, key) for name, key in rows if key and name and not name.startswith("-")]
+
+
+def _ssh_host(host: str, cwd: str) -> str:
+    """The host an ssh alias stands for in the user's ssh config, read without a connection; `host` itself without ssh."""
+    try:
+        m = re.search(r"^hostname (\S+)$", cli_run("ssh", ["-G", "--", host], cwd)[1].decode("utf-8", "replace"), re.M)
+    except Refuse:
+        m = None
+    found = m.group(1).lower() if m else host
+    return _SSH_443.get(found, found)
+
+
+def own_repo(cwd: str) -> Tuple[str, str]:
+    """(forge tool, host/owner/repo) of this checkout: the `gh repo set-default` choice, else _OWN_ORDER, else the only
+    remote. ("gh", "") when none of these names a forge: gh then picks by the hosts it knows."""
+    rows = _remotes(cwd)
+    if not rows:
+        return "gh", ""
+    chosen = dict(_remote_config(cwd, "gh-resolved"))
+    name, key = min(rows, key=lambda r: (r[0] not in chosen,
+                                         _OWN_ORDER.index(r[0]) if r[0] in _OWN_ORDER else len(_OWN_ORDER)))
+    if name not in chosen and name not in _OWN_ORDER and len(rows) > 1:
+        return "gh", ""
+    host, path = key.split("/", 1)
+    web = re.match(r"https?://(?:[^@/]*@)?([^/]+)", next(u for n, u in _remote_config(cwd, "url") if n == name).strip(), re.I)
+    host = web.group(1).lower() if web else _ssh_host(host, cwd)  # glab knows a host by its web port too
+    if not _WEB_HOST.fullmatch(host):
+        return "gh", ""
+    if chosen.get(name, "base") != "base":
+        path = chosen[name].lower()
+    # shortcut: a GitLab host is known by its name or a .gitlab-ci.yml, so an Enterprise host without "github" in its
+    # name that has one reads as GitLab; ask glab's config then
+    gitlab = "gitlab" in host or "github" not in host and os.path.isfile(os.path.join(cwd, ".gitlab-ci.yml"))
+    return "glab" if gitlab else "gh", host + "/" + path
 
 
 def shown(name: str) -> str:
@@ -689,8 +730,11 @@ def _fetch(remote: str, refspecs: List[str], cwd: str) -> None:
         raise Refuse("fetch-failed", "git could not fetch the pull request objects")
 
 
+_LOCAL = {"GIT_NO_LAZY_FETCH": "1"}  # a partial clone must not fetch; git before 2.45 (2.39.4, 2.43.4, 2.44.1 in older lines) ignores it
+
+
 def _have(oid: str, cwd: str) -> bool:
-    return _run(["cat-file", "-e", oid + "^{commit}"], cwd)[0] == 0
+    return _run(["cat-file", "-e", oid + "^{commit}"], cwd, env=_LOCAL)[0] == 0
 
 
 # Changed-file listing: plumbing at the top level, so no subdirectory cwd narrows it.
@@ -803,32 +847,52 @@ def _default_tip(remote: str, cwd: str) -> Tuple[str, str]:
     return branch, tip
 
 
-def _gate(remote: Optional[str], fork: Optional[str], cwd: str) -> None:
+def _gate(remote: Optional[str], fork: Optional[str], cwd: str, head: str, ref: Optional[str] = None,
+          again: Optional[str] = None) -> None:
     """gh#49: a head that is not checked out is reviewed only from the main checkout on the upstream default branch at
     its tip, read live with one ls-remote (nothing is written); a fork's checkout may carry commits on that tip. For a fork
     `remote` is the parent's and `fork` the change's base repository: its default branch tip is read live too (a second
     ls-remote) and must contain the upstream tip, as must local HEAD. Nothing is fetched, so a fork tip this repository
-    lacks cannot be tested and refuses."""
+    lacks cannot be tested and refuses. A refusal also names a detached worktree at `head` to review from instead."""
     if remote is None:
         raise Refuse("no-upstream-remote", "no local remote is the upstream repository")
     branch, tip = _default_tip(remote, cwd)
     linked = os.path.realpath(_rev_path("--absolute-git-dir", cwd)) != os.path.realpath(
         os.path.join(cwd, _rev_path("--git-common-dir", cwd)))
     on = _head_branch(cwd)
-    synced = _run(["merge-base", "--is-ancestor", tip, "HEAD"], cwd)[0] == 0 if fork else _head_oid(cwd) == tip
+    synced = _run(["merge-base", "--is-ancestor", tip, "HEAD"], cwd, env=_LOCAL)[0] == 0 if fork else _head_oid(cwd) == tip
     if synced and on == branch and not linked:
-        if fork:
-            fbranch, ftip = _default_tip(fork, cwd)
-            if _run(["merge-base", "--is-ancestor", tip, ftip], cwd)[0] != 0:
-                raise Refuse("checkout-not-synced", "the fork %s/%s (tip %s%s) does not contain the upstream tip %s of %s/%s; sync the fork first" % (
-                    _q(fork), _q(fbranch), ftip[:12], "" if _have(ftip, cwd) else ", which this repository lacks", tip[:12], _q(remote), _q(branch)))
+        if not fork:
+            return
+        fbranch, ftip = _default_tip(fork, cwd)
+        if _run(["merge-base", "--is-ancestor", tip, ftip], cwd, env=_LOCAL)[0] == 0:
+            return
+        text = "the fork %s/%s (tip %s%s) does not contain the upstream tip %s of %s/%s; sync the fork first" % (
+            _q(fork), _q(fbranch), ftip[:12], "" if _have(ftip, cwd) else ", which this repository lacks", tip[:12], _q(remote), _q(branch))
+    else:
+        rc, out, _ = _run(["rev-list", "--left-right", "--count", tip + "...HEAD"], cwd, env=_LOCAL)
+        n = out.decode().split()
+        dist = "%s behind and %s ahead" % tuple(n) if rc == 0 and len(n) == 2 else "behind by an unknown count" + (
+            "" if _have(tip, cwd) else " (this repository lacks the tip)")  # no fetch to count: the gate writes nothing
+        text = "%son %s, %s of the upstream tip %s of %s/%s; sync the main checkout first" % (
+            "a linked worktree, " if linked else "", _q(on) if on else "a detached HEAD", dist, tip[:12], _q(remote), _q(branch))
+    way = ", or run the review in a detached worktree at %s" % head
+    if ref and not _have(head, cwd):
+        way += " (fetch it first: git fetch %s %s)" % (shlex.quote(shown(fork or remote)), ref)
+    if again:
+        way += " with the target %s" % again
+    raise Refuse("checkout-not-synced", text + way)
+
+
+def _gate_ref(head: str, again: str, top: str) -> None:
+    """The gate of a commit, branch or range target. It runs before the diff, whose blob reads a partial clone would fetch."""
+    if head == _head_oid(top):
         return
-    rc, out, _ = _run(["rev-list", "--left-right", "--count", tip + "...HEAD"], cwd)
-    n = out.decode().split()
-    dist = "%s behind and %s ahead" % tuple(n) if rc == 0 and len(n) == 2 else "behind by an unknown count" + (
-        "" if _have(tip, cwd) else " (this repository lacks the tip)")  # no fetch to count: the gate writes nothing
-    raise Refuse("checkout-not-synced", "%son %s, %s of the upstream tip %s of %s/%s; sync the main checkout first" % (
-        "a linked worktree, " if linked else "", _q(on) if on else "a detached HEAD", dist, tip[:12], _q(remote), _q(branch)))
+    if _symref(top, "refs/remotes/origin/HEAD") is None or \
+            _run(["config", "--get", "remote.origin.url"], top)[0] != 0:  # no url: ls-remote reads a path `origin`
+        raise Refuse("no-upstream-remote", "the upstream is the remote behind origin/HEAD, and there is none "
+                                           "(`git remote set-head origin --auto` sets it)")  # gh#49
+    _gate("origin", None, top, head, None, again)
 
 
 def _landed_base(merged: str, head: str, cwd: str) -> str:
@@ -858,7 +922,8 @@ def _plan_forge(cand: dict, cwd: str, since_last: bool = False) -> dict:
     merged = info["merged"]
     if (merged or info["head"]) != _head_oid(cwd):
         parent = _parent_key(cand["kind"], info, cwd)
-        _gate(next((n for n, k in _remotes(cwd) if k == parent), None) if parent else remote, remote if parent else None, cwd)
+        _gate(next((n for n, k in _remotes(cwd) if k == parent), None) if parent else remote, remote if parent else None, cwd,
+              merged or info["head"], merged or info["ref"])
     # a merged change's base branch may be deleted (a stacked merge), so its merge commit is fetched instead
     _fetch(remote, [info["ref"], merged or "refs/heads/" + info["branch"]], cwd)
     if not _have(info["head"], cwd):
@@ -947,6 +1012,7 @@ def _plan_commit(rev: str, cwd: str) -> dict:
         base = out.decode("utf-8", "replace").strip()
     else:  # root commit: the empty tree of this repository's hash algorithm
         base = git(["hash-object", "-t", "tree", "--stdin"], cwd, stdin=b"").strip()
+    _gate_ref(head, head + "^!", cwd)
     plan = _plan_revs(base, head, base, cwd)
     plan["commits"] = [head]
     return plan
@@ -1494,6 +1560,7 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
         mb = git(["merge-base", base, head], cwd, check=False).strip()
         if not mb:
             raise Refuse("bad-ref", "no common ancestor")
+        _gate_ref(head, "%s..%s" % (base, head), top)  # forge kinds gate in _plan_forge
         plan = _plan_revs(base, head, mb, top)
     elif kind == "staged":
         head = _commit_id("HEAD", top)
@@ -1507,12 +1574,6 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
         plan = _plan_files(candidate.get("paths", []), cwd, top)
     else:
         raise Refuse("bad-ref", "unknown target kind")
-    if kind in ("commit", "branch", "range") and plan["head"] != _head_oid(top):  # forge kinds gate in _plan_forge
-        if _symref(top, "refs/remotes/origin/HEAD") is None or \
-                _run(["config", "--get", "remote.origin.url"], top)[0] != 0:  # no url: ls-remote reads a path `origin`
-            raise Refuse("no-upstream-remote", "the upstream is the remote behind origin/HEAD, and there is none "
-                                               "(`git remote set-head origin --auto` sets it)")  # gh#49
-        _gate("origin", None, top)
     names = sorted(set(plan["names"]) | set(plan["untracked"]))
     if not names:
         raise Refuse("no-files" if kind in WHOLE else "empty-diff",
