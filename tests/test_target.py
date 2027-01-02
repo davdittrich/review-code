@@ -904,10 +904,6 @@ class TestMR(PRWorld):
         self.assertEqual(cm.exception.reason, "glab-missing")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestFilter(Local):
     """CTX-07: noise files leave the review with a stated reason; the change cannot hide new code."""
 
@@ -1622,3 +1618,134 @@ class TestRepoPathEndingInCR(Base):
         rc, out = call(["."], repo, self.tmp)
         self.assertEqual((rc, out["status"], out["kind"]), (0, "ok", "repo"), out)
         self.assertEqual(load(out["run"])["repo"], repo)
+
+
+TIER = "default_tier=${user_config.default_tier}"
+
+
+class ResumeCases:
+    """review-code-1ml4: the same request, or its run path, names the unfinished run. Run as Resume, below."""
+
+    def ask(self, *words, argv=("--repo",), rc=0):
+        """The stdout of one SKILL step 1 call: flags as arguments, words one per line on stdin."""
+        stdin = "".join(w + "\n" for w in words + (() if any(w.startswith("default_tier=") for w in words) else (TIER,)))
+        got, out, err = gitfix.cli("target.py", list(argv) + ["--stdin"], self.repo, self.tmp, stdin)
+        self.assertEqual((got, err), (rc, ""), out)
+        return json.loads(out)
+
+    def start(self, *words):
+        """A new run of the request with one stored reply: Standards is done, Defects is open."""
+        out = self.ask(*words)
+        self.run_dir = out["run"]
+        rc, text, err = gitfix.cli("ledger.py", ["build", "--run", self.run_dir], self.repo, self.tmp)
+        self.assertEqual((rc, err), (0, ""), text)
+        self.plan()
+        for c in self.calls():
+            if c["lane"] != "defects":
+                self.reply(c, self.text(c), inspected=[])
+        return self.run_dir
+
+    def by_path(self, run, *words, **kw):
+        return self.ask(run, *words, argv=(), **kw)
+
+    def refusal(self, reason, run, *words, **kw):
+        out = self.by_path(run, *words, rc=1, **kw)
+        self.assertEqual((out["status"], out["reason"]), ("refuse", reason), out)
+        return out["detail"]
+
+    def write(self, rel, text):
+        with open(os.path.join(self.repo, rel), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_the_same_request_names_the_unfinished_run(self):
+        first = self.ask("--deep")
+        self.assertNotIn("resume", first)
+        self.assertNotIn("resume", self.ask("--deep"))  # no stored reply yet
+        run = self.start("--deep")
+        self.reply(self.calls()[0], self.text(self.calls()[0]), numbers=(1, 6))
+        got = self.ask("--deep")["resume"]
+        self.assertEqual((got["run"], got["mode"], sorted(got)), (run, "parallel", ["created", "mode", "run"]))
+
+    def test_other_options_give_no_resume(self):
+        self.assertNotIn("resume", self.ask("--deep"))  # the run of setUp has no options
+        self.start("default_tier=quick")
+        self.assertNotIn("resume", self.ask("default_tier=deep"))
+        self.assertIn("resume", self.ask("default_tier=quick"))
+        run = self.start("--deep", "default_tier=quick")
+        self.assertEqual(self.ask("--deep", "default_tier=deep")["resume"]["run"], run)  # a tier flag decides
+
+    def test_a_run_path_gives_the_stored_lane_calls(self):
+        run = self.start("--deep")
+        before = self.calls()
+        got = self.by_path(run)
+        self.assertEqual(got["resume"]["run"], run)
+        self.assertNotEqual(got["run"], run)
+        self.run_dir = got["resume"]["run"]
+        self.assertEqual(self.calls(), before)
+
+    def test_the_path_of_the_older_run_gives_the_older_run(self):
+        older, newer = self.start("--deep"), self.start("--deep")
+        for run, at in ((older, "2001"), (newer, "2002")):
+            tj = load(run)
+            tj["created"] = at + "-01-01T00:00:00Z"
+            with open(os.path.join(run, "target.json"), "w", encoding="utf-8") as fh:
+                json.dump(tj, fh)
+        self.assertEqual(self.ask("--deep")["resume"]["run"], newer)
+        self.assertEqual(self.by_path(older)["resume"]["run"], older)
+
+    def test_a_changed_target_is_not_resumed(self):
+        run = self.start("--deep")
+        self.write("a.py", self.base_files["a.py"] + "x = 1\n")
+        self.assertNotIn("resume", self.ask("--deep"))
+        detail = self.refusal("run-stale", run)
+        self.assertIn("start a new review of: --repo --deep", detail)
+        self.assertNotIn("default_tier", detail)
+
+    def test_a_finished_run_is_not_resumed(self):
+        self.reply(self.calls()[0], self.text(self.calls()[0]))
+        self.rendered()
+        self.assertNotIn("resume", self.ask(argv=("--repo",)))
+        self.refusal("run-stale", self.run_dir)
+
+    def test_a_changed_spec_file_gives_no_resume(self):
+        spec = os.path.join(self.tmp, "spec.md")
+        with open(spec, "w", encoding="utf-8") as fh:
+            fh.write("It must log.\n")
+        words = ("--spec", spec)
+        run = self.start(*words)
+        self.assertEqual(self.ask(*words)["resume"]["run"], run)
+        with open(spec, "a", encoding="utf-8") as fh:
+            fh.write("It must close.\n")
+        self.assertNotIn("resume", self.ask(*words))
+        self.refusal("run-stale", run)
+
+    def test_a_run_path_stands_alone(self):
+        for words, argv in ((("--quick",), ()), (("a.py",), ()), ((), ("--since-last",)), ((), ("--repo",)), ((), ("--choice", "1"))):
+            with self.subTest(words=words, argv=argv):
+                out = self.ask(self.run_dir, *words, argv=argv, rc=1)
+                self.assertEqual((out["reason"], out["detail"]), ("run-options", "a run path keeps its own options: give it alone"))
+
+    def test_a_run_path_without_a_resumable_run_refuses(self):
+        self.refusal("no-run", os.path.join(os.path.dirname(self.run_dir), "review-code.gone"))
+        self.refusal("no-run", self.ask("--deep")["run"])  # no plan and no stored reply
+
+    def test_a_source_file_with_a_run_name_is_a_normal_target(self):
+        os.mkdir(os.path.join(self.repo, "review-code"))
+        self.write("review-code/review-code.py", "x = 1\n")
+        out = self.ask("review-code/review-code.py", argv=())
+        self.assertEqual((out["kind"], out["included_count"]), ("path", 1))
+
+
+def load_tests(loader, tests, pattern):
+    """Resume builds on test_parts.Base. Importing test_parts at the top is a cycle: it leads back to this module."""
+    import test_parts
+
+    class Resume(ResumeCases, test_parts.Base):
+        pass
+
+    tests.addTests(loader.loadTestsFromTestCase(Resume))
+    return tests
+
+
+if __name__ == "__main__":
+    unittest.main()

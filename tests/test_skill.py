@@ -201,6 +201,13 @@ class Phase4Procedure(unittest.TestCase):
                   "not held open", "200000", "adds to a lane"):
             self.assertNotIn(t, flat)
 
+    def test_step_1_continues_the_run_that_the_script_offers(self):  # review-code-1ml4
+        step1 = self.flat.split(" 1. Target.", 1)[1].split(" 2. Ledger.", 1)[0]
+        for t in ("a run path stands alone", "default_tier=${user_config.default_tier}", "`resume` beside `ok`",
+                  "go to step 7", "Never discard it"):
+            self.assertIn(t, step1)
+        self.assertIn("if it cannot be resumed: one new Agent call with the planned `prompt` of that call", self.flat)
+
     def test_step_7_is_the_status_loop(self):
         step7 = self.flat.split(" 7. Lanes.", 1)[1].split(" 8. Verify.", 1)[0]
         for t in ("report.py status --run <run>", "`lane_calls`", "`--part`", "`--no-reply`", "--agent <agentId> --stdin",
@@ -213,7 +220,7 @@ class Phase4Procedure(unittest.TestCase):
         for t in ("`verify_calls`", "empty stdin"):
             self.assertIn(t, step8)
         lanes = " ".join(ref("lanes.md").split())
-        for t in ("resumes it once", "files exceed half the ceiling", "`lane_calls`"):
+        for t in ("resumes it once", "for a diff target, warns when its files exceed half the ceiling", "`lane_calls`"):
             self.assertIn(t, lanes)
 
     def test_wave_size_row_is_a_starting_width_that_halves(self):  # review-code-xlwe
@@ -578,7 +585,7 @@ class FixDocs(unittest.TestCase):
         """review-code-mac9: the evidence rule skips a listed path with no tree/ copy; the limit must not read as a copy."""
         flat = self.flat(self.REFS, "untrusted-input.md")
         self.assertNotIn("reviewable only through its `change.diff` hunk", flat)
-        self.assertIn("has no `tree/` copy and its escaped name opens no file, so its content shows only as its escaped `change.diff` hunk", flat)
+        self.assertIn("has no `tree/` copy and its escaped name opens no file, so its content shows only in its escaped `change.diff` hunk or, for a `path` or `repo` target, in the scope file.", flat)
 
     def test_in_place_reads_state_their_only_defence(self):
         """gh#52: a file whose checkout copy is the reviewed content, changed or not, reaches a lane unstripped. No structural
