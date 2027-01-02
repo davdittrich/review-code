@@ -55,9 +55,9 @@ _ISSUE = re.compile(r"(?<![\w/&])#([0-9]{1,9})\b")  # nine digits at most: int()
 _MR_REF = re.compile(r"(?<![\w/&])!([0-9]{1,9})\b")
 _HOST = r"[A-Za-z0-9][\w.-]*(?::[0-9]+)?"
 _XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38}/[\w.-]{1,100})#([0-9]{1,9})\b")  # owner/repo#N, on the host of the target
-_GL_XREF = re.compile(r"(?<![\w/.-])([A-Za-z0-9][\w.-]*(?:/[\w.-]+)+)#([0-9]{1,9})\b")  # the same on GitLab: a group may hold subgroups
+_GL_XREF = re.compile(r"(?<![\w/.-])(?!(?<=:)[0-9]+/)([A-Za-z0-9][\w.-]*(?:/[\w.-]+)+)#([0-9]{1,9})\b")  # the same on GitLab: a group may hold subgroups; `:3000/` is a port
 _FILE_EXT = re.compile(r"\.(?:py|js|ts|tsx|jsx|md|rst|txt|go|rs|java|c|h|cpp|rb|php|json|ya?ml|toml|sh|cfg|ini|html|css)\Z", re.I)
-_ANY_EXT = re.compile(r"/.*/.*\.[A-Za-z]\w{0,4}\Z")  # shortcut: g/sub/my.app#1 is taken for a file too, its issue URL is not
+_ANY_EXT = re.compile(r"/.*/.*\.[A-Za-z]\w*\Z")  # shortcut: g/sub/my.app#1 is taken for a file too, its issue URL is not
 _GH_URL = re.compile(r"https?://(%s)/([\w.-]+/[\w.-]+)/issues/([0-9]{1,9})\b" % _HOST)
 _GL_URL = re.compile(r"https?://(%s)/([\w.-]+(?:/[\w.-]+)+?)/-/issues/([0-9]{1,9})\b" % _HOST)
 INDEX = "--cached"  # _grep rev that searches the index (staged target)
@@ -932,7 +932,7 @@ def _xrefs(prose: List[str], tool: str, host: str) -> List[tuple]:
     at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
     seen, out = set(), []
     for t in prose:
-        hits = [(m.start(), tool, r if at and r.startswith(at) else at + r, m.group(2))
+        hits = [(m.start(), tool, at + (r[len(at):] if at and r.lower().startswith(at) else r), m.group(2))
                 for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t) for r in [m.group(1)]
                 if not _FILE_EXT.search(r) and not _ANY_EXT.search(r)]  # src/app.py#12 is a file and a line, not a repository
         for m in _GH_URL.finditer(t):

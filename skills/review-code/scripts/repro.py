@@ -135,6 +135,8 @@ def run(run_dir: str, fid: str, test: str, cmd: List[str], source: bytes, base: 
         # masked here (see above): a pending signal is delivered at the unmask, after the cleanup
         try:
             for w in (wt, wth):
+                if os.path.islink(w):  # the test replaced its folder: never walk the target
+                    os.unlink(w)
                 for root, dirs, _ in os.walk(w):  # a read-only folder the test made; a link may lead out of the worktree
                     for d in dirs:
                         if not os.path.islink(os.path.join(root, d)):

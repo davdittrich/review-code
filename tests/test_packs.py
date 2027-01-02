@@ -146,9 +146,10 @@ class ContentRouting(unittest.TestCase):
         return [n for n, _ in plan._match_packs([path], {path: [(1, text)]}, False)]
 
     def test_a_query_in_code_loads_the_sql_pack(self):
-        for path, text in (("app.py", 'cur.execute(q)'), ("views.py", "for b in Book.objects.all():"), ("a.ts", 'const q = "SELECT a FROM t"')):
+        for path, text in (("app.py", 'cur.execute(q)'), ("app.py", "self._conn.cursor().execute(q)"), ("app.py", 'c.execute("insert into t values (1)")'), ("app.py", "c.execute(f'UPDATE tbl SET a = 1')"),
+                           ("views.py", "for b in Book.objects.all():"), ("a.ts", 'const q = "SELECT a FROM t"')):
             self.assertIn("sql", self.packs(path, text), text)
-        for text in ("x = select(a, from_=b)", "self.objects.append(x)", "tree.query(point)", "from git.objects.base import Object"):
+        for text in ("x = select(a, from_=b)", "self.objects.append(x)", "tree.query(point)", "Command().execute()", "task.execute('update')", "from git.objects.base import Object"):
             self.assertNotIn("sql", self.packs("app.py", text), text)
         self.assertIn("sql", self.packs("a.js", "const r = await pool.query(q)"))
 

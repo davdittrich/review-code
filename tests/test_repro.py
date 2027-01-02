@@ -242,10 +242,11 @@ class Rules(Base):
     def test_a_read_only_folder_of_the_test_leaves_no_worktree(self):
         run = self.start()
         far = os.path.join(self.tmp, "far")
-        os.mkdir(far, 0o755)
+        os.mkdir(far)
+        os.chmod(far, 0o755)  # whatever the umask
         src = "import os\nos.symlink(%r, 'ln')\nos.mkdir('d'); open('d/f', 'w').close(); os.chmod('d', 0o555); os.remove('.git')\n" % far
         try:
-            self.repro(run, "t.py", [sys.executable, "t.py"], src)
+            self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], src)[1]["exit"], 0)
             self.assert_clean(run)
             self.assertEqual(os.stat(far).st_mode & 0o777, 0o755)
         finally:
@@ -255,7 +256,17 @@ class Rules(Base):
 
     def test_a_test_that_removes_its_git_file_leaves_no_worktree(self):
         run = self.start()
-        self.repro(run, "t.py", [sys.executable, "t.py"], "import os\nos.remove('.git')\n")
+        self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], "import os\nos.remove('.git')\n")[1]["exit"], 0)
+        self.assert_clean(run)
+
+    def test_a_test_that_replaces_its_worktree_with_a_link_changes_nothing_outside(self):
+        run = self.start()
+        far = os.path.join(self.tmp, "far")
+        os.makedirs(os.path.join(far, "child"))
+        os.chmod(os.path.join(far, "child"), 0o755)
+        src = "import os, shutil\nw = os.getcwd()\nshutil.rmtree(w)\nos.symlink(%r, w)\n" % far
+        self.assertEqual(self.repro(run, "t.py", [sys.executable, "t.py"], src)[1]["exit"], 0)
+        self.assertEqual(os.stat(os.path.join(far, "child")).st_mode & 0o777, 0o755)
         self.assert_clean(run)
 
     def test_the_record_of_a_missing_unrelated_worktree_stays(self):

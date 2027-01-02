@@ -7,6 +7,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gitfix  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "scripts", "check-package.sh")
 SOURCES = os.path.join("skills", "review-code", "agents")
@@ -128,7 +131,7 @@ class GateMutations(unittest.TestCase):
 
     def test_an_unmerged_index_fails_the_export_instead_of_checking_head(self):
         def git(*a, data=None):
-            return subprocess.run(["git", "-C", self.tree, "-c", "user.name=t", "-c", "user.email=t@t", *a], input=data, stdout=subprocess.PIPE, check=True).stdout
+            return subprocess.run(["git", "-C", self.tree, *a], input=data, env=gitfix.env(), stdout=subprocess.PIPE, check=True).stdout
         git("init", "-q")
         git("add", "-A")
         git("commit", "-q", "-m", "x")

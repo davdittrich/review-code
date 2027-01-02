@@ -141,8 +141,9 @@ PACKS = (
     ("r", ("*.R", "*.r", "*.Rmd", "*.rmd", "DESCRIPTION", "NAMESPACE"), None, None),
     ("js-ts", ("*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs", "package.json"), None, None),
     ("sql", ("*.sql",), re.compile(
-        r"\.(?:execute|executemany|executescript)\("
-        r"|\b(?:db|conn|connection|client|pool|knex|session|sequelize|cursor|cur|tx|trx)\.query\("
+        r"\.(?:executemany|executescript)\("
+        r"|(?:\b|_)(?:db|conn|connection|client|pool|knex|session|sequelize|engine|cursor|cur|tx|trx)(?:\(\))?\.(?:execute|query)\("
+        r"|\.execute\(\s*\w{0,2}[\"']+\s*(?i:select|insert\s+into|update\s+\w+|delete\s+from|with|create|alter|drop|truncate|pragma)\b"
         r"|\.objects\.(?:all|filter|get|exclude|values|raw|create|bulk_create|select_related|prefetch_related|get_or_create"
         r"|update_or_create|annotate|aggregate|order_by|count|first|last|exists|in_bulk|using)\("
         r"|\bSELECT\b[^\n]*\bFROM\b"), None),

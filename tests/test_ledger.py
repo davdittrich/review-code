@@ -1564,7 +1564,8 @@ class Spec(Base):
                 ("glab", "https://git.example.com:8443/g/p/-/issues/3", "git.example.com:8443/g/p"),
                 ("gh", "https://ghe.example.com:8443/o/r/issues/3", "ghe.example.com:8443/o/r"),
                 ("glab", "see g/sub/p#5", "git.example.com/g/sub/p"), ("gh", "see g/sub/p#5", None),
-                ("glab", "src/app.py#12 docs/a/b.md#3 src/main/Foo.kt#1", None),
+                ("glab", "src/app.py#12 docs/a/b.md#3 src/main/Foo.kt#1 docs/a/readme.markdown#3 http://localhost:3000/docs/page#2", None),
+                ("glab", "Git.Example.Com/g/sub/p#5", "git.example.com/g/sub/p"), ("glab", "Fixes:g/p#3", "git.example.com/g/p"),
                 ("glab", "see git.example.com/g/sub/p#5", "git.example.com/g/sub/p")):
             with self.subTest(text=text, tool=tool):
                 self.assertEqual([r[1] for r in ledger._xrefs([text], tool, "git.example.com" if tool == "glab" else "github.com")],
