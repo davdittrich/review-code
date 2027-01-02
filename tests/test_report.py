@@ -1,6 +1,7 @@
 """report.py on real target.py and ledger.py run dirs: finder line -> verdict -> schema v1 document."""
 import ast
 import hashlib
+import sys
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import tracemalloc
 import types
 from unittest import mock
 import unittest
+from contextlib import redirect_stdout
 
 import paths  # noqa: F401
 
@@ -19,8 +21,11 @@ SCRIPTS = paths.SCRIPTS
 
 import gitfix  # noqa: E402
 from gitfix import cli, fid, lines, wire  # noqa: E402,F401
+import post  # noqa: E402
 import report  # noqa: E402
+import target  # noqa: E402
 import test_pinned as tp  # noqa: E402
+import test_post as tpost  # noqa: E402
 
 BASE = {"src/calc.py": "def load():\n    return 1\n"}
 FEAT = "def load():\n    return 1\n\ndef add(a, b):\n    return a - b\n"  # lines 3 to 5 are added
@@ -84,7 +89,7 @@ class Tracer(Base):
         self.assertEqual((out["status"], len(out["ids"])), ("ok", 1))
         fid = out["ids"][0]
         self.assertRegex(fid, "^" + report.ID_RE + "$")
-        self.assertEqual(out["dropped"], {"invalid": 0, "do_not_flag": 0})
+        self.assertEqual(out["dropped"], {"invalid": 0})
         hand = os.path.join(self.run_dir, "handoff", fid + ".md")
         self.assertEqual(out["handoff"], os.path.dirname(hand))
         with open(hand, encoding="utf-8") as fh:
@@ -294,13 +299,80 @@ class Derivation(Base):
         self.verdicts(verdict((Q_OLD, 5)))
         self.assertEqual(self.doc()["findings"][0]["origin"], "introduced")  # lines 6 and 7 are added
 
-    def test_lint_ignore_line_is_dropped_at_ingest(self):
-        out = self.ingest(cand(Q_SQ, 17), cand(Q_ADD, 8))
-        self.assertEqual((len(out["ids"]), out["dropped"]), (1, {"invalid": 0, "do_not_flag": 1}))
-        self.assertEqual(self.doc()["dropped"]["do_not_flag"], 1)
-        for marker in ("noqa", "type: ignore", "pylint: disable", "eslint-disable", "@ts-ignore", "@ts-expect-error",
-                       "nolint", "NOSONAR", "rubocop:disable", "#[allow(dead_code)]", "@SuppressWarnings", "nosec"):
-            self.assertRegex("x = 1  // " + marker.upper(), report.LINT_IGNORE, marker)
+    def test_security_finding_with_noqa_needs_changes(self):
+        self.ingest(cand(Q_SQ, 17, severity="blocking", category="security"), {"inspected": ["src/calc.py"]})
+        i = fid("src/calc.py", "security", Q_SQ)
+        self.assertEqual(json.loads(self.rep("status")[1])["ids"], [i])
+        self.verdicts(dict(verdict((Q_SQ, 17)), id=i))
+        self.assertEqual(self.doc()["verdict"], "Needs changes")
+
+    def dropped_run(self, reason="covered by the caller"):
+        """One refuted finding (line 8) and one pre-existing suggestion (line 5), beside one confirmed (line 11)."""
+        self.ingest(cand(Q_ADD, 8), cand(Q_MUL, 11), cand(Q_OLD, 5, severity="suggestion", title="old div"),
+                    {"inspected": ["src/calc.py"]})
+        self.verdicts(verdict((Q_ADD, 8), "refuted", reason=reason), verdict((Q_MUL, 11)))
+        return fid("src/calc.py", "bug", Q_ADD), fid("src/calc.py", "bug", Q_OLD)
+
+    def test_refuted_finding_is_listed(self):
+        ref, _ = self.dropped_run()
+        row = {"id": ref, "path": "src/calc.py", "line": 8, "title": "add subtracts", "severity": "required",
+               "reason": "refuted: covered by the caller"}
+        self.assertIn(row, self.doc()["dropped_findings"])
+        self.assertIn("- [%s] src/calc.py:8  add subtracts (required): refuted: covered by the caller" % ref,
+                      self.rep("render")[1])
+        self.assertEqual(json.loads(self.rep("status")[1])["dropped_findings"], [row])
+
+    def test_minor_on_unchanged_line_is_listed(self):
+        _, old = self.dropped_run()
+        row = {"id": old, "path": "src/calc.py", "line": 5, "title": "old div", "severity": "suggestion",
+               "reason": "minor finding on an unchanged line"}
+        self.assertIn(row, self.doc()["dropped_findings"])
+        self.assertIn("- [%s] src/calc.py:5  old div (suggestion): minor finding on an unchanged line" % old,
+                      self.rep("render")[1])
+
+    def test_dropped_counts_match_list(self):
+        self.dropped_run()
+        d = self.doc()
+        why = [r["reason"].split(":")[0] for r in d["dropped_findings"]]
+        self.assertEqual((d["dropped"]["refuted"], d["dropped"]["do_not_flag"], len(why)),
+                         (why.count("refuted"), why.count("minor finding on an unchanged line"), 2))
+
+    def test_dropped_list_leaves_verdict_sarif_fix_and_post_unchanged(self):
+        self.assertEqual(cli("ledger.py", ["trust", "set", "own", "--run", self.run_dir], self.repo, self.tmp)[0], 0)
+        target_json = os.path.join(self.run_dir, "target.json")
+        with open(target_json, encoding="utf-8") as fh:
+            local = fh.read()
+
+        def outputs(listed):
+            rec = os.path.join(self.run_dir, "target.json")
+            target.write_private(rec, local)
+            self.rep("discard")
+            if listed:
+                self.dropped_run()
+            else:
+                self.ingest(cand(Q_MUL, 11), {"inspected": ["src/calc.py"]})
+                self.verdicts(verdict((Q_MUL, 11)))
+            self.assertEqual(len(self.doc()["dropped_findings"]), 2 if listed else 0)
+            cmd = "".join(w + "\n" for w in (sys.executable, "-B", "-c", "pass"))
+            fixed = cli("fix.py", ["plan", "--run", self.run_dir], self.repo, self.tmp, cmd.encode())[1]
+            self.assertIn("1 to apply", fixed)
+            sarif = self.rep("render", extra=["--format", "sarif"])[1]
+            target.write_private(rec, json.dumps(dict(json.loads(local), kind="pr", url=tpost.PR_URL, number=7)))
+            out = io.StringIO()
+            with mock.patch.object(post, "_cli", tpost.FakeGitHub(self.run_dir)), redirect_stdout(out):
+                self.assertEqual(post.main(["build", "--run", self.run_dir]), 0, out.getvalue())
+            with open(os.path.join(self.run_dir, "post", "payload.json"), "rb") as fh:
+                return self.doc()["verdict"], sarif, fixed, fh.read()
+
+        self.assertEqual(outputs(False), outputs(True))
+
+    def test_dropped_text_is_escaped(self):
+        self.ingest(cand(Q_ADD, 8, title="a\u202eb\x1b[31m"), {"inspected": ["src/calc.py"]})
+        self.verdicts(verdict((Q_ADD, 8), "refuted", reason="x\u202ey\nz"))
+        for out in (self.rep("render")[1], self.rep("status")[1]):
+            self.assertNotIn("\u202e", out)
+            self.assertNotIn("\\u202e", out)
+            self.assertIn("<U+202E>", out)
 
     def test_invalid_candidates_are_counted_and_prose_is_not(self):
         os.symlink("/etc/hostname", os.path.join(self.run_dir, "tree", "link.py"))
@@ -865,6 +937,37 @@ class MultiLane(Lanes):
         self.assertEqual(sorted(os.listdir(out["handoff"])), sorted(i + ".md" for i in out["ids"]))
 
 
+MARKERS = ("noqa", "type: ignore", "pylint: disable", "eslint-disable", "@ts-ignore", "@ts-expect-error",
+           "nolint", "NOSONAR", "rubocop:disable", "#[allow(dead_code)]", "@SuppressWarnings", "nosec")
+
+
+class Markers(Base):
+    base_files = {"src/calc.py": "x = 0\n", "src/run.py": "x = 0\n"}
+    feat_files = {"src/calc.py": "# noqa\nimport os\n\ndef add(a, b):\n    return a - b\n",
+                  "src/run.py": "import subprocess\n\ndef run(c):\n    subprocess.run(c, shell=True)  # noqa: E501\n",
+                  "src/m.py": "".join("v%d = %d  # %s\n" % (n, n, m) + "\n" * 19 for n, m in enumerate(MARKERS))}
+
+    def accepted(self, *objs):
+        out = self.ingest(*objs)
+        calls = json.loads(self.rep("status")[1])["verify_calls"]
+        self.assertEqual(sorted(i for c in calls for i in c["ids"]), sorted(out["ids"]))
+        return len(out["ids"])
+
+    def test_issue_rows_reach_a_verifier(self):
+        for span in ({"line": 5}, {"line": 1, "end_line": 5}):
+            self.rep("discard")
+            self.assertEqual(self.accepted(dict(CAND, **span)), 1, span)
+
+    def test_noqa_in_comment_or_string_has_no_effect(self):
+        self.assertEqual(self.accepted(dict(CAND, line=1, end_line=5), dict(
+            CAND, path="src/run.py", line=4, category="security", quote="subprocess.run(c, shell=True)")), 2)
+
+    def test_no_marker_drops_a_finding(self):
+        rows = [dict(CAND, path="src/m.py", line=20 * n + 1, quote="v%d = %d" % (n, n), title=m) for n, m in enumerate(MARKERS)]
+        self.assertEqual(self.accepted(*rows), len(MARKERS))
+        self.assertEqual(self.doc()["dropped"]["do_not_flag"], 0)
+
+
 class Coverage(Lanes):
     base_files = dict(BASE, **{"src/other.py": "x = 1\n"})
     feat_files = {"src/calc.py": FEAT, "src/other.py": "x = 2  # noqa\n"}
@@ -904,10 +1007,10 @@ class Coverage(Lanes):
         hushed = dict(CAND, path="src/other.py", line=1, quote="x = 2")
         self.lane("defects", CAND, hushed, {"summary": "first"}, {"inspected": ["src/calc.py"]})
         first = self.stored()
-        self.assertEqual(self.lane("defects", CAND, twin)["lane_dropped"]["do_not_flag"], 1)  # no inspected line: an added reply replaces nothing, so it is taken
+        self.lane("defects", CAND, twin)  # no inspected line: an added reply replaces nothing, so it is taken
         got = self.stored()
-        self.assertEqual(([c["title"] for c in got["candidates"]], got["complete"], got["inspected"], got["summary"]),
-                         ([first["candidates"][0]["title"], "other"], True, ["src/calc.py"], "first"))
+        self.assertEqual((sorted(c["title"] for c in got["candidates"]), got["complete"], got["inspected"], got["summary"]),
+                         (sorted([c["title"] for c in first["candidates"]] + ["other"]), True, ["src/calc.py"], "first"))
         self.assertEqual((self.status()["uninspected"], self.unread()), ({"defects": 1}, "src/other.py\n"))
 
     def test_a_refused_nit_does_not_replace_the_first_reply(self):
@@ -3902,7 +4005,7 @@ class Dispositions(Lanes):
         self.assertEqual([(d["index"], d["disposition"], d["reason"]) for d in out["dispositions"]],
                          [(1, "rejected", "bad-type"), (2, "accepted", None)])
         self.assertEqual(out["dropped"]["invalid"], 2)  # cumulative over lanes, as before
-        self.assertEqual(out["lane_dropped"], {"invalid": 1, "do_not_flag": 0})  # this lane's own count
+        self.assertEqual(out["lane_dropped"], {"invalid": 1})  # this lane's own count
         out = self.lane("defects", mc(5), self.INS)
         self.assertEqual((out["dropped"]["invalid"], out["lane_dropped"]["invalid"]), (1, 0))
 

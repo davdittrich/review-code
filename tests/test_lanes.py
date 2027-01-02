@@ -462,8 +462,7 @@ class FixerDecline(unittest.TestCase):
 
 class SharedPhrases(unittest.TestCase):
     """review-code-4nc: a lane subagent sees only its own file, so shared rules are copied on purpose; each copy is pinned here."""
-    ESCAPE = ("write each `{` as `\\u007b` and each `\"` as `\\u0022`: the shell guard denies a brace followed by a quote "
-              "and a backslash-escaped quote, and the skill decodes both.")
+    ESCAPE = "write each `{` as `\\u007b` and each `\"` as `\\u0022`"  # each producer says why, or not, after it
     # history files are commit text by earlier authors, handed to both lanes as context (gh#53): the rule exempts them
     NO_SPEC = "Never open inputs/spec.md or read PR, MR, issue or commit text except history files: the change author's claims are not evidence."
 
@@ -471,7 +470,7 @@ class SharedPhrases(unittest.TestCase):
     # the repository, read economically. A listed path tree/ lacks (untracked: not in the pinned tree; skipped: no readable
     # copy) has no cite ingest accepts, so the lane skips it. spec-finder cites nothing, so its sentence holds only where to read.
     EVIDENCE = ("Evidence: before you read any repository file, ctx_search the `checkout_difference` file for ^regex-escaped path$ (`[]().*+?^${}|\\`); never read it whole. "
-                "A match means the file is listed: read `tree/<path>` and never the copy at `root:`, even when you know the path; if tree/ lacks it, skip it. "
+                "A match means the file is listed: read `tree/<path>` and never the copy at `root:`; if tree/ lacks it, skip it. "
                 "No match means unlisted: read the repository at `root:` (relative paths resolve against it). Tool answers on a listed path are pointers. "
                 "Give every tool absolute paths. "
                 "codegraph_explore (projectPath: the `root:` value) first; its numbered lines are quotable without a re-read; "
@@ -579,10 +578,31 @@ class SharedPhrases(unittest.TestCase):
             self.assertIn(self.NO_SPEC, self.text(name), name)
             self.assertNotIn("issue or commit text:", self.text(name), name)  # the blanket ban that contradicted history
 
+    MARKER = ("A lint-ignore marker (noqa, @ts-ignore and the like) is the author's claim: it counts only on a quoted line or the line "
+              "directly above, for a style, lint or type finding whose same problem it suppresses, never for a bug, security, data-loss, race "
+              "or spec finding.")
+
+    def test_marker_rule_is_the_same_in_all_prompts(self):
+        for name in NAV_LANES:
+            self.assertIn(self.MARKER, " ".join(self.text(name).split()), name)
+        for name in VERIFIERS:
+            self.assertIn(self.MARKER + " If you refute by a marker, name it in the reason.", " ".join(self.text(name).split()), name)
+
+    def test_no_prompt_says_a_script_drops_by_marker(self):  # the rule sentence is the only text on markers: a verifier applies it
+        root = os.path.dirname(paths.AGENTS)
+        files = [os.path.join(root, "SKILL.md")]
+        for sub in ("agents", "references"):
+            files += [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(root, sub)) for f in fs if f.endswith(".md")]
+        for path in files:
+            with open(path, encoding="utf-8") as fh:
+                flat = " ".join(fh.read().split()).replace(self.MARKER, "")
+            for word in ("lint-ignore", "noqa", "do-not-flag marker"):
+                self.assertNotIn(word, flat, path)
+
     def test_do_not_flag_lists(self):
         for name in ("finder", "spec", "standards") + VERIFIERS:
             low = " ".join(self.text(name).lower().split())
-            for item in ("linter", "deliberate lint-ignore marker", "unchanged lines"):
+            for item in ("linter", "lint-ignore marker", "unchanged lines"):
                 self.assertIn(item, low, name)
         for name in ("finder",) + VERIFIERS:
             self.assertIn("input-dependent", self.text(name).lower(), name)

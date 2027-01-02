@@ -620,13 +620,20 @@ class Packs(Fixture):
         for lane, text in before.items():
             self.assertEqual(self.read("inputs/%s.md" % lane), text, lane)
 
+    def author(self):
+        """inputs/spec.md without what plan.py appends; the only section it appends here is Scope."""
+        import plan as mod
+        text, tail = self.read("inputs/spec.md").split(mod.NIT_MARK)
+        self.assertEqual(re.findall("(?m)^## .*", tail), ["## Scope"])
+        return text
+
     def test_a_spec_text_holding_a_nit_mode_heading_survives_a_plan_with_or_without_the_flag(self):
         path = os.path.join(self.run_dir, "inputs", "spec.md")
         with open(path, "a", encoding="utf-8") as fh:
             fh.write("\n## Nit mode\nauthor text\n")
         before = self.read("inputs/spec.md")
         self.run_plan()
-        self.assertEqual(self.read("inputs/spec.md"), before)
+        self.assertEqual(self.author(), before)
         self.run_plan("--nit")
         self.assertTrue(self.read("inputs/spec.md").startswith(before))
 
@@ -646,7 +653,7 @@ class Packs(Fixture):
         self.assertEqual((again.count("Severity `nit` is allowed here"), again.count("Old wording"), again.count("author text")), (1, 0, 1))
         self.assertEqual(again, text)
         self.run_plan()
-        self.assertEqual(self.read("inputs/spec.md"), before)
+        self.assertEqual(self.author(), before)
 
     def test_nit_combines_with_lean(self):
         p = self.run_plan("--tier", "lean", "--nit")
@@ -740,12 +747,19 @@ SMALL = "y = 1\n\n\n\n"  # 10 bytes
 
 
 class ShardBase(Fixture):
-    """Path and repo targets; SHARD_BYTES is patched small, so plan runs in process."""
+    """Path and repo targets; SHARD_BYTES is patched small, so plan runs in process. The default is the scope text of the largest
+    file: no file is split."""
     pin_args = ["."]
 
-    def run_plan(self, shard_bytes=1, cfg=None, tier="standard", **kw):
+    def largest(self):
+        import coverage, ledger
+        tj = target.load_target(self.run_dir)
+        blobs = ledger.regular_blobs(tj["pinned_tree"], tj["included"], tj["repo"])
+        return max(len(coverage.render(rows, [[1, len(rows)]]).encode()) for _, rows, _ in coverage.files(tj, blobs))
+
+    def run_plan(self, shard_bytes=None, cfg=None, tier="standard", **kw):
         import plan as mod
-        with mock.patch.object(mod, "SHARD_BYTES", shard_bytes), mock.patch.dict(os.environ):
+        with mock.patch.object(mod, "SHARD_BYTES", shard_bytes or self.largest()), mock.patch.dict(os.environ):
             for k in ENV_VARS:
                 os.environ.pop(k, None)
             mod.plan(self.run_dir, tier, cfg or {}, **kw)
@@ -810,7 +824,7 @@ class ShardMerge(ShardBase):
     feat_files = {"small1/m.py": SMALL + "#\n"}
 
     def test_big_group_splits_and_small_groups_merge(self):
-        p = self.run_plan(shard_bytes=100)
+        p = self.run_plan(shard_bytes=155)  # as scope text 79 + 79 for the big files, 39 + 35 for the small ones
         files = [sorted(s["files"]) for s in p["shards"]]
         self.assertEqual(len(files), 2)  # the two big groups stay apart; the small ones share one shard
         self.assertEqual(sorted(len(f) for f in files), [1, 3])
@@ -877,28 +891,100 @@ class ShardFileCap(ShardBase):  # review-code-5jeu: CAP_FIND patched to 3 instea
         self.assertEqual([x for x in p["skipped"] if x["what"].startswith("shard ")], [])
         self.assertEqual([t for t in self.lane_inputs(p) if "more included files" in t], [])
 
-    def assert_nothing_written(self):  # review-code-1117: the size guard runs before any pack or shard directory exists
-        self.assertEqual([d for d in ("shards", os.path.join("inputs", "packs")) if os.path.exists(os.path.join(self.run_dir, d))], [])
 
-    def test_a_spawned_call_that_would_be_cut_off_is_refused(self):
-        import plan as mod, target, ledger
-        with mock.patch.object(ledger, "CAP_FIND", self.CAP), mock.patch.object(mod, "_groups", lambda f, s: [sorted(f)]):
-            with self.assertRaises(target.Refuse) as cm:
-                self.run_plan(shard_bytes=mod.SHARD_BYTES)
-        self.assertEqual(cm.exception.reason, "internal-error")
-        self.assertNotRegex(cm.exception.detail, r"d/f")  # numbers only
-        self.assert_nothing_written()
+class ScopeFiles(ShardBase):
+    """gh#117: a path or repo lane reads one numbered scope file, so its turns do not grow with the number of files."""
+    base_files = {"a/big.py": "".join("row_%d = %d\n" % (i, i) for i in range(1, 41)), "b/small.py": PAD}
+    feat_files = {"b/small.py": PAD + "other = 2\n"}
 
-    def test_an_oversize_shard_among_valid_ones_is_refused(self):
-        import plan as mod, target, ledger
-        def groups(f, s):
-            f = sorted(f)
-            return [f[:5], f[5:]]
-        with mock.patch.object(ledger, "CAP_FIND", self.CAP), mock.patch.object(mod, "_groups", groups):
-            with self.assertRaises(target.Refuse) as cm:
-                self.run_plan(shard_bytes=mod.SHARD_BYTES)
-        self.assertEqual(cm.exception.reason, "internal-error")
-        self.assert_nothing_written()
+    def section(self, text):
+        return re.search(r"(?ms)^## Scope\n\n(.*?)(?=^## |\Z)", text).group(1)
+
+    def scopes(self, p):
+        return [self.read_text("shards", str(s["id"]), "scope.txt") for s in p["shards"]]
+
+    def test_an_unsharded_run_has_one_scope_file(self):
+        self.run_plan(shard_bytes=10 ** 6)
+        text = self.read_text("scope.txt")
+        self.assertTrue(text.startswith('=== "a/big.py"\n1\trow_1 = 1\n2\trow_2 = 2\n'), text[:60])
+        self.assertTrue(text.endswith('\n40\trow_40 = 40\n=== "b/small.py"\n1\tvalue = 1\n2\tother = 2\n'), text[-60:])
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.run_dir, "scope.txt")).st_mode), 0o600)
+
+    def test_large_file_ranges_cover_the_file(self):
+        p = self.run_plan(shard_bytes=200)
+        big = [s for s in p["shards"] if "a/big.py" in s["files"]]
+        self.assertGreater(len(big), 1)
+        self.assertEqual({tuple(s["files"]) for s in big}, {("a/big.py",)})
+        ranges = [s["ranges"]["a/big.py"] for s in big]
+        self.assertEqual([i for a, b in ranges for i in range(a, b + 1)], list(range(1, 41)))
+        self.assertEqual([self.read_json("shards", str(s["id"]), "target.json")["ranges"] for s in big], [s["ranges"] for s in big])
+        rest = [s for s in p["shards"] if "a/big.py" not in s["files"]]
+        self.assertEqual([("ranges" in s, s["files"]) for s in rest], [(False, ["b/small.py"])])
+        self.assertLessEqual(max(len(t.encode()) for t in self.scopes(p)), 200)
+
+    def test_scope_file_holds_every_line_of_the_shard(self):
+        import coverage
+        p = self.run_plan(shard_bytes=200)
+        for s, text in zip(p["shards"], self.scopes(p)):
+            rows = coverage.scope(self.run_dir, "defects@%d" % s["id"])
+            self.assertEqual(coverage.render(rows, [[1, len(rows)]]), text)  # what report.py renders again is what the lane got
+        got = [ln.split("\t", 1)[1] for t in self.scopes(p) for ln in t.split("\n") if "\t" in ln]
+        want = [ln for f in ("a/big.py", "b/small.py") for ln in self.git("show", "feat:" + f).split("\n")]
+        self.assertEqual(sorted(got), sorted(want))
+
+    def test_each_input_names_its_scope(self):
+        for size in (200, 10 ** 6):
+            p = self.run_plan(shard_bytes=size)
+            self.assertEqual(os.path.exists(os.path.join(self.run_dir, "scope.txt")), not p["shards"])
+            for c in p["calls"]:
+                with self.subTest(size=size, lane=c["lane"], shard=c["shard"]):
+                    base = os.path.dirname(os.path.dirname(c["input"]))
+                    path = os.path.join(base, "scope.txt")
+                    text = self.section(self.read_text(os.path.relpath(c["input"], self.run_dir)))
+                    with open(path, encoding="utf-8") as fh:
+                        self.assertIn("%s (%d lines)" % (json.dumps(path), fh.read().count("\n")), text)
+                    self.assertIn("number inside the row", text)
+
+    def test_the_estimate_counts_the_scope_file_once(self):
+        p = self.run_plan(shard_bytes=10 ** 6)
+        c = next(c for c in p["calls"] if c["lane"] == "defects")
+        size = os.path.getsize(c["input"]) + os.path.getsize(os.path.join(self.run_dir, "scope.txt"))
+        self.assertIn("about %d input tokens" % ((size + 3) // 4), next(x for x in p["preview"] if x.startswith("Call defects:")))
+
+
+class ManyFiles(ShardBase):
+    base_files = {"d%d/f%03d.py" % (i % 5, i): "def f_%d():\n    return %d\n" % (i, i) for i in range(250)}
+    feat_files = {"d0/f000.py": "x = 0\n"}
+
+    def setUp(self):
+        commit = gitfix.commit
+        def one_add(repo, files, message):  # one `git add` for 250 files
+            for rel, data in files.items():
+                os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+                with open(os.path.join(repo, rel), "w") as fh:
+                    fh.write(data)
+            gitfix.run(["git", "add", "-A"], repo)
+            return commit(repo, {}, message)
+        with mock.patch.object(gitfix, "commit", one_add):
+            super().setUp()
+
+    def test_250_files_fit_the_turn_limit(self):
+        """One scope file separates turns from files: the whole scope lies in scope files of at most 200 KB each."""
+        import plan as mod
+        self.assertEqual(mod.SHARD_BYTES, 200000)
+        for size, shards in ((mod.SHARD_BYTES, 0), (5000, 3)):
+            p = self.run_plan(shard_bytes=size)
+            self.assertEqual(len(p["shards"]), shards)
+            homes = [s["run"] for s in p["shards"]] or [self.run_dir]
+            texts = []
+            for d in homes:
+                with open(os.path.join(d, "scope.txt"), encoding="utf-8") as fh:
+                    texts.append(fh.read())
+            self.assertLessEqual(max(len(t.encode()) for t in texts), size)
+            heads = [json.loads(ln[4:]) for t in texts for ln in t.split("\n") if ln.startswith("=== ")]
+            self.assertEqual(sorted(heads), self.read_json("target.json")["included"])
+            self.assertEqual(sum(t.count("\n") for t in texts) - len(heads), 249 * 2 + 1)
+            self.assertEqual([x for x in p["preview"] if x.startswith("Warning: call")], [])
 
 
 class ShardNitSources(ShardBase):
@@ -1021,6 +1107,10 @@ class DiffShards(ShardBase):
             own = [(n, t) for n, _, t in sanitize.sections(self.read_text("shards", str(s["id"]), "change.diff"))]
             self.assertEqual(sorted(n for n, _ in own), s["files"])
             texts += [t for _, t in own]
+            path = os.path.join(s["run"], "change.diff")
+            lines = self.read_text("shards", str(s["id"]), "change.diff").count("\n")
+            for lane in ("defects", "standards"):
+                self.assertIn("## Scope\n\nScope file: %s (%d lines)" % (json.dumps(path), lines), self.read_text("shards", str(s["id"]), "inputs", lane + ".md"))
         self.assertEqual(sorted(texts), sorted(t for _, _, t in sanitize.sections(self.read_text("change.diff"))))
 
     def test_a_diff_in_one_deep_directory_is_cut_by_bytes_too(self):
@@ -1179,12 +1269,13 @@ BLOB_BYTES = 3 * 10 ** 6  # under target.MAX_FILE (4,000,000)
 
 
 class ScanHeadMemory(ShardBase):
-    """review-code-q35e.2: plan keeps the head bytes and line count of each pinned blob and drops the blob before the next,
-    so peak memory follows one blob (the reader may hold a copy of it), not their sum. Runs in process, so tracemalloc sees it."""
+    """review-code-q35e.2: plan writes the scope text of each pinned blob to disk, keeps its head and line count and drops the blob
+    before the next, so peak memory follows one blob (its text, rows and rendered rows), not their sum. Runs in process, so
+    tracemalloc sees it."""
     base_files = {"f%d.txt" % i: (("%d" % i) * 99 + "\n") * (BLOB_BYTES // 100) for i in range(10)}
     feat_files = {"z.txt": "z = 1\n"}
 
-    def test_ten_large_blobs_peak_under_three_blobs(self):
+    def test_ten_large_blobs_peak_follows_one_blob(self):
         import tracemalloc
         tracemalloc.start()
         try:
@@ -1192,7 +1283,7 @@ class ScanHeadMemory(ShardBase):
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
-        self.assertLess(peak, 3 * BLOB_BYTES)  # one blob plus the reader's copy; ten held at once is 30 MB
+        self.assertLess(peak, 12 * BLOB_BYTES)  # one blob as text, rows and rendered rows takes 9; ten files of rows take over 70
 
 
 class ToolsByTrust(ShardBase):
@@ -1369,7 +1460,7 @@ class ShardsPinnedStat(ShardBase):
                 fh.write(BIG * 100)  # the checkout now weighs 6010 bytes a file, the pin 10
         import plan as mod
         with mock.patch.object(mod, "CHURN_DAYS", 3650):  # reaches the fixed 2026 fixture dates; git wraps a far larger window (#109)
-            p = self.run_plan(shard_bytes=25)  # pinned: two files share a shard
+            p = self.run_plan(shard_bytes=70)  # pinned: two files share a shard
         self.assertEqual([(s["files"], s["risk"]) for s in p["shards"]],
                          [(["auth/login.py"], 3.0), (["docs/guide.md", "util/helpers.py"], 2.0)])
 
@@ -1380,8 +1471,9 @@ class ShardsUncountedFile(ShardBase):
     feat_files = {"b/small.py": PAD + "z = 2\n"}
 
     def test_an_over_cap_file_adds_neither_its_churn_nor_its_lines_to_the_risk(self):
-        import plan as mod
-        with mock.patch.object(mod, "CHURN_DAYS", 3650), mock.patch.object(target, "MAX_FILE", 100):  # big.py is 400 bytes
+        import ledger, plan as mod
+        with mock.patch.object(mod, "CHURN_DAYS", 3650), mock.patch.object(target, "MAX_FILE", 100), \
+                mock.patch.object(ledger, "CAP_FIND", 1):  # big.py is 400 bytes; one file per shard, for it has no scope text
             p = self.run_plan(shard_bytes=300)
         self.assertEqual([(s["files"], s["risk"]) for s in p["shards"]], [(["b/small.py"], 2.0), (["a/big.py"], 1.0)])
 
@@ -1477,7 +1569,7 @@ class PreviewShards(ShardBase):
 
     def test_repo_target_confirms_and_shows_shards_without_paths(self):
         import plan as mod
-        with mock.patch.object(mod, "SHARD_BYTES", 1):
+        with mock.patch.object(mod, "SHARD_BYTES", 50):
             out = mod.plan(self.run_dir, "standard", {})
         self.assertTrue(out["confirm"])
         p = self.plan_json()
