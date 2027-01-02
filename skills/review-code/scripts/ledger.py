@@ -949,12 +949,12 @@ def _xrefs(prose: List[str], tool: str, host: str, files=()) -> List[tuple]:
     owner/repo#N (the target's `tool` and `host`), GitHub issue URLs (gh) and GitLab issue URLs (glab).
     Other trackers cannot be fetched. `files` holds the paths of the review: src/app.py#12 is a file and a line, no repository."""
     at = "" if host in ("", "github.com") else host + "/"  # a forge reads a bare owner/repo on its own host
-    named = re.compile(r"%s/(?=[^/]+/)" % re.escape(host.partition(":")[0]), re.I)  # the own host, written out
+    named = re.compile(r"\A%s/(?=[^/]+/)" % re.escape(host.partition(":")[0]), re.I)  # the own host, written out
     seen, out = set(), []
     for t in prose:
-        hits = [(m.start(), tool, at + (r[len(own.group()):] if own else r), m.group(2))
-                for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t) for r in [m.group(1)] for own in [named.match(r)]
-                if r not in files and not _FILE_EXT.search(r) and not sanitize.is_prose_file(r)
+        hits = [(m.start(), tool, at + r, m.group(2))
+                for m in (_GL_XREF if tool == "glab" else _XREF).finditer(t) for full in [m.group(1)] for r in [named.sub("", full)]
+                if full not in files and not _FILE_EXT.search(r) and not sanitize.is_prose_file(r)
                 and not (r.count("/") > 1 and _ANY_EXT.search(r))]
         for m in _GH_URL.finditer(t):
             h = _host(m.group(1))

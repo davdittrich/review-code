@@ -1569,7 +1569,9 @@ class Spec(Base):
                 ("gh", "docs/readme.markdown#3 src/Foo.kt#1 R/utils.R#12 doc/a.adoc#1 http://localhost:3000/page#2", None),
                 ("gh", "see socketio/socket.io#1", "socketio/socket.io"),
                 ("glab", "Git.Example.Com/g/sub/p#5", "git.example.com/g/sub/p"), ("glab", "Fixes:g/p#3", "git.example.com/g/p"),
-                ("glab", "see git.example.com/g/sub/p#5", "git.example.com/g/sub/p")):
+                ("glab", "see git.example.com/g/sub/p#5", "git.example.com/g/sub/p"),
+                ("glab", "git.example.com/socketio/socket.io#1", "git.example.com/socketio/socket.io"),
+                ("glab", "git.example.com/src/main/Foo.vue#1", None)):
             with self.subTest(text=text, tool=tool):
                 self.assertEqual([r[1] for r in ledger._xrefs([text], tool, "git.example.com" if tool == "glab" else "github.com")],
                                  [want] if want else [])
