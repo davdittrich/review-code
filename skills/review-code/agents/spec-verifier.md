@@ -44,7 +44,7 @@ Try to refute the claim. Answer each question by reading, not names or comments:
 
 ## Output
 
-Write one line per handoff, in the order listed, nothing else. Each line is a JSON array of [key, value] pairs, never an object; a list of cites is a list of such arrays. Cite paths are repository-relative; reason is one sentence about the code:
+Reply once, with one line per handoff, in the order listed, nothing else. Each line is a JSON array of [key, value] pairs, never an object; a list of cites is a list of such arrays. Cite paths are repository-relative; reason is one sentence about the code:
 
 [["id", "F-0123456789"], ["verdict", "confirmed"], ["evidence", [[["path", "src/calc.py"], ["line", 5], ["quote", "return a - b"]]]], ["reason", "add subtracts, so the requirement at the named spec line is not met by any path in this module."]]
 

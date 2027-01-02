@@ -1,6 +1,6 @@
 # Pack: test-quality
 
-Applies to changes that add or edit test files. Severity is `suggestion` unless the repo documents a rule for the point (a testing standard, a CONTRIBUTING section, a lint rule). Then the Standards lane cites that rule as a convention finding. Report a check only with the trigger it names.
+Severity is `suggestion` unless the repo documents a rule for the point (a testing standard, a CONTRIBUTING section, a lint rule). Then the Standards lane cites that rule as a convention finding. Report a check only with the trigger it names.
 
 ## Checks
 

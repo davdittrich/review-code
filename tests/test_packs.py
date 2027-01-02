@@ -14,7 +14,6 @@ import report  # noqa: E402
 
 PACK_NAMES = ("security-owasp", "concurrency", "api-compat", "data-migrations", "llm-generated-code",
               "python", "r", "js-ts", "sql", "test-quality")
-OWN_AXES = set(report.LANE_CATEGORIES["defects"]) | set(report.LANE_CATEGORIES["standards"])
 BANNED = re.compile(r"slop|lazy|lazi", re.IGNORECASE)  # D-14: internal pejoratives never ship
 BULLET_CAT = re.compile(r"\(`([a-z-]+)`\)\s*$")
 
@@ -60,13 +59,15 @@ class Structure(unittest.TestCase):
                 self.assertGreaterEqual(len(bullets(secs["Sources"])), 1)
                 self.assertGreaterEqual(len(bullets(secs["Checks"])), 2)
 
-    def test_check_categories_are_on_a_lane_axis(self):
+    def test_every_check_is_taken_by_a_lane(self):
+        taken = re.search(r"take their ([^;]*) checks;", " ".join(read(os.path.join(paths.AGENTS, "standards.md")).split())).group(1)
+        owned = set(report.LANE_CATEGORIES["defects"]) | set(re.findall(r"`([a-z]+)`", taken))
         for name in self.packs():
             for b in bullets(sections(read(pack_path(name)))["Checks"]):
                 with self.subTest(pack=name, check=b[:50]):
                     m = BULLET_CAT.search(b)
                     self.assertIsNotNone(m, "check must end with its category in backticks")
-                    self.assertIn(m.group(1), OWN_AXES)
+                    self.assertIn(m.group(1), owned)
 
     def test_smell_baseline(self):
         text = read(os.path.join(REFS, "smells.md"))
@@ -114,7 +115,7 @@ class ContractCoverage(unittest.TestCase):
             with self.subTest(pack=stem, rows=rows):
                 self.assertTrue(os.path.exists(pack_path(stem)))
 
-    def test_all_nine_packs_exist(self):
+    def test_all_named_packs_exist(self):
         packs_dir = os.path.join(REFS, "packs")
         self.assertEqual(sorted(f[:-3] for f in os.listdir(packs_dir) if f.endswith(".md")), sorted(PACK_NAMES))
 

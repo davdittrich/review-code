@@ -487,7 +487,7 @@ class SharedPhrases(unittest.TestCase):
     READERS = NAV_LANES + ("spec-finder",)
     # The cap is the real total of the six reader prompts: slack would let a clause in unpaid. Raised as the evidence clause and
     # inspected-line text grew; the owner allows net added text (review-code-wcmq).
-    READER_BYTES = 38810
+    READER_BYTES = 39007
 
     def text(self, name):
         return "\n".join(parts(name)[1])
@@ -645,6 +645,12 @@ class CcrKeepRules(unittest.TestCase):
             rows = {r.split("|")[1].strip(): r.split("|")[3].strip() for r in f if r.startswith(("| L96 ", "| L108 "))}
         self.assertEqual(rows, {"L96": "drop", "L108": "drop"})
 
+    def test_the_delta_row_names_the_scripts_that_hold_the_earlier_round(self):
+        with open(os.path.join(ROOT, "docs", "ccr-contract.md"), encoding="utf-8") as f:
+            row = next(r for r in f if r.startswith("| L96 "))
+        self.assertIn("`--since-last`", row)
+        self.assertIn("`prior.py`", row)
+
     def test_only_sota_lane_states_never_offer_options(self):
         """review-code-ib3j: L136 credits only the sota lane with 'never offer options'; reader prompts omit it on purpose (#57)."""
         agents = paths.AGENTS
@@ -663,11 +669,11 @@ class CcrKeepRules(unittest.TestCase):
 
 class ModelFacingTextCitesNoIds(unittest.TestCase):
     """review-code-ru3, review-code-ebq: the reason itself, not a planning ID or a path that never ships."""
-    ID = re.compile(r"\b(?:LANE|VERI|CTX|OUT|PKG|D)-\d+\b|\breview-code-[0-9a-z]{3}\b|\.planning/")
+    ID = re.compile(r"\b(?:LANE|VERI|CTX|OUT|PKG|D)-\d+\b|\breview-code-(?!(?:finder|sota|spec|spec-finder|spec-verifier|standards|verifier|fixer)\b)[0-9a-z]{3,}\b|\.planning/")
 
     def test_prompts_packs_and_scripts_cite_no_ids(self):
         skill = os.path.join(ROOT, "skills", "review-code")
-        files = [os.path.join(paths.AGENTS, f) for f in os.listdir(paths.AGENTS)]
+        files = [os.path.join(skill, "SKILL.md")] + [os.path.join(paths.AGENTS, f) for f in os.listdir(paths.AGENTS)]
         for sub in ("references", os.path.join("references", "packs")):
             d = os.path.join(skill, sub)
             files += [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".md")]
@@ -680,6 +686,14 @@ class ModelFacingTextCitesNoIds(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 for n, line in enumerate(f, 1):
                     self.assertNotRegex(line, left, "%s:%d" % (path, n))
+
+
+class Wording(unittest.TestCase):
+    def test_every_lane_that_words_a_finding_has_the_tone_rule(self):
+        for n in ("finder", "standards", "spec"):
+            with open(os.path.join(paths.AGENTS, n + ".md"), encoding="utf-8") as fh:
+                self.assertIn("State each problem plainly, as a fact about the code with its evidence; never label the code or its author.",
+                              " ".join(fh.read().split()), n)
 
 
 class ModelOverride(unittest.TestCase):

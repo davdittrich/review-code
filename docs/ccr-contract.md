@@ -24,11 +24,11 @@
 | L21 | Mindset section heading | adapt | Section kept as the stance block, holding the three attitudes after their rewrite. | SKILL.md | Posit v1.2 |
 | L23 | Guilty-until-exceptional: treat all code as lazy or broken by default | replace | D-11: a default verdict of guilt generates findings without evidence. Replaced by the wording "Suspect to decide where to look; prove to decide what to report." (approved). | SKILL.md iron law | Posit v1.2 |
 | L24 | Artifact only: ignore PR text, comments and TODOs; an unhandled case is a bug; flag stale or misleading comments | adapt | D-12 and CTX-03: Defects and Standards lanes never read PR, MR or issue text or the change's own commit text, and open no spec input; only the Spec lane sees that text, labelled untrusted. History files are the one exception: history.py fills them with earlier authors' commit subjects (git blame and git log -L), marked UNTRUSTED data. The stale-comment flag stays. Upstream v1.2 takes the opposite view (use them as claims to verify); this reversal exists only in v1.3. | Standards (artifact only, owns the stale-comment flag; approved); Defects (artifact only); Spec lane (untrusted PR text) | v1.3-only |
-| L25 | Constructive brutality: direct, specific, actionable, no theatre, praise only for elite work | adapt | D-14: keep direct, specific, constructive; drop the praise-only-if-elite clause and brutality framing. | SKILL.md tone | Posit v1.2 |
+| L25 | Constructive brutality: direct, specific, actionable, no theatre, praise only for elite work | adapt | D-14: keep direct, specific, constructive; drop the praise-only-if-elite clause and brutality framing. | lane prompts | Posit v1.2 |
 | L27 | Detection Patterns section heading | adapt | Groups are redistributed by lane ownership (Defects, Standards, Ponytail, domain packs) instead of one flat list. | lane prompts (Phase 3) | Posit v1.2 |
 | L29 | Slop and structure group heading | adapt | D-14: "slop" is an internal pejorative, never used in output; contents go to Standards and Ponytail, severity capped at Required. | Standards + Ponytail lanes | Posit v1.2 |
 | L30 | Comments that only restate the next line | adapt | D-14: demote to Suggestions; wording must not insult the reader of the finding. | Standards lane | Posit v1.2 |
-| L31 | Meaningless names (generic data, temp, single letters) | adapt | D-14: Suggestions by default, Required only when a name misleads or breaks the repo's own convention; linter-catchable cases excluded (VERI-05). | Standards lane | Posit v1.2 |
+| L31 | Meaningless names (generic data, temp, single letters) | adapt | D-14: Suggestions; Required only as a `convention` finding that quotes a repo naming rule; a name that misleads a caller with a traced trigger is a Defects finding; linter-catchable cases excluded (VERI-05). | Standards lane | Posit v1.2 |
 | L32 | Repeated logic across branches should be hoisted | adapt | D-14: Ponytail input at Suggestions; reported only when the duplicate sits in changed lines. Merged with L47 into one Ponytail check (approved). | Ponytail lane | Posit v1.2 |
 | L33 | Cargo-cult idioms: wrong effect dependencies, blocking work inside async wrappers, row-wise apply where a vector form exists | adapt | Behavioural misuse is a Defects finding when a failing path is traced; style-only cases go to Standards at Suggestions (D-14). Language examples are repeated in the packs. | Defects (behavioural) + Standards | Posit v1.2 |
 | L34 | Structural smells: junk-drawer files, very large components, import disorder, dependency sprawl | adapt | D-14: size thresholds are heuristics, not defects; sprawl and sizing flow to Ponytail, conventions to Standards. | Standards + Ponytail lanes | Posit v1.2 |
@@ -69,7 +69,7 @@
 | L76 | SQL and ORM sub-heading | adapt | D-15: one pack for SQL and ORM. | SQL pack | v1.3-only |
 | L77 | Build queries with parameter binding, not string interpolation | keep | D-15; overlaps the security pack; Blocking only with a traced path from untrusted input. | SQL pack + security pack | v1.3-only |
 | L78 | Lazy loading inside loops | keep | D-15; report when the loop is in changed code. | SQL pack | v1.3-only |
-| L79 | Unbounded queries and missing indexes | adapt | D-15; index need cannot be proven from a diff, so at most `inferred`; Suggestions. | SQL pack | v1.3-only |
+| L79 | Unbounded queries and missing indexes | adapt | D-15; index need cannot be proven from a diff, so the pack's do-not-flag list drops a claim without a query plan or a table size; Suggestions. | SQL pack | v1.3-only |
 | L81 | Cross-file and documentation integrity section heading | keep | D-15 and LANE-01: these checks need full repository context. | Defects lane | v1.3-only |
 | L83 | Code consistency sub-heading | keep | D-15: part of the Defects lane. | Defects lane | v1.3-only |
 | L84 | Constructor divergence: construction sites with different defaults | keep | D-13 keeps it as a Blocking category; evidence is a search of all construction sites (`traced`). | Defects lane | v1.3-only |
@@ -81,22 +81,22 @@
 | L92 | Operating protocols section heading | adapt | Rules about uncertainty move into the skill's verification gate. | SKILL.md | Posit v1.2 |
 | L94 | Constraints and uncertainty sub-heading | adapt | Uncertain items become the `unverifiable` bucket (VERI-02), listed rather than dropped. | SKILL.md + verifier | Posit v1.2 |
 | L95 | With partial code, say what cannot be verified and flag risk without assuming failure | keep | Maps to verifier outcome `unverifiable` (VERI-02). | SKILL.md + verifier | Posit v1.2 |
-| L96 | On repeat reviews focus on the delta and do not reopen settled items | drop | A run reviews one change and holds no earlier-round state; lanes already skip unchanged lines and the report tags pre-existing findings by origin. | n/a | Posit v1.2 |
+| L96 | On repeat reviews focus on the delta and do not reopen settled items | drop | No lane holds earlier-round state; the scripts do the delta: `--since-last` starts the diff at the last review's head, and posting reads the poster's earlier reviews (`prior.py`) to skip posted ids and mark fixed or outdated ones. Lanes already skip unchanged lines and the report tags pre-existing findings by origin. | n/a | Posit v1.2 |
 | L97 | When a pattern is unfamiliar, note it, defer to team convention and ask | keep | Aligns with honouring repo guidance files (CTX-06). | SKILL.md | Posit v1.2 |
 | L99 | Severity tiers sub-heading | adapt | D-13: tiers stay as severity; evidence class is a second, separate axis. | severity rubric (OUT-01) | Posit v1.2 |
-| L100 | Blocking tier: security, data loss, races, accessibility, doc/source mismatch, constructor divergence | adapt | D-13: category list kept, including constructor divergence; Blocking additionally requires `reproduced` or `traced` evidence (VERI-03). Accessibility is demoted to Required when its evidence is below `traced` (approved). Tier core exists upstream; the two cross-file categories are v1.3. | severity rubric | v1.3-only |
+| L100 | Blocking tier: security, data loss, races, accessibility, doc/source mismatch, constructor divergence | adapt | D-13: category list kept, including constructor divergence; Blocking additionally requires `reproduced` or `traced` evidence (VERI-03). Accessibility is demoted to Required at `inferred` (approved). Tier core exists upstream; the two cross-file categories are v1.3. | severity rubric | v1.3-only |
 | L101 | Required tier: style items, weak naming, missing edge-case handling, plan-mirroring diffs | adapt | D-14 demotes style items; plan transcription (L42) is a heuristic, not a tier trigger. | severity rubric | v1.3-only |
 | L102 | Suggestions tier: intent, performance, tests | keep | D-13; performance items need evidence. | severity rubric | Posit v1.2 |
 | L103 | Noted tier: minor style, mention once | keep | D-13 keeps Noted for style. | severity rubric | Posit v1.2 |
-| L105 | Tone and delivery sub-heading | adapt | Tone block is kept, minus theatre (D-14). | SKILL.md tone | Posit v1.2 |
-| L106 | Explain why: state the failure mode | keep | Becomes the `evidence` field of a finding. | finding schema (OUT-02) | Posit v1.2 |
+| L105 | Tone and delivery sub-heading | adapt | Tone rules are kept, minus theatre (D-14). | lane prompts | Posit v1.2 |
+| L106 | Explain why: state the failure mode | keep | Becomes the `trigger` and `reason` fields of a finding. | finding schema (OUT-02) | Posit v1.2 |
 | L107 | Be specific: quote lines and give a fix | keep | Becomes the `file`, `line` and `fix` fields. | finding schema (OUT-02) | Posit v1.2 |
 | L108 | Exit rule: say so when the code is genuinely strong; do not invent issues | drop | A lane with nothing to report emits no finding lines, only its own closing lines (Defects: summary and inspected; Standards and sota: inspected; Spec: inspected, answered and declined), and the report labels an empty result "No blocking findings", or "Needs discussion" when coverage is only claimed or a line was lost (report.py); lanes carry no prose. | report.py | Posit v1.2 |
 | L110 | Final review check heading | adapt | Becomes the verifier checklist. | verifier prompt (VERI-01) | Posit v1.2 |
 | L111 | Is a production incident likely? | adapt | Used by the verifier as an impact question. | verifier prompt | Posit v1.2 |
 | L112 | Which assumptions are unvalidated? | adapt | Used by the verifier; unvalidated assumptions yield `inferred` evidence. | verifier prompt | Posit v1.2 |
 | L113 | Is there path-trace proof for performance claims? | adapt | Maps to evidence classes (VERI-03). | verifier prompt | v1.3-only |
-| L114 | Is there overhead on paths that are not the optimised one? | adapt | Part of selective path analysis (L45). | verifier prompt | v1.3-only |
+| L114 | Is there overhead on paths that are not the optimised one? | adapt | Part of selective path analysis (L45). | Defects lane prompt | v1.3-only |
 | L115 | Are technical claims checked against the function body? | keep | Core of independent verification (VERI-01). | verifier prompt | v1.3-only |
 | L117 | Response format heading | replace | Terminal report follows OUT-01 and is rendered from the JSON schema (OUT-02). | report renderer (Phase 5) | Posit v1.2 |
 | L120 | Summary section | adapt | Kept as the report opener (OUT-01). | OUT-01 terminal report | Posit v1.2 |
@@ -119,7 +119,7 @@ The licence of the v1.3 additions credited to Ziad Hassan has not been verified.
 ## Resolved questions (approved 2026-10-18)
 
 1. **L24, stale-comment flag:** owned by the Standards lane.
-2. **L100, accessibility as Blocking:** stays a Blocking category, demoted to Required when evidence is below `traced`.
+2. **L100, accessibility as Blocking:** stays a Blocking category, demoted to Required at `inferred`.
 3. **L19, iron law wording:** "Suspect to decide where to look; prove to decide what to report."
 4. **L133, verdict labels:** Needs changes / Needs discussion / No blocking findings, advisory only.
 5. **L32 and L47:** merged into one Ponytail check.

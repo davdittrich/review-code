@@ -1,6 +1,6 @@
 # Pack: concurrency
 
-Applies to changes that use threads, async code, locks, queues, workers or multiple processes. Report a check only with the evidence its category needs.
+Report a check only with the evidence its category needs.
 
 ## Checks
 

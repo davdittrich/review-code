@@ -1,6 +1,6 @@
 # Pack: api-compat
 
-Applies to changes in public surface files: package exports (`__init__.py`, `index.ts`, `NAMESPACE`, `package.json` `exports`), API descriptions (`openapi*`, `*.proto`) and documented command-line options or file formats. Report a check only with the evidence its category needs.
+Report a check only with the evidence its category needs.
 
 ## Checks
 
