@@ -1088,8 +1088,8 @@ def _sources(x):
 
 
 def _lost_ids(lines, lane, sent):
-    """(the id of each lost wire line, the ids `sent` carries), for _counts. `sent` is (the id as sent, title, trigger) of each accepted
-    line: the stored quote may be rewritten. One id may name several findings of a lane, so the distinct (title, trigger) of an id are
+    """(the id of each lost wire line, the ids `sent` carries), for _counts. `sent` is (id, title, trigger) of each accepted line, under each id its
+    quote may have: the stored quote may be rewritten. One id may name several findings of a lane, so the distinct (title, trigger) of an id are
     numbered, those of `sent` first: X, X#2, X#3. A retry that carries one of two then recovers one. A line that names no id gives
     None; a line whose finding `sent` holds is not lost."""
     seen, found, out = {}, set(), []
@@ -1195,6 +1195,9 @@ def _fid(axis, path, category, quote, severity=None):
     # Defects keeps the Phase 3 input; other axes salt it
     return "F-" + hashlib.sha256("\0".join(key if axis == "defects" else (axis,) + key).encode(
         "utf-8", "surrogatepass")).hexdigest()[:10]
+
+
+_HIDDEN_MARK = re.compile(r"\[hidden-[a-z-]+ (?:removed: \d+ chars|end)\]")  # what sanitize puts in place of a removed span
 
 
 def _lost_id(ln, lane):
@@ -1761,7 +1764,9 @@ def _read_lane(text, lane, run, shard=None):
             c, check = None, _copy_reason(max(map(len, hits.values())), hits)
         same = c and _same(c)
         if c:
-            sent.append((_lost_id(ln, lane) or c["id"], c["title"], c["trigger"]))
+            # a lost line may hold the quote as sent, as stored, or as visible (without the marker of a removed span)
+            seen_as = _fid(c["axis"], c["path"], c["category"], _HIDDEN_MARK.sub("", c["quote"]), c["severity"])
+            sent += [(i, c["title"], c["trigger"]) for i in {_lost_id(ln, lane) or c["id"], c["id"], seen_as}]
         if c is None or same in kept:
             if c is None:
                 invalid += 1

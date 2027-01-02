@@ -3818,6 +3818,21 @@ class CorrectedHiddenQuote(Base):
         self.assertEqual((len(out["ids"]), doc.get("lost", {}), doc.get("recovered")), (1, {}, {"defects": 1}))
 
 
+class VisibleThenHiddenQuote(Base):
+    """A retry may quote the line with its hidden comment: the stored id is the one of the visible quote."""
+    feat_files = CorrectedHiddenQuote.feat_files
+
+    def test_a_retry_with_the_hidden_comment_recovers_the_visible_line(self):
+        line = {"path": "n.md", "line": 1, "severity": "huge", "category": "bug", "title": "bad", "trigger": "t",
+                "quote": "shown text here"}
+        out = self.ingest(line, {"inspected": ["src/calc.py", "n.md"]})
+        self.assertEqual(len(out["rejected"]), 1, out)
+        out = self.ingest(dict(line, severity="required", quote="<!-- zebra -->shown text here"),
+                          {"inspected": ["src/calc.py", "n.md"]})
+        doc = self.doc()
+        self.assertEqual((len(out["ids"]), doc.get("lost", {}), doc.get("recovered")), (1, {}, {"defects": 1}))
+
+
 class HiddenRanges(Base):
     """gh#118: the report and status name path and line range of each kept and each removed span."""
     base_files = {"src/calc.py": BASE["src/calc.py"], "n.md": "# T\n<!-- INJECT old -->\n"}
