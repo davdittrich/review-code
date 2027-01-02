@@ -355,6 +355,16 @@ def stop_at(fake, method, path, nth=1):
     fake.route = route
 
 
+def stop_after_create(cls):
+    """One SIGTERM between the return of create and the next statement of submit."""
+    real = cls.create
+
+    def create(self, payload):
+        real(self, payload)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return mock.patch.object(cls, "create", create)
+
+
 class ClaimedCoverage(Base):
     proven, extra = False, 10
 
@@ -626,6 +636,16 @@ class Safety(Base):
         stop_at(self.fake, "GET", PR + "/reviews/100/comments", nth=2)  # verify lists them first
         self.refused(self.submit(digest), "head-moved")
         self.assertEqual(self.fake.pending(), [])
+
+    def test_a_stop_right_after_the_create_deletes_the_review(self):
+        digest = self.confirmed()
+        with stop_after_create(post.GitHub):
+            rc, out, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
+        self.assertEqual((len(self.deletes()), self.fake.pending()), (1, []))
+
+    def test_a_text_without_a_marker_is_never_ours_before_a_create(self):  # the cleanup would delete the user's own draft
+        self.assertFalse(post._marked("the user's own draft", None))
 
     def test_a_stop_during_the_lost_create_cleanup_does_not_keep_the_review(self):
         digest = self.confirmed()
@@ -1818,6 +1838,14 @@ class GitLabSafety(GitLabBase):
 
         self.fake.route = route
         self.refused(self.submit(digest), "verify-failed")
+        self.assertEqual(self.fake.drafts, [])
+
+    def test_a_stop_right_after_the_create_deletes_every_draft(self):
+        digest = self.confirmed()
+        with stop_after_create(post.GitLab):
+            rc, out, st = self.submit(digest)
+        self.assertEqual((rc, st), (143, {"status": "refuse", "reason": "interrupted"}))
+        self.assertGreater(self.fake.creates, 0)
         self.assertEqual(self.fake.drafts, [])
 
     def test_a_stop_during_the_create_cleanup_deletes_every_draft(self):
