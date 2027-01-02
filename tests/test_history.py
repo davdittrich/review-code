@@ -313,7 +313,7 @@ class Named(Repo):
         self.assertIn("untrusted", open(self.hist, encoding="utf-8").read().split("\n\n")[0].lower())
 
     def ingest(self, *objs):
-        rc, out, err = cli("report.py", ["ingest", "--run", self.run_dir], self.repo, self.tmp, stdin=tr.lines(*objs))
+        rc, out, err = cli("report.py", gitfix.reads(self.tmp, ["ingest", "--run", self.run_dir]), self.repo, self.tmp, stdin=tr.lines(*objs))
         self.assertEqual((rc, err), (0, ""), out)
         return json.loads(out)
 

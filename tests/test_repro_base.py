@@ -110,7 +110,7 @@ class GateBase(Base):
         ev = [{"path": TEST, "line": 4, "quote": self.Qt}]
         i = fid(TEST, category, self.Qt)
         for sub, objs in (("ingest", [cand]), ("verdicts", [{"id": i, "verdict": "unverifiable", "reason": "r", "evidence": ev}])):
-            rc, out, _ = cli("report.py", [sub, "--run", run], self.repo, self.tmp, lines(*objs))
+            rc, out, _ = cli("report.py", gitfix.reads(self.tmp, [sub, "--run", run]), self.repo, self.tmp, lines(*objs))
             self.assertEqual(rc, 0, out)
         self.base_run(run, i)
         rc, out, err = cli("report.py", ["render", "--run", run, "--format", "json"], self.repo, self.tmp)

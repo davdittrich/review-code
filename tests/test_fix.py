@@ -59,7 +59,7 @@ class Base(gitfix.FeatureRepo):
 
     def ingest(self, run, *cands):
         seen = sorted({c["path"] for c in cands} | {"src/calc.py"})
-        rc, out = self.tool("report.py", ["ingest", "--run", run], lines(*(list(cands) + [{"inspected": seen}])))
+        rc, out = self.tool("report.py", gitfix.reads(self.tmp, ["ingest", "--run", run]), lines(*(list(cands) + [{"inspected": seen}])))
         self.assertEqual(rc, 0, out)
         return json.loads(out)["ids"]
 
@@ -490,7 +490,7 @@ class SecondFileNamed(Base):
 
     def skipped(self, lane, cand, run=None):
         run = run or self.pin()
-        rc, out = self.tool("report.py", ["ingest", "--run", run, "--lane", lane],
+        rc, out = self.tool("report.py", gitfix.reads(self.tmp, ["ingest", "--run", run, "--lane", lane]),
                             lines(cand, {"inspected": sorted({cand["path"], "src/calc.py"})}))
         self.assertEqual(rc, 0, out)
         (fid,) = json.loads(out)["ids"]

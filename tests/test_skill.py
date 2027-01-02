@@ -176,7 +176,7 @@ class Phase4Procedure(unittest.TestCase):
 
     def test_ingest_decision_comes_from_status_never_from_a_marker_line(self):  # review-code-zx6: a reply can print any marker line
         self.assertNotRegex(self.flat, r"beginning `review-code")
-        for t in ("`missing_lanes`", "`missing_batches`", "stop and state them"):
+        for t in ("`lane_calls`", "`verify_calls`"):
             self.assertIn(t, self.flat)
 
     def test_steps_7_and_8_are_not_done_while_a_line_or_verdict_is_lost(self):  # review-code-19l
@@ -191,13 +191,37 @@ class Phase4Procedure(unittest.TestCase):
         for t in ("nonzero `inspected_unmatched`", "count and lane", "not a rejection"):
             self.assertIn(t, step7)
 
-    def test_capped_lane_is_resumed_once_for_free_then_named_lost(self):  # gh#36
-        for t in ("capped lane", "stopped at its turn limit", "Stop exploring and send your full report now.",
-                  "does not count against the 2 tries", "at most one cap-resume per call",
-                  "tell the user which lane was lost"):
-            self.assertIn(t, self.flat)
+    def test_no_text_allows_unread_files(self):  # gygi.5: a report never follows a lane that left lines unread
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as fh:
+            texts = [fh.read(), self.text] + [ref(n) for n in ("lanes.md", "hosts.md", "untrusted-input.md")]
+        flat = " ".join(" ".join(texts).split()).lower()
+        for t in ("missing_lanes", "missing_batches", "uninspected", "full report now", "capped lane", "cap-resume",
+                  "lane was lost", "reported lost", "stays incomplete", "stay incomplete", "end incomplete",
+                  "not held open", "200000", "adds to a lane"):
+            self.assertNotIn(t, flat)
+
+    def test_step_1_continues_the_run_that_the_script_offers(self):  # review-code-1ml4
+        step1 = self.flat.split(" 1. Target.", 1)[1].split(" 2. Ledger.", 1)[0]
+        for t in ("a run path stands alone", "default_tier=${user_config.default_tier}", "`resume` beside `ok`",
+                  "go to step 7", "Never discard it", "use the new `run`, from step 2", "every flag of the request",
+                  "`resume_other`", "When the request holds exactly these (you left one out or added one), run the command again with them; else go on."):
+            self.assertIn(t, step1)
+        self.assertIn("if it cannot be resumed, one new Agent call with the `prompt` of that call, in `plan.json` for a lane call without a part and in `candidates.json` for a batch; a part takes the `plan.json` prompt with `<run>/parts/<lane>.txt` as its scope file", self.flat)
+
+    def test_step_7_is_the_status_loop(self):
+        step7 = self.flat.split(" 7. Lanes.", 1)[1].split(" 8. Verify.", 1)[0]
+        for t in ("report.py status --run <run>", "`lane_calls`", "`--part`", "`--no-reply`", "--agent <agentId> --stdin",
+                  "Read the rest of your scope, then send your full report.", "without asking the user", "`blocked`",
+                  "`stalled`", "the run is kept", "no report", "interrupted run", "stops the automatic loop", "After a user denial stop the loop"):
+            self.assertIn(t, step7)
+        for t in ("no-inspected-line", "a reply replaces", "with an empty `lane_calls` stops"):
+            self.assertNotIn(t, step7)
+        step8 = self.flat.split(" 8. Verify.", 1)[1].split(" 9. Reproduce", 1)[0]
+        for t in ("`verify_calls`", "empty stdin"):
+            self.assertIn(t, step8)
         lanes = " ".join(ref("lanes.md").split())
-        for t in ("capped lane", "resumes it once", "files exceed half the ceiling"):
+        for t in ("resumes it once", "for a diff target, warns when its files exceed half the ceiling", "`lane_calls`"):
             self.assertIn(t, lanes)
 
     def test_wave_size_row_is_a_starting_width_that_halves(self):  # review-code-xlwe
@@ -525,6 +549,14 @@ class FixDocs(unittest.TestCase):
         for flat in (self.flat(self.REFS, "fix.md"), self.flat(ROOT, "README.md")):
             self.assertIn("files git ignores", flat)
 
+    def test_reference_describes_certain_end(self):  # gh#118
+        flat = self.flat(self.REFS, "untrusted-input.md")
+        self.assertNotIn("runs to the end", flat)
+        for rule in ("only when its end is certain", "never closed", "crosses a blank line", "crosses a code fence line", "`kept: true`", "end_line"):
+            self.assertIn(rule, flat.split("## Known limits", 1)[0])
+        for limit in ("span without a certain end reaches the lanes", "later in the same paragraph", "end lies outside the hunk"):
+            self.assertIn(limit, flat.split("## Known limits", 1)[1])
+
     def test_the_lean_ctx_wildcard_is_a_known_limit(self):  # review-code-wcmq.4: owner rulings 1 and 2
         flat = self.flat(self.REFS, "untrusted-input.md")
         limits = flat.split("## Known limits", 1)[1]
@@ -554,7 +586,7 @@ class FixDocs(unittest.TestCase):
         """review-code-mac9: the evidence rule skips a listed path with no tree/ copy; the limit must not read as a copy."""
         flat = self.flat(self.REFS, "untrusted-input.md")
         self.assertNotIn("reviewable only through its `change.diff` hunk", flat)
-        self.assertIn("has no `tree/` copy and its escaped name opens no file, so its content shows only as its escaped `change.diff` hunk", flat)
+        self.assertIn("has no `tree/` copy and its escaped name opens no file, so its content shows only in its escaped `change.diff` hunk or, for a `path` or `repo` target, in the scope file.", flat)
 
     def test_in_place_reads_state_their_only_defence(self):
         """gh#52: a file whose checkout copy is the reviewed content, changed or not, reaches a lane unstripped. No structural
@@ -717,7 +749,7 @@ class PostingDocs(unittest.TestCase):
 
     def test_step_8_says_what_a_verifier_call_that_failed_its_retry_leaves(self):  # review-code-xe1y
         flat = " ".join(self.read(SKILL).split())
-        self.assertIn("are empty, or a call failed its retry (it stays in `missing_batches`): say its ids are unverified; go on (Needs discussion).", flat)
+        self.assertIn("A call still without a usable reply after its retry: run that command without `--agent` and with empty stdin", flat)
 
     def test_sweep_and_rubric_are_removed_in_step_1_and_sweep_forwarded_in_step_5(self):  # review-code-cp5i.33 .40
         with open(SKILL, encoding="utf-8") as fh:

@@ -32,7 +32,7 @@ import sanitize
 
 MAX_PREVIEW = 25000  # Claude Code saves Bash output over 30000 characters (its default) to a file, unseen by the user
 STDOUT_KEYS = {"status", "reason", "detail", "kind", "base_sha", "head_sha", "merge_base", "number", "run",
-               "included_count", "excluded_count", "untracked_count", "candidates", "since_last", "merged"}
+               "included_count", "excluded_count", "untracked_count", "candidates", "since_last", "merged", "resume", "resume_other"}
 # No hook or fsmonitor program from the repository runs (SC5); names arrive unquoted, so escape_for_code covers them.
 _GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]
 _WIDE = "--unified=999999"
@@ -1580,6 +1580,17 @@ def _checkout_root(top: str, head: str) -> str:
     return os.path.realpath(top) if os.path.realpath(top) in held or not held else held[0]
 
 
+def _write_difference(run: str, tree: Optional[str], paths: dict) -> Tuple[str, str]:
+    """Write the checkout difference `paths` (escaped path -> tag) against the pinned `tree`: (difference.json, difference.txt)."""
+    full, names = os.path.join(run, "difference.json"), os.path.join(run, "difference.txt")
+    # the fallback for runs without difference_list: a path as written (gh#52); shown() leaves no lone surrogate
+    write_private(full, json.dumps({"version": 1, "pinned_tree": tree, "paths": [
+        {"path": p, "tag": paths[p]} for p in sorted(paths)]}, sort_keys=True, indent=2, ensure_ascii=False))
+    # what lanes search: one path per line, so ^path$ anchors and no JSON escape hides a name
+    write_private(names, "".join(p + "\n" for p in sorted(p.replace("\n", "<U+000A>").replace("\r", "<U+000D>") for p in paths)))
+    return full, names
+
+
 def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
     top = _toplevel(cwd)
     kind = candidate["kind"]
@@ -1633,13 +1644,7 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
     marks = [(sanitize.escape_for_code(n), n) for n in names + [e["path"] for e in excluded]]
     named = [{"file": esc, "name": True, "codepoints": [c for h in hits for c in h["codepoints"]]}
              for (esc, hits), _ in marks if hits]
-    diff_path = os.path.join(run, "difference.json")
-    write_private(diff_path, json.dumps({"version": 1, "pinned_tree": pt["pinned_tree"], "paths": [
-        {"path": shown(p), "tag": pt["paths"][p]} for p in sorted(pt["paths"])]}, sort_keys=True, indent=2,
-        ensure_ascii=False))  # the fallback for runs without difference_list: a path as written (gh#52); shown() leaves no lone surrogate
-    list_path = os.path.join(run, "difference.txt")  # what lanes search: one path per line, so ^path$ anchors and no JSON escape hides a name
-    write_private(list_path, "".join(p + "\n" for p in sorted(
-        shown(p).replace("\n", "<U+000A>").replace("\r", "<U+000D>") for p in pt["paths"])))
+    diff_path, list_path = _write_difference(run, pt["pinned_tree"], {shown(p): tag for p, tag in pt["paths"].items()})
     rec = {
         "difference_list": list_path, "pinned_tree": pt["pinned_tree"], "pinned_head": pt["pinned_head"], "checkout_head": pt["checkout_head"],
         "difference": diff_path, "difference_count": len(pt["paths"]), "integrity": integ,
@@ -1654,6 +1659,7 @@ def pin(candidate: dict, cwd: str, since_last: bool = False) -> dict:
         "untracked": sorted(shown(n) for n in plan["untracked"]),
         "hidden_chars": [{"file": "change.diff", **h} for h in hidden] + named,
         "hidden_text": [{**h, "path": shown(h["file"]), "file": "change.diff"} for h in stripped], "notes": plan.get("notes", []) + fnotes,
+        "request": candidate.get("request"),
         "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     write_private(os.path.join(run, "target.json"), json.dumps(rec, sort_keys=True, indent=2))
@@ -1677,6 +1683,147 @@ def _parse_cli(argv: List[str]) -> tuple:
     return args, choice
 
 
+_TIERS = ("--lean", "--quick", "--standard", "--deep")
+_FLAGS = frozenset(_TIERS + ("--sota", "--no-sota", "--serial", "--ai", "--nit", "--strict", "--sweep", "--own", "--external"))
+_TIER_SETTING = "default_tier="  # the plugin setting, an opaque option: plan.py reads its value
+_OUTPUT = ("--comment", "--fix", "--fix-tests", "--json", "--sarif")  # they act on the finished report only
+# what makes two pinned targets the same one
+_SAME = ("kind", "repo", "root", "number", "url", "merge_base", "head_sha", "diff_base", "included")
+
+
+def _options(words: List[str]) -> Tuple[List[str], List[str]]:
+    """(the words that name the target, the review options among `words`, sorted). `--rubric` and `--spec` take the next word."""
+    rest, out, it = [], set(), iter(words)
+    for w in it:
+        if w in ("--rubric", "--spec"):
+            out.add(w + " " + next(it, ""))
+        elif w in _FLAGS or w.startswith(_TIER_SETTING):
+            out.add(w)
+        elif w not in _OUTPUT:
+            rest.append(w)
+    if out.intersection(_TIERS):  # a tier flag overrides the setting
+        out = {o for o in out if not o.startswith(_TIER_SETTING)}
+    return rest, sorted(out)
+
+
+def _file_hashes(options: List[str], cwd: str) -> dict:
+    """path -> sha256 of each --spec and --rubric file, None when it cannot be read. Found as ledger.py finds it."""
+    out = {}
+    for flag, _, path in (o.partition(" ") for o in options):
+        if flag not in ("--spec", "--rubric"):
+            continue
+        full = os.path.join(cwd, os.path.expanduser(path) if flag == "--rubric" else path)
+        if flag == "--spec" and not os.path.lexists(full):
+            full = os.path.join(_toplevel(cwd), path)
+        try:
+            status, data = read_working(os.path.realpath(full), MAX_FILE)
+        except OSError:  # a directory
+            status = "special"
+        out[path] = hashlib.sha256(data).hexdigest() if status == "ok" else None
+    return out
+
+
+def _run_path(arg: str, cwd: str) -> Optional[str]:
+    """`arg` as a run directory of this checkout, or None: any other path is a target."""
+    full = os.path.normpath(os.path.join(cwd, arg))
+    if not os.path.basename(full).startswith("review-code."):
+        return None
+    parent = os.path.realpath(os.path.dirname(full))
+    bases = [os.path.join(cwd, _rev_path("--git-path", cwd, "review-code"))]  # the two places new_run_dir uses
+    private = _private_root(cwd)
+    if private:
+        bases.append(os.path.join(private, "review-code"))
+    return os.path.join(parent, os.path.basename(full)) if parent in map(os.path.realpath, bases) else None
+
+
+_STORED = {"plan.json", "candidates.json"}  # a stored reply proves that trust and the cost gate were passed
+_REPORTS = {"report.txt", "report.json", "report.sarif"}
+_STALE = "its target or spec changed, or it has its report: start a new review of: "
+
+
+def _stale(request: dict) -> "Refuse":
+    words = request["words"] + [o for o in request["options"] if not o.startswith(_TIER_SETTING)]
+    words += ["--since-last"] if request["since_last"] else []
+    return Refuse("run-stale", _STALE + shown(" ".join(words)))
+
+
+def _kept_request(run: str, cwd: str) -> dict:
+    """The request that the run at a run path was made for."""
+    try:
+        have, old = set(os.listdir(run)), load_json(run, "target.json")
+        request = old["request"]
+        usable = have >= _STORED and old["version"] == 1 and old["repo"] == _toplevel(cwd) and request is not None
+    except (OSError, Refuse, KeyError):
+        usable = False
+    if not usable:
+        raise Refuse("no-run", "no run of this checkout with a stored reply is kept at this path: name its target instead")
+    if have & _REPORTS or not os.path.isdir(request["cwd"]):
+        raise _stale(request)
+    return request
+
+
+def _content(run: str, rec: dict) -> tuple:
+    """What the review of `run` reads: its change.diff, and the mode and blob of each included file in its pinned tree."""
+    with open(os.path.join(run, "change.diff"), "rb") as fh:
+        diff = fh.read()
+    names, tree = set(rec["included"]), []
+    if rec["pinned_tree"]:
+        for entry in _split(git_bytes(["ls-tree", "-r", "-z", "--full-tree", rec["pinned_tree"]], rec["root"])):
+            meta, _, path = entry.partition("\t")
+            if shown(path) in names:
+                tree.append((shown(path), meta))
+    return diff, tree
+
+
+def _resume(run: str, rec: dict, other: bool = False) -> Optional[dict]:
+    """{run, mode, created} when `run` is an unfinished run of the request and pinned target of `rec`. With `other`,
+    {run, created, options} when its options alone differ."""
+    try:
+        have = set(os.listdir(run))
+        if not have >= _STORED or have & _REPORTS:
+            return None
+        old = load_json(run, "target.json")
+        was, now = old["request"], rec["request"]
+        if any(old[k] != rec[k] for k in _SAME):
+            return None
+        if other:  # two different default_tier settings: no flag brings the old one back
+            settings = {o for o in was["options"] + now["options"] if o.startswith(_TIER_SETTING)}
+            if was["options"] == now["options"] or len(settings) > 1 or _file_hashes(was["options"], was["cwd"]) != was["files"]:
+                return None
+        elif any(was[k] != now[k] for k in ("options", "files")):
+            return None
+        if _content(run, old) != _content(rec["run"], rec):
+            return None
+        if other:
+            return {"run": run, "created": old["created"],
+                    "options": [w for o in was["options"] if not o.startswith(_TIER_SETTING) for w in shown(o).split(" ", 1)]}
+        return {"run": run, "mode": load_json(run, "plan.json")["mode"], "created": old["created"]}
+    except (OSError, Refuse, KeyError, TypeError):  # TypeError: a run without a stored request
+        return None
+
+
+def _renew(run: str, rec: dict) -> None:
+    """Give the resumed `run` the checkout difference of now, against its own pinned tree: its lanes read the checkout as it is now.
+    The new pin of an in-place target holds the edits since, so the paths that differ between the two pins count too."""
+    old = load_json(run, "target.json")
+    paths = {e["path"]: e["tag"] for e in load_json(rec["run"], "difference.json")["paths"]}
+    if old["pinned_tree"] != rec["pinned_tree"]:
+        paths.update((shown(p), "modified") for p in _split(git_bytes(
+            ["diff-tree", "-r", "-z", "--name-only", old["pinned_tree"], rec["pinned_tree"]], rec["root"])))
+    _write_difference(run, old["pinned_tree"], paths)
+    write_atomic(os.path.join(run, "target.json"), json.dumps(dict(old, difference_count=len(paths)), sort_keys=True, indent=2).encode())
+    sys.modules.setdefault("target", sys.modules[__name__])  # ledger imports target: as a script, this module is __main__
+    import ledger
+    ledger.retree(run)
+
+
+def _unfinished(rec: dict, other: bool = False) -> Optional[dict]:
+    """The newest sibling of the new run that `_resume` accepts."""
+    base = os.path.dirname(rec["run"])
+    found = (_resume(os.path.join(base, n), rec, other) for n in os.listdir(base) if n.startswith("review-code."))
+    return max(filter(None, found), key=lambda r: r["created"], default=None)
+
+
 def main(argv: List[str], cwd: Optional[str] = None) -> int:
     cwd = cwd or os.getcwd()
     _OBJECTS.clear()  # before the first git call, so a stale private folder is seen as stale
@@ -1690,8 +1837,17 @@ def main(argv: List[str], cwd: Optional[str] = None) -> int:
             argv = [a for a in argv if a != "--stdin"] + [w for w in sys.stdin.read().split("\n") if w]
         since_last = "--since-last" in argv
         args, choice = _parse_cli([a for a in argv if a != "--since-last"])
+        args, options = _options(args)
+        runs = [r for r in (_run_path(a, cwd) for a in args) if r]
+        if runs:  # it stands for the stored request, which is pinned again and compared with that run only
+            if len(args) > 1 or choice is not None or since_last or any(not o.startswith(_TIER_SETTING) for o in options):
+                raise Refuse("run-options", "a run path keeps its own options: give it alone")
+            old = _kept_request(runs[0], cwd)
+            args, choice, since_last, cwd, options = (old[k] for k in ("words", "choice", "since_last", "cwd", "options"))
         cands = resolve(args, cwd)
         if choice is None and len(cands) > 1:
+            if runs:  # it had one reading when it was stored
+                raise _stale(old)
             emit({"status": "ambiguous", "candidates": [
                 {"index": i, "kind": c["kind"], "reading": shown(c["reading"])} for i, c in enumerate(cands, 1)]})
             return 2
@@ -1699,7 +1855,16 @@ def main(argv: List[str], cwd: Optional[str] = None) -> int:
             raise Refuse("bad-choice", "the choice is not one of the listed readings")
         cand = cands[(choice or 1) - 1]
         cand["arg"] = " ".join(args)
+        plain = all(shown(w) == w for w in args + options)  # target.json may hold no name with a hidden character
+        cand["request"] = {"words": args, "choice": choice, "since_last": since_last, "cwd": cwd, "options": options,
+                           "files": _file_hashes(options, cwd)} if plain else None
         rec = pin(cand, cwd, since_last)
+        resume = _resume(runs[0], rec) if runs else _unfinished(rec)
+        if runs and not resume:
+            raise _stale(old)
+        other = None if resume else _unfinished(rec, True)
+        if resume:
+            _renew(resume["run"], rec)
     except Refuse as r:
         emit({"status": "skip" if r.reason in SKIP_REASONS else "refuse", "reason": r.reason, "detail": r.detail})
         return 1
@@ -1710,7 +1875,8 @@ def main(argv: List[str], cwd: Optional[str] = None) -> int:
           "merge_base": rec["merge_base"], "number": rec["number"], "run": rec["run"],
           "included_count": len(rec["included"]), "excluded_count": len(rec["excluded"]),
           "untracked_count": len(rec["untracked"]), **({"merged": True} if rec["merged"] else {}),
-          **({"since_last": rec["since_last"]} if rec["since_last"] else {})})
+          **({"since_last": rec["since_last"]} if rec["since_last"] else {}), **({"resume": resume} if resume else {}),
+          **({"resume_other": other} if other else {})})
     return 0
 
 

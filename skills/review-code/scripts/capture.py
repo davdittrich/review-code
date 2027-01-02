@@ -24,19 +24,22 @@ AGENTS = frozenset("review-code:" + n for n in ("finder", "standards", "spec", "
 RETENTION_DAYS = 14  # run directories (target._prune) and capture files (prune) older than this are removed
 
 
+def home():
+    """The home from the account database, not $HOME, because a SessionStart hook can change the Bash tool's environment
+    (CLAUDE_ENV_FILE) but not a hook's; expanduser only where there is no pwd module (Windows)."""
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, KeyError):
+        return os.path.expanduser("~")
+
+
 def captures_dir():
-    """<home>/.local/state/review-code/captures: the one place the hook writes and report.py and target.py read. The home
-    comes from the account database, not $HOME, because a SessionStart hook can change the Bash tool's environment
-    (CLAUDE_ENV_FILE) but not a hook's; expanduser only where there is no pwd module (Windows). REVIEW_CODE_STATE_HOME,
-    when set, replaces <home>/.local/state: it is the only environment input, for tests."""
+    """<home>/.local/state/review-code/captures: the one place the hook writes and report.py and target.py read.
+    REVIEW_CODE_STATE_HOME, when set, replaces <home>/.local/state: it is the only environment input, for tests."""
     state = os.environ.get("REVIEW_CODE_STATE_HOME")
     if not state:
-        try:
-            import pwd
-            home = pwd.getpwuid(os.getuid()).pw_dir
-        except (ImportError, KeyError):
-            home = os.path.expanduser("~")
-        state = os.path.join(home, ".local", "state")
+        state = os.path.join(home(), ".local", "state")
     return os.path.join(state, "review-code", "captures")
 
 
