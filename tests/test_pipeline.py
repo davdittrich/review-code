@@ -21,7 +21,7 @@ from gitfix import cli  # noqa: E402
 CANARY = "CANARY-COMMIT-7d2"
 TARGET_KEYS = {"status", "reason", "detail", "kind", "base_sha", "head_sha", "merge_base", "number",
                "run", "included_count", "excluded_count", "untracked_count", "candidates"}
-LEDGER_KEYS = {"status", "reason", "run", "label", "spec_status", "counts", "trust", "asked"}
+LEDGER_KEYS = {"status", "reason", "run", "label", "spec_status", "counts", "trust", "asked", "comments_left_out"}
 RLO = chr(0x202E)
 
 

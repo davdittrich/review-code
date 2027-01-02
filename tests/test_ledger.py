@@ -1248,7 +1248,7 @@ class Spec(Base):
     def test_cross_repo_github_ref_is_fetched_as_spec(self):  # review-code-rmj
         out, led, calls = self.xref_build("feat: a\n\nsee acme/widgets#7",
                                           gh={("7", "acme/widgets"): {"title": "T7", "body": "XREF-TEXT"}})
-        self.assertEqual(calls, [("gh", ["issue", "view", "7", "--json", "title,body", "-R", "acme/widgets"])])
+        self.assertEqual(calls, [("gh", ["issue", "view", "7", "--json", "title,body,url,comments", "-R", "acme/widgets"])])
         self.assertEqual(led["spec"]["sources"], [{"kind": "issue", "ref": "acme/widgets#7", "fetched": True}])
         self.assertEqual(out["spec_status"], "found")
         self.assertIn("XREF-TEXT", self.read("inputs/spec.md"))
@@ -1607,6 +1607,13 @@ class Spec(Base):
             issue = [c for c in calls if c[:2] == ["issue", "view"]][0]
             self.assertEqual(issue[-2:], ["-R", want], kind)
 
+    def test_a_reference_to_the_own_repository_is_one_own_issue(self):
+        calls = []
+        pr = dict(self.PR, body="Fixes https://github.com/Up/Stream/issues/12, up/stream#13 and up/stream#7")
+        _, led = self.run_pr(pr=pr, calls=calls, url="https://github.com/up/stream/pull/7")
+        self.assertEqual([c[2] for c in calls if c[0] == "issue"], ["12", "13"])
+        self.assertEqual([s["ref"] for s in led["spec"]["sources"] if s["kind"] == "issue"], ["#12", "#13"])
+
     def test_spec_issue_cap(self):
         msg = "work\n\nSee #27 #21 #25 #23 #22 #26 #24 and #99999999999999999999999"
         self.base({"README.md": "r\n"})
@@ -1706,6 +1713,109 @@ class Spec(Base):
         spec = self.read("inputs/spec.md")
         pos = [spec.index(k) for k in ("ORD-PR", "ORD-C1", "ORD-C2", "ORD-I12", "ORD-I13", "ORD-F1", "ORD-F2")]
         self.assertEqual(pos, sorted(pos))
+
+
+def comment(role, body, hidden=False):
+    return {"authorAssociation": role, "body": body, "isMinimized": hidden, "createdAt": "2026-03-04T05:06:07Z"}
+
+
+class IssueComments(Base):
+    """gh#120: which parts of a ticket are spec."""
+
+    def issue_build(self, message, gh=None, glab=None, bd=None):
+        """`gh` and `glab` answers by issue reference: "3" in the target's repository, "o/r#7" elsewhere."""
+        self.base({"README.md": "r\n"})
+        self.g("checkout", "-q", "-b", "wip")
+        sha = gitfix.commit(self.repo, {"src/a.py": "a = 1\n"}, message)
+
+        def view(answers):
+            def run(args, cwd):
+                ref = args[args.index("-R") + 1] + "#" + args[2] if "-R" in args else args[2]
+                if ref not in (answers or {}):
+                    raise target.Refuse("forge-failed", "no")
+                return answers[ref]
+            return run
+        with mock.patch.object(target, "gh_json", side_effect=view(gh)), \
+                mock.patch.object(target, "glab_json", side_effect=view(glab)), \
+                mock.patch.object(target, "bd_json", return_value=bd):
+            return self.build(commits=[sha])
+
+    def test_only_trusted_unminimized_comments_reach_the_spec(self):
+        issue = {"title": "t", "body": "b", "comments": [
+            comment("OWNER", "KEEP-OWNER"), comment("MEMBER", "KEEP-MEMBER"), comment("COLLABORATOR", "KEEP-COLLAB"),
+            comment("NONE", "DROP-NONE"), comment("CONTRIBUTOR", "DROP-CONTRIB"), comment("OWNER", "DROP-MINIMIZED", hidden=True),
+            comment(["OWNER"], "DROP-LIST")]}
+        out, led = self.issue_build("see #3 and acme/widgets#7", gh={"3": issue, "acme/widgets#7": issue})
+        spec = self.read("inputs/spec.md")
+        self.assertEqual(spec.count("Comment (OWNER, 2026-03-04):\nKEEP-OWNER"), 2)
+        self.assertIn("KEEP-MEMBER", spec)
+        self.assertIn("KEEP-COLLAB", spec)
+        self.assertNotIn("DROP-", spec)
+        self.assertEqual([(s["ref"], s["comments_left_out"]) for s in led["spec"]["sources"]],
+                         [("#3", 4), ("acme/widgets#7", 4)])
+        for d, _, names in os.walk(self.run_dir):
+            for n in names:
+                if n != "spec.md":
+                    with open(os.path.join(d, n), "rb") as fh:
+                        self.assertNotIn(b"KEEP-", fh.read(), n)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            target.emit(out, ledger.STDOUT_KEYS)
+        self.assertIn('"comments_left_out": {"#3": 4, "other 1": 4}', buf.getvalue())
+        for name in ("KEEP-", "DROP-", "acme", "widgets"):
+            self.assertNotIn(name, self.masked(buf.getvalue()))
+
+    def test_other_k_counts_every_cross_repository_issue_in_source_order(self):
+        issue = {"title": "t", "body": "b", "comments": [comment("NONE", "x")]}
+        out, _ = self.issue_build("see z/z#1 and a/a#1", gh={"a/a#1": issue})  # z/z#1 fails to fetch
+        self.assertEqual(out["comments_left_out"], {"other 2": 1})
+
+    def test_sections_keep_their_order(self):
+        gh = {r: {"title": "", "body": "ORD-" + r} for r in ("10", "2", "z/z#1", "a/a#1")}
+        out, led = self.issue_build("see #10 #2 z/z#1 a/a#1", gh=gh)
+        self.assertEqual(re.findall(r"ORD-(\S+)", self.read("inputs/spec.md").split("## Issues")[1]),
+                         ["2", "10", "a/a#1", "z/z#1"])
+        self.assertEqual([s["ref"] for s in led["spec"]["sources"]], ["#2", "#10", "z/z#1", "a/a#1"])
+        self.assertNotIn("comments_left_out", json.dumps([out, led]))
+
+    def test_pull_request_conversation_stays_out(self):
+        pull = {"title": "t", "body": "b", "url": "https://github.com/o/r/pull/3", "comments": [comment("OWNER", "PULL-TALK")]}
+        out, _ = self.issue_build("see #3", gh={"3": pull})
+        self.assertNotIn("PULL-TALK", self.read("inputs/spec.md"))
+        self.assertNotIn("comments_left_out", out)
+
+    def test_a_repository_named_pull_keeps_its_comments(self):
+        issue = {"title": "t", "body": "b", "url": "https://github.com/o/pull/issues/3", "comments": [comment("OWNER", "KEPT-HERE")]}
+        self.issue_build("see #3", gh={"3": issue})
+        self.assertIn("KEPT-HERE", self.read("inputs/spec.md"))
+
+    def test_each_part_is_cleaned_separately(self):
+        issue = {"title": "t", "body": "BODY <!-- unclosed", "comments": [comment("OWNER", "SEEN <!-- HIDDEN-IN-COMMENT -->")]}
+        self.issue_build("see #3", gh={"3": issue})
+        spec = self.read("inputs/spec.md")
+        self.assertIn("SEEN", spec)
+        self.assertNotIn("HIDDEN-IN-COMMENT", self.masked(spec))
+
+    def test_malformed_comments_keep_title_and_body(self):
+        cases = ({}, {"comments": None}, {"comments": "x"}, {"comments": [None]})
+        gh = {str(i + 1): dict({"title": "T%d-KEPT" % i, "body": "B%d-KEPT" % i}, **c) for i, c in enumerate(cases)}
+        out, _ = self.issue_build("see #1 #2 #3 #4", gh=gh)
+        spec = self.read("inputs/spec.md")
+        for i in range(len(cases)):
+            self.assertIn("T%d-KEPT\n\nB%d-KEPT" % (i, i), spec)
+        self.assertEqual(out["comments_left_out"], {"#4": 1})
+
+    def test_gitlab_notes_are_only_counted(self):
+        glab = {"gitlab.example.com/g/p#%d" % (i + 1): {"title": "t", "description": "d", "user_notes_count": v}
+                for i, v in enumerate((3, "3", True, -1))}
+        urls = " ".join("https://gitlab.example.com/g/p/-/issues/%d" % n for n in range(1, 5))
+        out, _ = self.issue_build("see " + urls, glab=glab)
+        self.assertEqual(out["comments_left_out"], {"other 1": 3})
+
+    def test_bd_acceptance_criteria_reach_the_spec(self):
+        os.makedirs(os.path.join(self.repo, ".beads"))
+        self.issue_build("for repo-ab1", bd=[{"title": "t", "description": "d", "acceptance_criteria": "ACCEPT-ME"}])
+        self.assertIn("d\n\nAcceptance criteria:\nACCEPT-ME", self.read("inputs/spec.md"))
 
 
 class Trust(Base):
