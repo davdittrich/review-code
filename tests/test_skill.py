@@ -204,9 +204,10 @@ class Phase4Procedure(unittest.TestCase):
     def test_step_1_continues_the_run_that_the_script_offers(self):  # review-code-1ml4
         step1 = self.flat.split(" 1. Target.", 1)[1].split(" 2. Ledger.", 1)[0]
         for t in ("a run path stands alone", "default_tier=${user_config.default_tier}", "`resume` beside `ok`",
-                  "go to step 7", "Never discard it"):
+                  "go to step 7", "Never discard it", "use the new `run`, from step 2", "every flag of the request",
+                  "`resume_other`", "When the request holds exactly these (you left one out or added one), run the command again with them; else go on."):
             self.assertIn(t, step1)
-        self.assertIn("if it cannot be resumed, one new Agent call with the `prompt` of that call, in `plan.json` for a lane call without a part and in `candidates.json` for a batch", self.flat)
+        self.assertIn("if it cannot be resumed, one new Agent call with the `prompt` of that call, in `plan.json` for a lane call without a part and in `candidates.json` for a batch; a part takes the `plan.json` prompt with `<run>/parts/<lane>.txt` as its scope file", self.flat)
 
     def test_step_7_is_the_status_loop(self):
         step7 = self.flat.split(" 7. Lanes.", 1)[1].split(" 8. Verify.", 1)[0]

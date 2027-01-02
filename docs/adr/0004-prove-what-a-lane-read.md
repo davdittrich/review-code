@@ -34,7 +34,7 @@ For review-code-vw34 the owner had kept `No blocking findings` for a whole-tree 
 - A hidden instruction in text with no certain end stays readable. It is flagged, not removed.
 - The transcript format is undocumented. If it changes, runs fall back to claimed.
 - Requirements joined by `;` or "and" stay one text block, so one answer covers them.
-- A continued run keeps the spec, PR, MR and issue text of its first start.
+- A continued run keeps the spec, PR, MR and issue text and the list of checkout differences of its first start.
 - Two live sessions can continue one run. That costs double calls but loses no coverage.
 - A run is found only from the checkout that made it.
 

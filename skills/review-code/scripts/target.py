@@ -31,7 +31,7 @@ import sanitize
 
 MAX_PREVIEW = 25000  # Claude Code saves Bash output over 30000 characters (its default) to a file, unseen by the user
 STDOUT_KEYS = {"status", "reason", "detail", "kind", "base_sha", "head_sha", "merge_base", "number", "run",
-               "included_count", "excluded_count", "untracked_count", "candidates", "since_last", "merged", "resume"}
+               "included_count", "excluded_count", "untracked_count", "candidates", "since_last", "merged", "resume", "resume_other"}
 # No hook or fsmonitor program from the repository runs (SC5); names arrive unquoted, so escape_for_code covers them.
 _GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]
 _WIDE = "--unified=999999"
@@ -1646,6 +1646,7 @@ def _parse_cli(argv: List[str]) -> tuple:
 _TIERS = ("--lean", "--quick", "--standard", "--deep")
 _FLAGS = frozenset(_TIERS + ("--sota", "--no-sota", "--serial", "--ai", "--nit", "--strict", "--sweep", "--own", "--external"))
 _TIER_SETTING = "default_tier="  # the plugin setting, an opaque option: plan.py reads its value
+_OUTPUT = ("--comment", "--fix", "--fix-tests", "--json", "--sarif")  # they act on the finished report only
 # what makes two pinned targets the same one
 _SAME = ("kind", "repo", "root", "number", "url", "merge_base", "head_sha", "diff_base", "included")
 
@@ -1658,7 +1659,7 @@ def _options(words: List[str]) -> Tuple[List[str], List[str]]:
             out.add(w + " " + next(it, ""))
         elif w in _FLAGS or w.startswith(_TIER_SETTING):
             out.add(w)
-        else:
+        elif w not in _OUTPUT:
             rest.append(w)
     if out.intersection(_TIERS):  # a tier flag overrides the setting
         out = {o for o in out if not o.startswith(_TIER_SETTING)}
@@ -1702,6 +1703,7 @@ _STALE = "its target or spec changed, or it has its report: start a new review o
 
 def _stale(request: dict) -> "Refuse":
     words = request["words"] + [o for o in request["options"] if not o.startswith(_TIER_SETTING)]
+    words += ["--since-last"] if request["since_last"] else []
     return Refuse("run-stale", _STALE + shown(" ".join(words)))
 
 
@@ -1720,25 +1722,50 @@ def _kept_request(run: str, cwd: str) -> dict:
     return request
 
 
-def _resume(run: str, rec: dict) -> Optional[dict]:
-    """{run, mode, created} when `run` is an unfinished run of the request and pinned target of `rec`."""
+def _content(run: str, rec: dict) -> tuple:
+    """What the review of `run` reads: its change.diff, and the mode and blob of each included file in its pinned tree."""
+    with open(os.path.join(run, "change.diff"), "rb") as fh:
+        diff = fh.read()
+    names, tree = set(rec["included"]), []
+    if rec["pinned_tree"]:
+        for entry in _split(git_bytes(["ls-tree", "-r", "-z", "--full-tree", rec["pinned_tree"]], rec["root"])):
+            meta, _, path = entry.partition("\t")
+            if shown(path) in names:
+                tree.append((shown(path), meta))
+    return diff, tree
+
+
+def _resume(run: str, rec: dict, other: bool = False) -> Optional[dict]:
+    """{run, mode, created} when `run` is an unfinished run of the request and pinned target of `rec`. With `other`,
+    {run, created, options} when its options alone differ."""
     try:
         have = set(os.listdir(run))
         if not have >= _STORED or have & _REPORTS:
             return None
         old = load_json(run, "target.json")
-        if (any(old[k] != rec[k] for k in _SAME) or any(old["request"][k] != rec["request"][k] for k in ("options", "files"))
-                or load_json(run, "difference.json") != load_json(rec["run"], "difference.json")):  # the tree and the local changes
+        was, now = old["request"], rec["request"]
+        if any(old[k] != rec[k] for k in _SAME):
             return None
+        if other:  # two different default_tier settings: no flag brings the old one back
+            settings = {o for o in was["options"] + now["options"] if o.startswith(_TIER_SETTING)}
+            if was["options"] == now["options"] or len(settings) > 1 or _file_hashes(was["options"], was["cwd"]) != was["files"]:
+                return None
+        elif any(was[k] != now[k] for k in ("options", "files")):
+            return None
+        if _content(run, old) != _content(rec["run"], rec):
+            return None
+        if other:
+            return {"run": run, "created": old["created"],
+                    "options": [shown(o) for o in was["options"] if not o.startswith(_TIER_SETTING)]}
         return {"run": run, "mode": load_json(run, "plan.json")["mode"], "created": old["created"]}
     except (OSError, Refuse, KeyError, TypeError):  # TypeError: a run without a stored request
         return None
 
 
-def _unfinished(rec: dict) -> Optional[dict]:
+def _unfinished(rec: dict, other: bool = False) -> Optional[dict]:
     """The newest sibling of the new run that `_resume` accepts."""
     base = os.path.dirname(rec["run"])
-    found = (_resume(os.path.join(base, n), rec) for n in os.listdir(base) if n.startswith("review-code."))
+    found = (_resume(os.path.join(base, n), rec, other) for n in os.listdir(base) if n.startswith("review-code."))
     return max(filter(None, found), key=lambda r: r["created"], default=None)
 
 
@@ -1780,6 +1807,7 @@ def main(argv: List[str], cwd: Optional[str] = None) -> int:
         resume = _resume(runs[0], rec) if runs else _unfinished(rec)
         if runs and not resume:
             raise _stale(old)
+        other = None if resume else _unfinished(rec, True)
     except Refuse as r:
         emit({"status": "skip" if r.reason in SKIP_REASONS else "refuse", "reason": r.reason, "detail": r.detail})
         return 1
@@ -1790,7 +1818,8 @@ def main(argv: List[str], cwd: Optional[str] = None) -> int:
           "merge_base": rec["merge_base"], "number": rec["number"], "run": rec["run"],
           "included_count": len(rec["included"]), "excluded_count": len(rec["excluded"]),
           "untracked_count": len(rec["untracked"]), **({"merged": True} if rec["merged"] else {}),
-          **({"since_last": rec["since_last"]} if rec["since_last"] else {}), **({"resume": resume} if resume else {})})
+          **({"since_last": rec["since_last"]} if rec["since_last"] else {}), **({"resume": resume} if resume else {}),
+          **({"resume_other": other} if other else {})})
     return 0
 
 
