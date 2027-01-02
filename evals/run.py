@@ -291,7 +291,7 @@ def run_claude(repo, plugin, case, lean):
     # and the lanes only need to read. UNVERIFIED against a live run: --allowedTools is variadic, so it goes last.
     cmd = ["claude", "-p", prompt, "--plugin-dir", plugin, "--output-format", "json", "--no-session-persistence",
            "--permission-mode", "dontAsk"]
-    cmd += ["--allowedTools", "Read", "Grep", "Glob", "Agent"]
+    cmd += ["--allowedTools", "Skill", "Read", "Grep", "Glob", "Agent"]
     p = subprocess.run(cmd, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
     out = p.stdout.decode("utf-8", "replace")
     try:

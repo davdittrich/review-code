@@ -239,6 +239,15 @@ class Driver(unittest.TestCase):
         self.assertEqual(rc, 2)
 
 
+class RunClaude(unittest.TestCase):
+    def test_the_skill_tool_is_allowed(self):
+        done = mock.Mock(stdout=b'{"result": "x", "total_cost_usd": 0}', stderr=b"", returncode=0)
+        with mock.patch.object(ev.subprocess, "run", return_value=done) as run:
+            ev.run_claude("r", "p", {"prompt": "q"}, False)
+        cmd = run.call_args[0][0]
+        self.assertIn("Skill", cmd[cmd.index("--allowedTools") + 1:])
+
+
 class Paid(unittest.TestCase):
     """main() with the paid call faked: baseline writing, neutral repo names, per-case meta."""
 
