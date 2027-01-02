@@ -1614,6 +1614,61 @@ class Spec(Base):
         self.assertEqual([c[2] for c in calls if c[0] == "issue"], ["12", "13"])
         self.assertEqual([s["ref"] for s in led["spec"]["sources"] if s["kind"] == "issue"], ["#12", "#13"])
 
+    def test_a_local_target_reads_references_in_the_repository_of_its_remotes(self):
+        self.base({"README.md": "r\n"})
+        msg = "see #12 and g/p#12"
+        self.g("checkout", "-q", "-b", "wip")
+        sha = gitfix.commit(self.repo, {"a.txt": "a\n"}, msg)
+        gl, hub = "https://gitlab.example.com/g/p.git", "https://github.com/g/p.git"
+
+        def one(tool, repo):  # both written forms name the own repository: one fetch
+            return [(tool, "12", repo)]
+
+        def other(repo):  # a fork or another name: g/p is a second repository on the same host
+            return [("gh", "12", repo), ("gh", "12", "g/p" if repo is None else repo.rsplit("/", 2)[0] + "/g/p")]
+        for name, config, ci, want in (
+                ("gitlab host", [("remote.origin.url", gl)], False, one("glab", "gitlab.example.com/g/p")),
+                ("upstream before origin", [("remote.origin.url", "https://github.com/me/p.git"),
+                                            ("remote.upstream.url", hub)], False, one("gh", "github.com/g/p")),
+                ("a github mirror beside a gitlab origin", [("remote.github.url", hub), ("remote.origin.url", gl)], False,
+                 one("glab", "gitlab.example.com/g/p")),
+                ("gh repo set-default", [("remote.origin.url", "https://github.com/me/p.git"),
+                                         ("remote.origin.gh-resolved", "G/P")], False, one("gh", "github.com/g/p")),
+                ("set-default base", [("remote.mine.url", hub), ("remote.mine.gh-resolved", "base"),
+                                      ("remote.upstream.url", "https://github.com/up/p.git")], False,
+                 one("gh", "github.com/g/p")),
+                ("ssh over port 443", [("remote.origin.url", "ssh://git@ssh.github.com:443/g/p.git")], False,
+                 one("gh", "github.com/g/p")),
+                ("ssh alias", [("remote.origin.url", "git@github.com-work:g/p.git")], False, other(None)),
+                ("an alias chosen over a forge remote", [("remote.upstream.url", "git@work:g/p.git"),
+                                                         ("remote.origin.url", hub)], False, other(None)),
+                ("gitlab by its CI file", [("remote.origin.url", "https://git.example.com/g/p.git")], True,
+                 one("glab", "git.example.com/g/p")),
+                ("a github host with a CI file", [("remote.origin.url", "https://github.example.com/g/p.git")], True,
+                 one("gh", "github.example.com/g/p")),
+                ("no remote", [], False, other(None))):
+            calls = []
+
+            def view(tool, calls=calls):
+                def run(args, cwd):
+                    calls.append((tool, args[2], args[args.index("-R") + 1] if "-R" in args else None))
+                    return {"title": "t", "body": "b"}
+                return run
+            with self.subTest(name), mock.patch.object(target, "gh_json", side_effect=view("gh")), \
+                    mock.patch.object(target, "glab_json", side_effect=view("glab")):
+                for k, v in config:
+                    self.g("config", k, v)
+                if ci:
+                    open(os.path.join(self.repo, ".gitlab-ci.yml"), "w").close()
+                try:
+                    self.build(commits=[sha])
+                    self.assertEqual(calls, want)
+                finally:
+                    for section in {k.rsplit(".", 1)[0] for k, _ in config}:
+                        self.g("config", "--remove-section", section)
+                    if ci:
+                        os.remove(os.path.join(self.repo, ".gitlab-ci.yml"))
+
     def test_every_written_form_of_a_reference_names_one_repository_on_one_host(self):  # review-code-cqjb
         self.base({"README.md": "r\n"})
         self.branch({"a.txt": "a\n"})

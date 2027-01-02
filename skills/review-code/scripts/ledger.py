@@ -840,11 +840,12 @@ def _forge(tj: dict) -> Optional[dict]:
         return None
 
 
-def _repo_args(tj: dict) -> List[str]:
-    """`-R host/owner/repo` from the PR or MR URL, so #N resolves in the repository the target was matched to."""
+def _own_repo(tj: dict) -> Tuple[str, str]:
+    """(forge tool, host/owner/repo) of the target's repository: from the PR or MR URL, else from the checkout's remotes."""
     u = urlparse(tj.get("url") or "")
     m = re.match(r"(/.+?)/(?:-/)?(?:pull|merge_requests)/\d+\Z", u.path.rstrip("/"))
-    return ["-R", _host(u.netloc) + m.group(1)] if u.netloc and m else []
+    tool, repo = ("", _host(u.netloc) + m.group(1)) if u.netloc and m else target.own_repo(tj["repo"])
+    return {"pr": "gh", "mr": "glab"}.get(tj["kind"], tool), repo.removeprefix("www.")
 
 
 def _host(netloc: str) -> str:
@@ -1048,10 +1049,9 @@ def _gather_spec(tj: dict, spec: Optional[str], head_ls: dict, messages: List[st
     prose = messages + [body]
     ids = {int(n) for t in prose for n in _ISSUE.findall(t)} | (forge["closing"] if forge else set())
     # a reference that names the target's own repository is an own issue: one fetch, one section
-    where = _repo_args(tj)
-    here = where[-1].lower().removeprefix("github.com/") if where else None
-    tool = "glab" if kind == "mr" else "gh"
-    xrefs = _xrefs(prose, tool, where[-1].split("/")[0] if where else "")
+    tool, own = _own_repo(tj)
+    where, here = ["-R", own] if own else [], own.lower().removeprefix("github.com/")
+    xrefs = _xrefs(prose, tool, own.split("/")[0])
     ids |= {int(x[2]) for x in xrefs if x[1].lower() == here}
     xrefs = [x for x in xrefs if x[1].lower() != here]
     if kind == "pr":

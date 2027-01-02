@@ -52,6 +52,9 @@ PR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/pull/([0-9]+)(?:[/?#].*)?", re.S)
 MR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/-/merge_requests/([0-9]+)(?:[/?#].*)?", re.S)
 _DIGITS = re.compile(r"[0-9]+")
 _REMOTE_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?[:/](.+?)/?", re.I | re.S)
+_SSH_443 = {"ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com"}  # a forge's ssh host for port 443
+_WEB_KEY = re.compile(r"[^/]+\.[a-z]{2,}/")  # a host such as github.com-work is an ssh alias, no forge
+_OWN_ORDER = ("upstream", "origin")  # gh's order without its "github": a mirror beside a GitLab origin must not win
 _PR_FIELDS = "state,isDraft,baseRefOid,headRefOid,baseRefName,url,number,mergeCommit"
 
 
@@ -473,7 +476,7 @@ def _repo_key(url: str) -> Optional[str]:
     path = m.group(2)
     if path.lower().endswith(".git"):
         path = path[:-4]
-    return (m.group(1) + "/" + path).lower()
+    return (_SSH_443.get(m.group(1).lower(), m.group(1)) + "/" + path).lower()
 
 
 def _forge_key(host: str, path: str) -> str:
@@ -481,19 +484,42 @@ def _forge_key(host: str, path: str) -> str:
     return (re.sub(r":[0-9]+\Z", "", host) + "/" + path).lower()
 
 
-def _remotes(cwd: str) -> List[tuple]:
-    """(name, repo key) from the raw remote URLs; `git remote get-url` would expand insteadOf."""
-    rows = []
+def _remote_config(cwd: str, key: str) -> List[tuple]:
+    """(remote name, value) of each remote.<name>.<key> entry, in config order."""
+    rows, suffix = [], "." + key
     # --list, not --get-regexp: in a UTF-8 locale git's regex `.` never matches an invalid byte, so a remote named with one vanished
     raw = git_bytes(["config", "-z", "--list"], cwd, check=False)
     for rec in raw.decode("utf-8", "surrogateescape").split("\0"):
         parts = rec.split("\n", 1)  # -z: NUL ends a record, LF ends the key; splitlines would cut at NEL, LS, PS in a value
-        if len(parts) == 2 and parts[0].startswith("remote.") and parts[0].endswith(".url"):
-            name = parts[0][len("remote."):-len(".url")]
-            key = _repo_key(parts[1])
-            if key and name and not name.startswith("-"):
-                rows.append((name, key))
+        if len(parts) == 2 and parts[0].startswith("remote.") and parts[0].endswith(suffix):
+            rows.append((parts[0][len("remote."):-len(suffix)], parts[1]))
     return rows
+
+
+def _remotes(cwd: str) -> List[tuple]:
+    """(name, repo key) from the raw remote URLs; `git remote get-url` would expand insteadOf."""
+    rows = [(name, _repo_key(url)) for name, url in _remote_config(cwd, "url")]
+    return [(name, key) for name, key in rows if key and name and not name.startswith("-")]
+
+
+def own_repo(cwd: str) -> Tuple[str, str]:
+    """(forge tool, host/owner/repo) of this checkout, as gh picks it: the `gh repo set-default` choice, else _OWN_ORDER,
+    else the first remote. ("gh", "") when that remote names no forge."""
+    rows = _remotes(cwd)
+    if not rows:
+        return "gh", ""
+    chosen = dict(_remote_config(cwd, "gh-resolved"))
+    name, key = min(rows, key=lambda r: (r[0] not in chosen,
+                                         _OWN_ORDER.index(r[0]) if r[0] in _OWN_ORDER else len(_OWN_ORDER)))
+    if not _WEB_KEY.match(key):
+        return "gh", ""  # gh resolves an ssh alias itself
+    host = key.split("/")[0]
+    if chosen.get(name, "base") != "base":
+        key = host + "/" + chosen[name].lower()
+    # shortcut: a GitLab host is known by its name or a .gitlab-ci.yml, so an Enterprise host without "github" in its
+    # name that has one reads as GitLab; ask glab's config then
+    gitlab = "gitlab" in host or "github" not in host and os.path.isfile(os.path.join(cwd, ".gitlab-ci.yml"))
+    return "glab" if gitlab else "gh", key
 
 
 def shown(name: str) -> str:
