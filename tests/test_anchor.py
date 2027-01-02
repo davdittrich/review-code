@@ -49,7 +49,7 @@ class Anchorable(tt.Base):
         rc, out, err = tp.cli("ledger.py", ["build", "--run", self.run_dir], self.repo, self.tmp)
         self.assertEqual(rc, 0, out + err)
         with open(os.path.join(self.run_dir, "inputs", "defects.md"), encoding="utf-8") as fh:
-            self.assertIn("checkout_difference: %s (%d paths)" % (diff, self.tj["difference_count"]), fh.read())
+            self.assertIn("checkout_difference: %s\n" % diff, fh.read())
 
 
 if __name__ == "__main__":

@@ -1689,6 +1689,7 @@ class ResumeCases:
         self.assertEqual(self.by_path(run, "--fix", "--json")["resume"]["run"], run)
 
     def test_other_flags_name_the_run_and_its_options(self):
+        os.remove(os.path.join(self.run_dir, "candidates.json"))  # the run of setUp is no candidate here
         run = self.start("--quick", "--own", "default_tier=quick")
         got = self.ask("--quick", "default_tier=quick")
         other = got["resume_other"]
@@ -1706,11 +1707,13 @@ class ResumeCases:
 
     def test_a_changed_spec_file_of_the_other_run_gives_no_offer(self):
         os.remove(os.path.join(self.run_dir, "candidates.json"))  # the run of setUp is no candidate here
-        spec = os.path.join(self.tmp, "spec.md")
+        spec = os.path.join(self.tmp, "my spec.md")
         with open(spec, "w", encoding="utf-8") as fh:
             fh.write("It must log.\n")
-        self.start("--spec", spec)
-        self.assertEqual(self.ask()["resume_other"]["options"], ["--spec " + spec])
+        run = self.start("--spec", spec)
+        other = self.ask()["resume_other"]["options"]
+        self.assertEqual(other, ["--spec", spec])
+        self.assertEqual(self.ask(*other)["resume"]["run"], run)
         with open(spec, "a", encoding="utf-8") as fh:
             fh.write("It must close.\n")
         self.assertNotIn("resume_other", self.ask())
@@ -1731,11 +1734,31 @@ class ResumeCases:
         self.write("a.py", self.base_files["a.py"] + "x = 1\n")
         gitfix.run(["git", "commit", "-qam", "change"], self.repo)
         old = self.start_on("HEAD^!")
+        shard = os.path.join(old, "shards", "1")
+        os.makedirs(shard)
+        with open(os.path.join(shard, "target.json"), "w", encoding="utf-8") as fh:
+            json.dump(dict(load(old), run=shard), fh)
         self.write("out.py", "n = 2\n")
         self.assertEqual(self.ask("HEAD^!", argv=())["resume"]["run"], old)
+        for base in (old, shard):  # a lane reads a listed file only there
+            with open(os.path.join(base, "tree", "out.py"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "n = 1\n")
         for name in ("difference.txt", "difference.json"):
             with open(os.path.join(old, name), encoding="utf-8") as fh:
                 self.assertIn("out.py", fh.read())
+
+    def test_a_resumed_in_place_run_lists_what_changed_since_its_pin(self):
+        self.write("out.py", "n = 1\n")
+        gitfix.run(["git", "add", "out.py"], self.repo)
+        gitfix.run(["git", "commit", "-qm", "out"], self.repo)
+        old = self.start_on("a.py")
+        self.write("out.py", "n = 2\n")
+        self.assertEqual(self.ask("a.py", argv=())["resume"]["run"], old)
+        with open(os.path.join(old, "difference.txt"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "out.py\n")
+        with open(os.path.join(old, "tree", "out.py"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "n = 1\n")
+        self.assertEqual(load(old)["difference_count"], 1)
 
     def test_changed_reviewed_files_of_an_in_place_target_are_not_resumed(self):
         for kind in ("--staged", "--unstaged"):

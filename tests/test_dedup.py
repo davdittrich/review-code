@@ -51,12 +51,12 @@ class DifferencePath(unittest.TestCase):  # 87o1.5
 
     def test_a_run_with_only_difference_names_it(self):
         self.assertEqual(ledger.difference_path({"difference": "/r/d.json"}), "/r/d.json")
-        self.assertIn("checkout_difference: /r/d.json (2 paths)", self.basis(difference="/r/d.json"))
+        self.assertIn("checkout_difference: /r/d.json\n", self.basis(difference="/r/d.json"))
 
     def test_difference_list_wins_when_both_are_present(self):
         both = {"difference": "/r/d.json", "difference_list": "/r/l.txt"}
         self.assertEqual(ledger.difference_path(both), "/r/l.txt")
-        self.assertIn("checkout_difference: /r/l.txt (2 paths)", self.basis(**both))
+        self.assertIn("checkout_difference: /r/l.txt\n", self.basis(**both))
 
     def test_a_run_pinned_before_the_difference_shows_only_the_root(self):  # gh#89
         self.assertIsNone(ledger.difference_path({}))

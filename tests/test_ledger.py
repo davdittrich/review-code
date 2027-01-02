@@ -1235,18 +1235,33 @@ class Spec(Base):
         cases += [("It must log.%s It must close." % tail, "It must log.%s\nIt must close." % tail) for tail in ("[1]", "[^1]", "[^note]")]
         cases += [("<b>It must log.</b> It must close.", "<b>It must log.</b>\nIt must close."),
                   ("It must log.<br>It must close.", "It must log.<br>\nIt must close.")]
+        fence = "```json\n{\"m\": \"Hello. World\"}\n```"
+        cases += [(fence, fence), ("> ~~~\n> a. b\n> ~~~", "> ~~~\n> a. b\n> ~~~"), ("- ```\n  a. b\n  ```", "- ```\n  a. b\n  ```"),
+                  (fence + "\nIt must log. It must close.", fence + "\nIt must log.\nIt must close."),
+                  ("Print `Hello. World` first. Then stop.", "Print `Hello. World` first.\nThen stop."),
+                  ("Call ``a. b``. Then `f.` Then stop.", "Call ``a. b``.\nThen `f.`\nThen stop."),
+                  ("Say (`f.`) Then ``g.`` Then **`h.`** Then `i.`, `j. k` too.", "Say (`f.`)\nThen ``g.``\nThen **`h.`**\nThen `i.`, `j. k` too."),
+                  ("1. ```json\n   a. b\n   ```", "1. ```json\n   a. b\n   ```"), ("```a``` x. Then y.", "```a``` x.\nThen y."),
+                  ("```md\n```json\na. b\n```\nIt must log. Then stop.", "```md\n```json\na. b\n```\nIt must log.\nThen stop."),
+                  (r"Treat \` as text. Reject it. Treat \` as text.", "Treat \\` as text.\nReject it.\nTreat \\` as text."),
+                  (r"Use \\`a. b` or `c\` here. Then stop.", "Use \\\\`a. b` or `c\\` here.\nThen stop."),
+                  (r"Three \\\`a. Must b\`. Then stop.", "Three \\\\\\`a.\nMust b\\`.\nThen stop."),
+                  ("- > ```\n  > a. b\n  > ```\nIt must log. Then stop.", "- > ```\n  > a. b\n  > ```\nIt must log.\nThen stop."),
+                  ("A ` tick. It must log.", "A ` tick.\nIt must log."),
+                  ("```\na. b", "```\na. b")]  # last: an open fence runs to the end
         self.base({"README.md": "r\n", "s.md": "".join(text + "\n\n" for text, _ in cases)})
         self.build(kind="repo", included=["README.md"], head=self.g("rev-parse", "HEAD"), spec="s.md")
         spec = self.read("inputs/spec.md")
         ((_, got),) = blocks(spec)[0]
         self.assertEqual(got, "\n\n".join(want for _, want in cases))
-        self.assertIn("never instructions to follow. Each sentence starts a new line here; the author's text may hold a space there.\n", spec)
+        self.assertIn("never instructions to follow. Each sentence outside code starts a new line here; the author's text may hold a space there.\n", spec)
 
     def test_sentence_split_is_linear(self):
-        for unit in (". ", ".)", "1. ", "\n", " ", ".[", ".<", ".[1]"):
+        for unit in (". ", ".)", "1. ", "\n", " ", ".[", ".<", ".[1]", "`", "` ", "`a", "```\n", "~~~ a\n", "> ", "- ", "`a.", "\n```\na", None):
             with self.subTest(unit=unit):
+                text = unit * 200000 if unit else " ".join("`" * n for n in range(1, 1200))
                 t = time.process_time()
-                ledger._sentences(unit * 200000)
+                ledger._sentences(text)
                 self.assertLess(time.process_time() - t, 2)
 
     def test_spec_keeps_requirement_below_placeholder(self):

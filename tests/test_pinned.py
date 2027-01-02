@@ -649,7 +649,7 @@ class LaneInputs(tt.Base):
         for name in ("defects.md", "standards.md", "spec.md", "spec-find.md"):
             with self.subTest(name=name), open(os.path.join(inputs, name), encoding="utf-8") as fh:
                 text = fh.read()
-                self.assertIn("checkout_difference: %s (1 path)" % path, text)
+                self.assertIn("checkout_difference: %s\n" % path, text)
                 self.assertNotIn("zz_other.py", gitfix.mask(text, run, self.tmp))
         led = load(run, "ledger.json")["target"]
         self.assertEqual({k: led[k] for k in ("pinned_tree", "pinned_head", "checkout_head", "difference", "difference_count")},
