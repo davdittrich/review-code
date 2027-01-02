@@ -53,7 +53,7 @@ MR_URL = re.compile(r"https?://([^/\s]+)/(.+?)/-/merge_requests/([0-9]+)(?:[/?#]
 _DIGITS = re.compile(r"[0-9]+")
 _REMOTE_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?[:/](.+?)/?", re.I | re.S)
 _SSH_443 = {"ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com"}  # a forge's ssh host for port 443
-_WEB_KEY = re.compile(r"[^/]+\.[a-z]{2,}/")  # a host such as github.com-work is an ssh alias, no forge
+_WEB_HOST = re.compile(r".+\.[a-z]{2,}(?::[0-9]+)?")  # a host such as github.com-work is an unresolved ssh alias, no forge
 _OWN_ORDER = ("upstream", "origin")  # gh's order without its "github": a mirror beside a GitLab origin must not win
 _PR_FIELDS = "state,isDraft,baseRefOid,headRefOid,baseRefName,url,number,mergeCommit"
 
@@ -303,7 +303,7 @@ CLI_TIMEOUT = 120  # seconds per gh or glab call
 
 
 def cli_run(tool: str, args: List[str], cwd: str, stdin: Optional[bytes] = None):
-    """The one gh/glab subprocess seam: argv list, no shell. Returns (exit code, stdout bytes, stderr bytes)."""
+    """The one subprocess seam for gh, glab and `ssh -G`: argv list, no shell. Returns (exit code, stdout bytes, stderr bytes)."""
     try:
         p = subprocess.run([tool] + list(args), cwd=cwd, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            timeout=CLI_TIMEOUT)
@@ -502,24 +502,38 @@ def _remotes(cwd: str) -> List[tuple]:
     return [(name, key) for name, key in rows if key and name and not name.startswith("-")]
 
 
+def _ssh_host(host: str, cwd: str) -> str:
+    """The host an ssh alias stands for in the user's ssh config, read without a connection; `host` itself without ssh."""
+    try:
+        m = re.search(r"^hostname (\S+)$", cli_run("ssh", ["-G", "--", host], cwd)[1].decode("utf-8", "replace"), re.M)
+    except Refuse:
+        m = None
+    found = m.group(1).lower() if m else host
+    return _SSH_443.get(found, found)
+
+
 def own_repo(cwd: str) -> Tuple[str, str]:
-    """(forge tool, host/owner/repo) of this checkout, as gh picks it: the `gh repo set-default` choice, else _OWN_ORDER,
-    else the first remote. ("gh", "") when that remote names no forge."""
+    """(forge tool, host/owner/repo) of this checkout: the `gh repo set-default` choice, else _OWN_ORDER, else the only
+    remote. ("gh", "") when none of these names a forge: gh then picks by the hosts it knows."""
     rows = _remotes(cwd)
     if not rows:
         return "gh", ""
     chosen = dict(_remote_config(cwd, "gh-resolved"))
     name, key = min(rows, key=lambda r: (r[0] not in chosen,
                                          _OWN_ORDER.index(r[0]) if r[0] in _OWN_ORDER else len(_OWN_ORDER)))
-    if not _WEB_KEY.match(key):
-        return "gh", ""  # gh resolves an ssh alias itself
-    host = key.split("/")[0]
+    if name not in chosen and name not in _OWN_ORDER and len(rows) > 1:
+        return "gh", ""
+    host, path = key.split("/", 1)
+    web = re.match(r"https?://(?:[^@/]*@)?([^/]+)", next(u for n, u in _remote_config(cwd, "url") if n == name).strip(), re.I)
+    host = web.group(1).lower() if web else _ssh_host(host, cwd)  # glab knows a host by its web port too
+    if not _WEB_HOST.fullmatch(host):
+        return "gh", ""
     if chosen.get(name, "base") != "base":
-        key = host + "/" + chosen[name].lower()
+        path = chosen[name].lower()
     # shortcut: a GitLab host is known by its name or a .gitlab-ci.yml, so an Enterprise host without "github" in its
     # name that has one reads as GitLab; ask glab's config then
     gitlab = "gitlab" in host or "github" not in host and os.path.isfile(os.path.join(cwd, ".gitlab-ci.yml"))
-    return "glab" if gitlab else "gh", key
+    return "glab" if gitlab else "gh", host + "/" + path
 
 
 def shown(name: str) -> str:

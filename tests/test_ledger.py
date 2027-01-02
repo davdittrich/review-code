@@ -1640,6 +1640,11 @@ class Spec(Base):
                 ("ssh over port 443", [("remote.origin.url", "ssh://git@ssh.github.com:443/g/p.git")], False,
                  one("gh", "github.com/g/p")),
                 ("ssh alias", [("remote.origin.url", "git@github.com-work:g/p.git")], False, other(None)),
+                ("a dotted ssh alias", [("remote.origin.url", "git@github.work:g/p.git")], False, one("gh", "github.com/g/p")),
+                ("a deploy remote before the forge", [("remote.heroku.url", "https://git.heroku.com/app.git"),
+                                                      ("remote.mine.url", hub)], False, other(None)),
+                ("a web port", [("remote.origin.url", "https://me@gitlab.example.com:8443/g/p.git")], False,
+                 one("glab", "gitlab.example.com:8443/g/p")),
                 ("an alias chosen over a forge remote", [("remote.upstream.url", "git@work:g/p.git"),
                                                          ("remote.origin.url", hub)], False, other(None)),
                 ("gitlab by its CI file", [("remote.origin.url", "https://git.example.com/g/p.git")], True,
@@ -1654,8 +1659,12 @@ class Spec(Base):
                     calls.append((tool, args[2], args[args.index("-R") + 1] if "-R" in args else None))
                     return {"title": "t", "body": "b"}
                 return run
+
+            def ssh(tool, args, cwd):  # `ssh -G` with one alias in the user's config
+                return 0, b"user git\nhostname %s\n" % {"github.work": "github.com"}.get(args[-1], args[-1]).encode(), b""
             with self.subTest(name), mock.patch.object(target, "gh_json", side_effect=view("gh")), \
-                    mock.patch.object(target, "glab_json", side_effect=view("glab")):
+                    mock.patch.object(target, "glab_json", side_effect=view("glab")), \
+                    mock.patch.object(target, "cli_run", side_effect=ssh):
                 for k, v in config:
                     self.g("config", k, v)
                 if ci:
