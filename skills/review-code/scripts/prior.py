@@ -101,11 +101,11 @@ def read(reviews: list, comments: list, me) -> dict:
     return {"findings": found, "last_head": last[0] if last else None, "fixed": set(fixed), "outdated": set(outdated)}
 
 
-def derive(old: dict, now: Dict[str, str], scope, complete: bool, unverifiable=(), changed=None, nit_run=True) -> dict:
+def derive(old: dict, now: Dict[str, str], scope, complete: bool, seen=(), changed=None, nit_run=True) -> dict:
     """Set algebra over P (`old["findings"]`, with the carried sets) and R (`now`: this run's finding id -> path).
     new = R - P, plus any id earlier found fixed; open = R & P; a prior id absent from R is `outdated` when a new id sits
     on its path (the quote moved or changed, so the hash did; not claimed fixed), `fixed` when the run is complete, the
-    path was in scope, no new id sits there, the id is not in `unverifiable` (this run saw it, but lists it elsewhere) and `changed` (the paths git says differ between the prior review head and this
+    path was in scope, no new id sits there, the id is not in `seen` (this run saw it: unverifiable, left out or merged) and `changed` (the paths git says differ between the prior review head and this
     head; None when that is unknown) holds the path ("no longer found by this review", never proven), else `unknown`, as is a prior nit when `nit_run` is false; an
     absent id whose file did not change is also listed in `unchanged`, since a lane that missed it proves nothing.
     Ids already carried as fixed or outdated are not reported again. `fixed_out` and `outdated_out` are the sets to carry."""
@@ -115,7 +115,7 @@ def derive(old: dict, now: Dict[str, str], scope, complete: bool, unverifiable=(
     for i in sorted(set(P) - R - old_f - old_o):
         path = P[i]["path"]
         twin = sorted(n for n in new if now[n] == path)
-        if path is None or i in unverifiable or (P[i].get("nit") and not nit_run):  # a run without --nit never looked for nits
+        if path is None or i in seen or (P[i].get("nit") and not nit_run):  # a run without --nit never looked for nits
             out["unknown"].add(i)
         elif twin:
             out["outdated"][i] = twin[0]

@@ -2392,7 +2392,8 @@ class Shards(Lanes):
 
     def test_shard_without_plan_refuses(self):
         os.remove(os.path.join(self.run_dir, "plan.json"))
-        self.assertEqual(self.shard(1, mc(3), rc=1)["reason"], "bad-shard")
+        rc, out, _ = cli("report.py", ["ingest", "--run", self.run_dir, "--lane", "defects", "--shard", "1"], self.repo, self.tmp, lines(mc(3)))
+        self.assertEqual((rc, refusal(out)["reason"]), (1, "bad-shard"))  # self.shard would write the call into a new plan.json
 
     def test_handoff_names_the_shard_tree_and_the_verdict_reads_the_pinned_one(self):
         o = dict(mc(3), path="src/only.py", line=2, quote="b = 2", category="bug")
@@ -3637,7 +3638,8 @@ class AgentReply(Captured, Base):
         self.capture(self.REPLY)
         self.ingest(QCAND, {"inspected": ["src/calc.py"]})
         self.rep("verdicts", lines({"id": QID, "verdict": "confirmed", "evidence": [], "reason": "r"}), extra=["--batch", "1"])
-        self.assertEqual(self.agent_ingest(rc=1)["reason"], "late-reply")  # verification already started
+        got = self.agent_ingest(rc=1)
+        self.assertEqual((got["reason"], got["detail"]), ("late-reply", "verification already started: run `status` and go on from it"))
         self.assertEqual(self.held(), [AID + ".handback.json"])
 
     def test_verdicts_agent_takes_a_reply_with_quotes_and_consumes_it(self):
@@ -3800,6 +3802,20 @@ class AgentReply(Captured, Base):
         rc, out = self.rep("status")
         self.assertEqual(rc, 0, out)
         return json.loads(out)
+
+
+class CorrectedHiddenQuote(Base):
+    """CR-4: a quote that the skill rewrites changes the id, and a corrected line must still recover its lost one."""
+    feat_files = {"src/calc.py": FEAT, "n.md": "<!-- zebra -->shown text here\n"}
+
+    def test_a_corrected_line_with_a_hidden_quote_is_recovered(self):
+        line = {"path": "n.md", "line": 1, "severity": "required", "category": "bug", "title": "zebra bad", "trigger": "t",
+                "quote": "<!-- zebra -->shown text here"}
+        out = self.ingest(line, {"inspected": ["src/calc.py", "n.md"]})
+        self.assertEqual([r["check"] for r in out["rejected"]], ["line-removed-as-hidden"])
+        out = self.ingest(dict(line, title="bad"), {"inspected": ["src/calc.py", "n.md"]})
+        doc = self.doc()
+        self.assertEqual((len(out["ids"]), doc.get("lost", {}), doc.get("recovered")), (1, {}, {"defects": 1}))
 
 
 class HiddenRanges(Base):

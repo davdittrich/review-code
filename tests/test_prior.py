@@ -271,6 +271,19 @@ class Rereview(tp.Base):
         self.assertRegex(self.body(), r"\*\*Prior:\*\* .*\b1 unknown")
         self.assertNotRegex(self.body(), r"fixed \([^)]*" + i)
 
+    def test_a_finding_merged_into_an_unverifiable_one_is_unknown(self):  # CR-3
+        self.run1()
+        self.post()
+        self.rebase()
+        i = self.ids[("src/util.py", 5, "bug")]
+        again = self.cand("src/util.py", 5, "u05 = 50")
+        worse = dict(self.cand("src/util.py", 5, "u05"), severity="blocking", title="worse")
+        self.ingest([again, worse], {5: (5, tp.row(5))}, unverifiable=(5,))
+        self.fake.reviews, self.fake.next_id = self.keep.reviews, self.keep.next_id
+        rc, out, st = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertNotRegex(self.body(), r"fixed \([^)]*" + i)
+
     def test_a_fixed_finding_that_comes_back_is_posted_again(self):
         self.run1()
         self.post()

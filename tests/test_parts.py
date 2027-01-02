@@ -111,7 +111,10 @@ class Repo(Base):
         (c,) = st["lane_calls"]
         self.assertEqual({k: c[k] for k in ("lane", "shard", "part", "agent", "model", "effort")},
                          {"lane": "defects", "shard": None, "part": 1, "agent": planned["agent"], "model": planned["model"], "effort": planned["effort"]})
-        self.assertTrue(c["prompt"].startswith(planned["prompt"] + "\nPart 1: read all of "))
+        self.assertTrue(c["prompt"].startswith(planned["prompt"] + "\nPart 1: this call has its own scope file, "))
+        with open(os.path.join(self.run_dir, "inputs", "defects.md"), encoding="utf-8") as fh:
+            for text in (c["prompt"], fh.read()):  # one text says how to read a scope file and its rows
+                self.assertEqual((text.count(coverage.READ), text.count(coverage.ROW % "`line`")), (1, 1), text)
         self.assertEqual((st["blocked"], st["verify_calls"], st["lane_state"]["defects"]), ("coverage-open", [], "incomplete"))
         self.assertIsInstance(st["wave_size"], int)
         self.assertEqual(self.reply(c, self.text(c))["lanes"]["defects"], "complete")
@@ -124,6 +127,16 @@ class Repo(Base):
         out = self.reply(c, self.text(c), bug("b.py", 2, "return 1"), bug("b.py", 6, "return 2"))
         self.assertEqual(len(out["ids"]), 3)
         self.assertEqual({x["path"] for x in tr.tp.load(self.run_dir, "candidates.json")["candidates"]}, {"a.py", "b.py"})
+
+    def test_a_lane_the_plan_does_not_call_is_refused(self):  # CR-5
+        self.first()
+        path = os.path.join(self.run_dir, "candidates.json")
+        with open(path, "rb") as fh:
+            before = fh.read()
+        rc, out, _ = self.ingest_raw(["--lane", "sota"], {"inspected": []})
+        self.assertEqual((rc, json.loads(out)["reason"]), (1, "bad-shard"), out)
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
 
     def test_no_verify_calls_while_open(self):  # R13
         out = self.first(bug("a.py", 5, "return open(path).read()"))
@@ -525,6 +538,17 @@ class Spec(Base):
         out = self.answer(self.call, [self.at["log"]], rest, more=[found, {"declined": [{"spec_line": self.at["close"], "why": "w"}]}])
         self.assertEqual((out["lanes"]["spec"], self.calls()), ("complete", []))
 
+    def test_a_heading_needs_an_answer(self):
+        title = self.input.split("\n").index("# Title") + 1
+        self.answer(self.call, [b for b in self.blocks if b[0] != title])
+        self.assertEqual(self.open_spans(), [[title] * 2])
+
+    def test_two_findings_that_differ_in_spec_line_answer_both(self):  # CR-9
+        found = [dict(bug("b.py", 2, "return 1"), category="spec-wrong", spec_line=self.at[w]) for w in ("bytes", "close")]
+        rest = [b for b in self.other if not b[0] <= self.at["bytes"] <= b[1]]
+        out = self.answer(self.call, rest, more=found)
+        self.assertEqual((out["lanes"]["spec"], self.calls()), ("complete", []))
+
     def test_spec_unread_input_is_incomplete(self):
         last = len(self.input.split("\n")) - 1
         out = self.answer(self.call, self.blocks, numbers=(1, self.at["close"] - 1))  # every block answered, and half of them never read
@@ -556,6 +580,8 @@ class Spec(Base):
     def test_spec_continuation_keeps_line_numbers(self):
         self.answer(self.call, self.other)
         (c,) = self.calls()
+        self.assertEqual((c["prompt"].count(coverage.READ), c["prompt"].count(coverage.ROW % "`spec_line`")), (1, 1), c["prompt"])
+        self.assertEqual(self.input.count(coverage.READ), 1)
         rows = self.text(c).split("\n")
         nonce = rows[1][len("<<<UNTRUSTED-"):]
         self.assertEqual(rows[1:], ["<<<UNTRUSTED-" + nonce, '=== "inputs/spec.md"', "%d\t- It must close the file." % self.at["close"], nonce + ">>>", ""])
