@@ -1689,6 +1689,7 @@ class ResumeCases:
         self.assertEqual(self.by_path(run, "--fix", "--json")["resume"]["run"], run)
 
     def test_other_flags_name_the_run_and_its_options(self):
+        os.remove(os.path.join(self.run_dir, "candidates.json"))  # the run of setUp is no candidate here
         run = self.start("--quick", "--own", "default_tier=quick")
         got = self.ask("--quick", "default_tier=quick")
         other = got["resume_other"]
