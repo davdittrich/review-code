@@ -5,20 +5,22 @@ never deleted (escape_for_code), so hidden characters become findings. Prose and
 go through strip_hidden / strip_hidden_diff: HTML comments, markdown comment lines (`[//]: # (x)`), image alt
 text and hidden elements each become a `[hidden-KIND removed: N chars]` marker, every newline kept so line
 numbers and diff anchors hold. A span goes only when its end is certain (_certain); any other stays readable and is
-recorded with `kept`. Each span is returned as {line, end_line, kind, length}, never the payload, plus a short `signal`
+recorded with `kept`, as is a hidden element inside a closed <script> or <style>. Each span is returned as {line, end_line, kind, length}, never the payload, plus a short `signal`
 when it is worth a reviewer's look, and a `provenance` of `added` (strip_hidden_diff: the span lies on a line the
 change adds) which is not a signal. The `signal` is one of `assistant` (it names the assistant or its instructions), `encoded` (a base64-like run or an invisible character),
 `url` (a link), `markup` (nested markup) or `long` (over 200 characters). The wording signals are a best-effort list that a paraphrase
 evades; the unsignalled rest is routine.
 Not covered: attributes, link titles and definitions, entity-encoded markup, homoglyphs, base64 and
-plain-language injection. The one structural defence there: PR text reaches only the Spec input. Lanes hold lean-ctx's
+plain-language injection; CSS escapes and comments in a style value; a hidden element whose own quoted attribute holds a tag
+(`<b title='<i>' hidden>`) after an open quote named in prose. Read as a browser
+reads them, so not hidden: a later duplicate of an attribute, `alt=` inside another attribute, `hopacity:0`. The one structural defence there: PR text reaches only the Spec input. Lanes hold lean-ctx's
 shell and write tools (references/untrusted-input.md, Known limits).
 """
 import bisect
+import html
 import re
 import unicodedata
-from html.parser import HTMLParser
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 # Invisible beyond categories Cf, Cc, Cs, Zl, Zp: default-ignorable letters and marks, variation selectors,
 # unassigned default-ignorables, plane 14 (Tags) and the blank braille pattern.
@@ -39,6 +41,14 @@ def _invisible(ch: str) -> bool:
         return False
     o = ord(ch)
     return unicodedata.category(ch) in ("Cf", "Cc", "Cs", "Zl", "Zp") or any(a <= o <= b for a, b in _EXTRA)
+
+
+# The bases of emoji-variation-sequences.txt outside category So; the keycap bases count only before U+20E3.
+_VS16_BASE = frozenset("\u203c\u2049\u2139\u2194\u25fb\u25fc\u25fd\u25fe\u2934\u2935\u3030\u303d")
+
+
+def _emoji(ch: str) -> bool:
+    return unicodedata.category(ch) == "So" and ch != "\u2800" or ch in _VS16_BASE  # U+2800 is the blank braille pattern
 
 
 def _run_kind(ch: str) -> Optional[str]:
@@ -76,30 +86,35 @@ def escape_line(x) -> str:
 def escape_for_code(text: str) -> Tuple[str, List[dict]]:
     """Replace each invisible character with `<U+XXXX>`, and a run of variation selectors, Tags or lone
     surrogates with one `<VS:n>`, `<TAGS:n>` or `<BYTES:n>`, so the escape never carries the payload. A single
-    U+FE0F after a symbol (an emoji) stays. Lines split on LF only. Returns the text and
+    U+FE0F after an emoji or in a keycap stays, and a single U+200D between two emoji. Lines split on LF only. Returns the text and
     `[{"line": n, "codepoints": [...]}]`."""
     out, hits = [], []
     for n, line in enumerate(text.split("\n"), 1):
         if line.isascii() and not _CTRL_RE.search(line):
             out.append(line)
             continue
-        cps, buf, i = [], [], 0
+        cps, buf, i, base = [], [], 0, " "  # base: the last character that stayed, a joined selector not counted
         while i < len(line):
             c, kind = line[i], _run_kind(line[i])
             j = i + 1
             while kind and j < len(line) and _run_kind(line[j]) == kind:
                 j += 1
-            emoji = c == "️" and j == i + 1 and i > 0 and unicodedata.category(line[i - 1]) == "So"
-            if kind and not emoji:
-                cps.append("%s:%d" % (kind, j - i))
-            elif not kind and (c in _ASCII_CTRL if c < "\x80" else _invisible(c)):
-                cps.append("U+%04X" % ord(c))
-            else:
-                buf.append(line[i:j])
+            after = line[j:j + 1] or " "
+            if c == "\ufe0f" and j == i + 1 and (_emoji(base) or base in "0123456789#*" and after == "\u20e3") or (
+                    c == "\u200d" and (_emoji(base) or "\U0001f3fb" <= base <= "\U0001f3ff") and _emoji(after)):
+                buf.append(c)
                 i = j
                 continue
+            if kind:
+                cps.append("%s:%d" % (kind, j - i))
+            elif c in _ASCII_CTRL if c < "\x80" else _invisible(c):
+                cps.append("U+%04X" % ord(c))
+            else:
+                buf.append(c)
+                i, base = j, c
+                continue
             buf.append("<%s>" % cps[-1])
-            i = j
+            i, base = j, " "
         out.append("".join(buf))
         if cps:
             hits.append({"line": n, "codepoints": cps})
@@ -121,7 +136,6 @@ LONG_SPAN = 200  # characters; a longer hidden span is never a one-line authorin
 _BLANK = re.compile(r"(?:\r\n|\r(?!\n)|\n)([ \t]*)(?=[\r\n])")  # group 1 starts at the blank line
 # a code fence line, also in a list or quote; a backtick in the info string makes it inline code
 _FENCE = re.compile(r"(?<![^\r\n])[ \t]*(?:(?:[>*+-]|\d{1,9}[.)])[ \t]*)*(?:`{3,}[^`\r\n]*(?![^\r\n])|~{3,})")
-_TAG = re.compile(r"[a-z][a-z0-9-]*")  # a tag name Markdown accepts, as HTMLParser lowercases it: `<text: a>` is no tag
 
 
 def _signal(kind: str, payload: str) -> Optional[str]:
@@ -138,67 +152,97 @@ def _signal(kind: str, payload: str) -> Optional[str]:
     return "long" if len(payload) > LONG_SPAN else None
 
 
-_MARKER = re.compile(r"\[hidden-[a-z-]+ removed: \d+ chars\][\r\n]*\Z")
-_ALTATTR = re.compile(r"""(?<![\w:-])alt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
-_HIDING_STYLE = re.compile(r"display:none|visibility:hidden|font-size:0|opacity:0")
+_MARKER = re.compile(r"\[hidden-alt-text\Z|\[hidden-[a-z-]+ removed: \d+ chars\][\r\n]*\Z")
+# on a lowercase style value without whitespace; below 0.1, 10% or 1px/pt/q, and any negative exponent, shows a reader nothing
+_HIDING_STYLE = re.compile(r"(?<![\w-])(?:-webkit-)?(?:display:none|visibility:hidden|(?:font-size|opacity):\+?(?:(?:0+(?:\.0\d*)?|\.0\d*)(?![\d.])|0*\.\d+(?:p[xt]|q)|0*(?:\d(?:\.\d*)?|\.\d+)%|[\d.]+e-\d))")
 _VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
+# a browser ignores the end tag of another element inside these: text to it, or out of scope
+_SEALED = frozenset("applet iframe marquee noembed noframes noscript object plaintext script style table template textarea title xmp".split())
 
 
-class _Spans(HTMLParser):
-    """(start, end, kind) of `<img alt>` values and of elements with `hidden` or a hiding inline style, content included;
-    the end is -1 when the element is never closed by its own end tag."""
+# Every tag, also one that the `<` of another tag or the end of the text cuts off; a quote is special only after `=`, and only when
+# it is closed. A name like `<text: a>` is no tag in Markdown.
+_TAG = re.compile(r"""<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])((?:[^<>=]+|=\s*(?:"[^"]*"|'[^']*')|=|<(?!/?[A-Za-z][A-Za-z0-9-]*[\s/>]))*)(>?)""", re.ASCII)
+_ATTR = re.compile(r"""([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'][^\s>]*)))?""", re.ASCII)
+_REF = re.compile(r"&#0*(\d{1,7})\d*")  # a longer number is no character, and int() refuses one over its digit limit
 
-    def __init__(self, text: str) -> None:
-        super().__init__(convert_charrefs=False)
-        self.text, self.starts = text, [0]
-        for ln in text.split("\n"):
-            self.starts.append(self.starts[-1] + len(ln) + 1)
-        self.spans: List[Tuple[int, int, str]] = []
-        self.stack: List[Tuple[str, int]] = []  # (tag, start offset if it hides, else -1)
-        self.open: Dict[str, int] = {}  # tag -> its count on the stack: an end tag that closes nothing costs no scan
 
-    def _at(self) -> int:
-        line, col = self.getpos()
-        return self.starts[line - 1] + col
+def _elements(text: str, lo: int, hi: int, quoted: Set[int], depth: int = 2) -> List[Tuple[int, int, str]]:
+    """(start, end, kind) of `<img alt>` values and of elements with `hidden` or a hiding inline style, content included, in
+    text[lo:hi]; the end is -1 when the element is never closed by its own end tag. Not html.parser: what it skips after a raw-text tag,
+    `<?`, `<!`, `</` or an open quote named in prose is text or markup to GitHub, and differs per Python version.
+    `quoted` gets the start of each span inside a closed <script> or <style>: it stays, as the code a lane has to review."""
+    out: List[Tuple[int, int, str]] = []
+    stack: List[Tuple[str, int, int, bool]] = []  # (tag, start offset if it hides, else -1, len(out) when it opened, no record if unclosed)
+    open_: Dict[str, List[int]] = {"": []}  # tag -> its stack positions, those of _SEALED tags also under "": no scan per end tag
+    code: List[Tuple[int, int]] = []  # the slice of `out` inside each closed <script> or <style>
 
-    def handle_starttag(self, tag, attrs):
-        if not _TAG.fullmatch(tag):
-            return
-        at, raw = self._at(), self.get_starttag_text() or ""
-        a = {k: v or "" for k, v in attrs}
-        if tag == "img":
-            for m in _ALTATTR.finditer(raw):
-                g = next(i for i in (1, 2, 3) if m.group(i) is not None)
-                if m.group(g) and not _MARKER.match(m.group(g)):
-                    self.spans.append((at + m.start(g), at + m.end(g), "alt-text"))
-        hide = "hidden" in a or bool(_HIDING_STYLE.search("".join(a.get("style", "").lower().split())))
-        if tag in _VOID:
-            if hide:
-                self.spans.append((at, at + len(raw), "element"))
-        else:
-            self.stack.append((tag, at if hide else -1))
-            self.open[tag] = self.open.get(tag, 0) + 1
-
-    handle_startendtag = handle_starttag  # HTML ignores the slash on a non-void element
-
-    def _pop(self, end: int) -> str:
-        tag, at = self.stack.pop()
-        self.open[tag] -= 1
-        if at >= 0:
-            self.spans.append((at, end, "element"))
+    def pop(end: int) -> str:
+        tag, at, _, covered = stack.pop()
+        for k in (tag, "") if tag in _SEALED else (tag,):
+            open_[k].pop()
+        if at >= 0 and not (covered and end < 0):
+            out.append((at, end, "element"))
         return tag
 
-    def handle_endtag(self, tag):
-        if self.open.get(tag):
-            while self.stack[-1][0] != tag:
-                self._pop(-1)
-            self._pop(self.text.find(">", self._at()) + 1 or -1)
+    def read(lo: int, hi: int, first: bool, img: int) -> int:
+        """The start of the last attribute that hides, or -1; `first`: of equal attributes only the first counts. Adds the alt texts from img on."""
+        last, seen = -1, set()
+        for a in _ATTR.finditer(text, lo, hi):
+            name, g = a.group(1).lower(), a.lastindex
+            if name == "alt" and a.start() >= img and g > 1 and a.group(g) and not _MARKER.match(a.group(g)):
+                out.append((a.start(g), a.end(g), "alt-text"))
+            if name in ("hidden", "style") and name not in seen:
+                if name == "hidden" or g > 1 and _HIDING_STYLE.search("".join(html.unescape(_REF.sub(r"&#\1", a.group(g))).lower().split())):
+                    last = a.start()
+                if first:
+                    seen.add(name)
+        return last
 
-    def finish(self) -> List[Tuple[int, int, str]]:
-        self.close()
-        while self.stack:
-            self._pop(-1)
-        return self.spans
+    wide = reach = first = inner = -1  # of the last tag that another tag cut off: its end, its last hiding attribute, its start, the last tag in it when that one hides
+    for m in _TAG.finditer(text, lo, hi):
+        at, tag, mine = m.start(), m.group(2).lower(), open_.setdefault(m.group(2).lower(), [])
+        within = []
+        if depth and "<" in m.group(3):  # a quote named in prose (`<a href="` in a code span) opens no value: look inside too, up to
+            within = _elements(text, m.start(3), (text.find("<", m.end()) + 1 or hi + 1) - 1, quoted, depth - 1)  # the next tag; depth keeps it linear
+        if m.group(1):
+            out += within
+            if mine and at < reach and stack[mine[-1]][1] >= first:
+                continue  # an attribute of the tag it would close
+            if mine and (tag in _SEALED or not open_[""] or open_[""][-1] < mine[-1]):
+                while stack[-1][0] != tag:
+                    pop(-1)
+                if m.group(4) and tag in ("script", "style"):
+                    code.append((stack[-1][2], len(out)))
+                pop(m.end() if m.group(4) else -1)
+            continue
+        own = read(m.start(3), m.end(3), True, m.start(3) if tag == "img" else hi)
+        if at >= wide and not m.group(4) and m.end() < hi:  # cut off by a tag: a browser reads on to the `>`, Markdown starts anew
+            first, n, img = at, m, hi
+            while n:
+                last, wide = n, n.end()
+                if n.group(2).lower() == "img" and not n.group(1):
+                    img = min(img, n.start(3))
+                n = None if n.group(4) else _TAG.match(text, wide, hi)
+            inner = -1 if last.group(1) or read(last.start(3), wide, True, hi) < 0 else last.start()
+            reach = read(m.start(3), wide, False, img)
+        through = at < reach and own < 0  # hides only as the browser reads it
+        covered = through and at < inner  # the one tag of the run that Markdown can see hides by itself
+        hide = own >= 0 or through
+        if tag not in _VOID:
+            for k in (tag, "") if tag in _SEALED else (tag,):
+                open_[k].append(len(stack))
+            stack.append((tag, at if hide else -1, len(out), covered))
+        elif hide and not covered:
+            out.append((at, wide if through else m.end(), "element"))
+        out += within
+    while stack:
+        pop(-1)
+    done = 0
+    for first, last in sorted(code):  # the slices nest; each span is read once
+        quoted.update(a for a, _, _ in out[max(first, done):last])
+        done = max(done, last)
+    return out
 
 
 def _certain(text: str):
@@ -254,11 +298,12 @@ def spans(text: str) -> List[_Hit]:
         end = max(a, at)
         blank += [text[pos:a], re.sub(r"[^\r\n]", " ", text[a:end])]
         pos = end
-    blanked = ("".join(blank) + text[pos:]).replace("\r", "\n")  # same length, so offsets hold
-    p = _Spans(blanked)
-    p.feed(blanked)
+    blanked = "".join(blank) + text[pos:]  # same length, so offsets hold
     out, last, held, full = [], 0, {}, len(text.rstrip("\r\n"))  # without the last line break, as a diff shows the file
-    for a, b, kind in sorted(found + p.finish()):
+    quoted: Set[int] = set()
+    elements = _elements(blanked, 0, len(blanked), quoted)
+    closed, certain = certain, lambda a, b: a not in quoted and closed(a, b)  # removal would hide the code under review
+    for a, b, kind in sorted(found + elements):
         kept = not certain(a, b)
         if a < last or kept and a < held.get(kind, 0):
             continue
